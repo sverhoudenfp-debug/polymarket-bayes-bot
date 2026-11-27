@@ -1,4 +1,11 @@
-import { q, type Market, type Trade, type Evaluation, type Run, type Settings } from "@/lib/db";
+import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson, type Usage } from "@/lib/db";
+
+const CAT_NL: Record<string, string> = {
+  all: "Alles samen", sports: "Sport", crypto: "Crypto", politics: "Politiek", economy: "Economie",
+  tech: "Tech", entertainment: "Entertainment", other: "Overig", general: "Algemeen",
+};
+const cat = (c: string | null | undefined) => CAT_NL[c ?? "other"] ?? c ?? "Overig";
+const SRC_NL: Record<string, string> = { google: "Google", bing: "Bing", reddit: "Reddit" };
 
 export const dynamic = "force-dynamic";
 
@@ -16,13 +23,19 @@ function sellPrice(t: Trade, m?: Market): number | null {
 }
 
 export default async function Page() {
-  const [settingsRows, markets, trades, evals, runs] = await Promise.all([
+  const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
+  const [settingsRows, markets, trades, evals, runs, calib, lessons, usage] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<Market>("pm_markets", "select=*&order=liquidity.desc"),
     q<Trade>("pm_trades", "select=*&order=opened_at.desc&limit=200"),
-    q<Evaluation>("pm_evaluations", "select=*,pm_news(title,url,source)&order=created_at.desc&limit=40"),
-    q<Run>("pm_runs", "select=*&order=created_at.desc&limit=12"),
+    q<Evaluation>("pm_evaluations", "select=*,pm_news(title,url,source,source_type)&order=created_at.desc&limit=50"),
+    q<Run>("pm_runs", "select=*&order=created_at.desc&limit=15"),
+    q<Calibration>("pm_calibration", "select=*&order=n.desc"),
+    q<Lesson>("pm_lessons", "select=*&active=eq.true&order=created_at.desc&limit=30"),
+    q<Usage>("pm_ai_usage", `select=model,purpose,cost_usd&created_at=gte.${dayStart.toISOString()}&limit=10000`),
   ]);
+  const aiToday = usage.reduce((a, u) => a + Number(u.cost_usd), 0);
+  const deepToday = usage.filter((u) => u.purpose === "deep").length;
   const s = settingsRows[0] ?? {};
   const byId = new Map(markets.map((m) => [m.id, m]));
   const open = trades.filter((t) => t.status === "open");
@@ -64,6 +77,11 @@ export default async function Page() {
         <div className="card"><div className="label">Winrate</div><div className="value">{closed.length ? `${Math.round((wins / closed.length) * 100)}%` : "–"}</div><div className="small muted">{wins}/{closed.length} trades</div></div>
         <div className="card"><div className="label">Open trades</div><div className="value">{open.length}</div></div>
         <div className="card"><div className="label">Markten gevolgd</div><div className="value">{watching.length}</div></div>
+        <div className="card">
+          <div className="label">AI-kosten vandaag</div>
+          <div className="value">${aiToday.toFixed(2)}</div>
+          <div className="small muted">van ${Number(s.daily_ai_budget_usd ?? 2).toFixed(2)} · {usage.length} vragen, {deepToday} diep</div>
+        </div>
       </div>
 
       <h2>Open trades</h2>
@@ -91,6 +109,11 @@ export default async function Page() {
             const m = byId.get(e.market_id);
             return (<tr key={e.id}>
               <td className="q">
+                <div style={{ display: "flex", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
+                  <span className={`badge ${e.stage === "deep" ? "ok" : ""}`}>{e.stage === "deep" ? "diepe analyse" : "snelle check"}</span>
+                  <span className="badge">{cat(e.category)}</span>
+                  {e.pm_news ? <span className="badge">{SRC_NL[e.pm_news.source_type] ?? e.pm_news.source_type}</span> : null}
+                </div>
                 {e.pm_news ? <a href={e.pm_news.url} target="_blank">{e.pm_news.title}</a> : "–"}
                 {e.reasoning ? <div className="small muted">{e.reasoning}</div> : null}
               </td>
@@ -105,6 +128,39 @@ export default async function Page() {
         </table></div>
       ) : <div className="empty">Nog geen inschattingen. Die verschijnen zodra er vers nieuws is en de AI-sleutel is ingesteld.</div>}
       <div className="small muted" style={{ marginTop: 8 }}>{signals.length} van de laatste {evals.length} inschattingen waren sterk genoeg voor een signaal.</div>
+
+      <h2>Wat de bot geleerd heeft</h2>
+      <div className="small muted" style={{ marginBottom: 10 }}>
+        Elk uur vergelijkt de bot zijn inschattingen met wat de markt daarna deed. &quot;Vertrouwen in AI&quot; onder 100% betekent dat hij
+        de AI dempt omdat die te enthousiast was; boven 100% dat de AI juist te voorzichtig was. Per categorie zijn minstens 15 voorbeelden nodig.
+      </div>
+      {calib.length ? (
+        <div className="wrap"><table className="table">
+          <thead><tr><th>Categorie</th><th>Voorbeelden</th><th>Vertrouwen in AI</th><th>Goede richting</th><th>Fout bot vs. markt</th><th>Trades</th><th>Rendement</th><th>Drempel</th></tr></thead>
+          <tbody>{calib.map((c) => (<tr key={c.category}>
+            <td>{cat(c.category)}</td>
+            <td className="num">{c.n}</td>
+            <td className="num">{c.n >= 15 ? `${Math.round(Number(c.k) * 100)}%` : <span className="muted">leert nog</span>}</td>
+            <td className="num">{c.hit_rate !== null ? `${Math.round(Number(c.hit_rate) * 100)}%` : "–"}</td>
+            <td className="num">{c.err_bot !== null && c.err_market !== null
+              ? <span className={Number(c.err_bot) <= Number(c.err_market) ? "pos" : "neg"}>{Number(c.err_bot).toFixed(4)} vs {Number(c.err_market).toFixed(4)}</span>
+              : "–"}</td>
+            <td className="num">{c.trades_n}</td>
+            <td className={`num ${cls(c.roi)}`}>{c.roi !== null ? `${(Number(c.roi) * 100).toFixed(1)}%` : "–"}</td>
+            <td className="num">{c.min_edge === null ? <span className="muted">standaard</span> : Number(c.min_edge) >= 1 ? <span className="neg">uit</span> : `${(Number(c.min_edge) * 100).toFixed(0)} pt`}</td>
+          </tr>))}</tbody>
+        </table></div>
+      ) : <div className="empty">Nog niets geleerd. De eerste leerronde draait elk uur; na een paar dagen zie je hier per categorie hoe goed de bot is.</div>}
+
+      <h2>Lessen uit eigen fouten</h2>
+      {lessons.length ? (
+        <div className="wrap"><table className="table">
+          <thead><tr><th>Categorie</th><th>Les</th><th>Sinds</th></tr></thead>
+          <tbody>{lessons.map((l) => (<tr key={l.id}>
+            <td>{cat(l.category)}</td><td>{l.lesson}</td><td className="num small">{when(l.created_at)}</td>
+          </tr>))}</tbody>
+        </table></div>
+      ) : <div className="empty">Nog geen lessen. Zodra er genoeg afgeronde voorbeelden zijn (minstens 8), schrijft de bot één keer per dag lessen op die hij bij elke nieuwe inschatting meeneemt.</div>}
 
       <h2>Afgesloten trades</h2>
       {closed.length ? (
@@ -125,9 +181,10 @@ export default async function Page() {
       <h2>Gevolgde markten</h2>
       {watching.length ? (
         <div className="wrap"><table className="table">
-          <thead><tr><th>Markt</th><th>Kans (Yes)</th><th>Liquiditeit</th><th>Sluit</th></tr></thead>
+          <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>Liquiditeit</th><th>Sluit</th></tr></thead>
           <tbody>{watching.map((m) => (<tr key={m.id}>
             <td className="q"><a href={pmUrl(m)} target="_blank">{m.question}</a></td>
+            <td className="small">{cat(m.category)}</td>
             <td className="num">{pct(m.yes_price)}</td>
             <td className="num">{m.liquidity ? `$${Math.round(Number(m.liquidity)).toLocaleString("en-US")}` : "–"}</td>
             <td className="num small">{when(m.end_date)}</td>

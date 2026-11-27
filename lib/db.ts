@@ -16,7 +16,7 @@ export type Market = {
   id: string; slug: string | null; event_slug: string | null; question: string;
   end_date: string | null; liquidity: number | null; yes_price: number | null;
   best_bid: number | null; best_ask: number | null; watching: boolean; closed: boolean;
-  resolved_outcome: string | null;
+  resolved_outcome: string | null; category: string | null;
 };
 export type Trade = {
   id: number; market_id: string; side: "yes" | "no"; entry_price: number; target_price: number;
@@ -26,7 +26,15 @@ export type Trade = {
 export type Evaluation = {
   id: number; market_id: string; relevant: boolean; priced_in: boolean; prior: number;
   likelihood_ratio: number; posterior: number; edge: number; reasoning: string | null;
-  acted: boolean; created_at: string; pm_news: { title: string; url: string; source: string | null } | null;
+  acted: boolean; created_at: string; category: string | null; stage: "screen" | "deep";
+  price_6h: number | null;
+  pm_news: { title: string; url: string; source: string | null; source_type: string } | null;
 };
-export type Run = { id: number; job: string; ok: boolean; message: string | null; created_at: string };
+export type Calibration = {
+  category: string; k: number; n: number; hit_rate: number | null; err_bot: number | null;
+  err_market: number | null; min_edge: number | null; trades_n: number; roi: number | null; updated_at: string;
+};
+export type Lesson = { id: number; category: string; lesson: string; created_at: string };
+export type Usage = { model: string; purpose: string; cost_usd: number };
+export type Run ={ id: number; job: string; ok: boolean; message: string | null; created_at: string };
 export type Settings = Record<string, string | number | boolean>;

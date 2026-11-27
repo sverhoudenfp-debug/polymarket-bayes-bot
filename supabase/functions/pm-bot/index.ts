@@ -1,12 +1,14 @@
-// Polymarket Bayes Bot — één functie met drie taken:
-//   ?job=sync  -> markten + prijzen bijwerken, trades afsluiten
-//   ?job=news  -> nieuws ophalen en met Bayes inschatten, eventueel (nep)trade openen
-//   ?job=all   -> beide
+// Polymarket Bayes Bot
+//   ?job=sync   -> markten + prijzen bijwerken, trades afsluiten          (elke 5 min)
+//   ?job=news   -> nieuws uit meerdere bronnen, snelle + diepe inschatting (elke 5 min)
+//   ?job=learn  -> terugkijken, bijsturen per categorie, lessen trekken    (elk uur)
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { bayesUpdate, kelly } from "./bayes.ts";
+import { askJson, Budget, hasKey } from "./ai.ts";
+import { articleText, bingNews, cryptoContext, googleNews, NewsItem, redditSearch, titleKey } from "./sources.ts";
+import { calibFor, jobLearn, lessonsFor, loadCalibration } from "./learn.ts";
 
 const GAMMA = "https://gamma-api.polymarket.com";
-const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 
 type Settings = {
   mode: "paper" | "live";
@@ -23,8 +25,14 @@ type Settings = {
   markets_to_watch: number;
   news_max_age_hours: number;
   ai_model: string;
-  max_ai_calls_per_day: number;
+  deep_model: string;
+  deep_threshold: number;
+  deep_budget_share: number;
+  daily_ai_budget_usd: number;
+  learning_enabled: boolean;
 };
+
+type Market = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const num = (v: unknown): number | null => {
   const n = typeof v === "string" ? parseFloat(v) : typeof v === "number" ? v : NaN;
@@ -76,6 +84,7 @@ function normalizeMarket(m: GammaMarket) {
     prices,
   };
 }
+type NormMarket = NonNullable<ReturnType<typeof normalizeMarket>>;
 
 async function gammaGet(path: string): Promise<GammaMarket[]> {
   const res = await fetch(`${GAMMA}${path}`, { headers: { accept: "application/json" } });
@@ -85,6 +94,13 @@ async function gammaGet(path: string): Promise<GammaMarket[]> {
   if (Array.isArray(data?.data)) return data.data;
   if (Array.isArray(data?.markets)) return data.markets;
   return data && typeof data === "object" && data.id ? [data] : [];
+}
+
+function resolvedOf(m: NormMarket): "yes" | "no" | null {
+  if (!m.closed || m.prices.length !== 2) return null;
+  if (m.prices[0] >= 0.99) return "yes";
+  if (m.prices[1] >= 0.99) return "no";
+  return null;
 }
 
 function makeSearchQuery(question: string): string {
@@ -100,14 +116,52 @@ function makeSearchQuery(question: string): string {
     .slice(0, 120);
 }
 
+const CATEGORIES = ["sports", "crypto", "politics", "economy", "tech", "entertainment", "other"];
+
+function guessCategory(q: string): string {
+  const s = q.toLowerCase();
+  if (/\b(bitcoin|btc|ethereum|eth|crypto|solana|xrp|doge|stablecoin)\b/.test(s)) return "crypto";
+  if (/\b(fc|vs\.?|nba|nfl|nhl|mlb|ufc|match|game|cup|league|grand prix|open|championship|win on \d{4})\b/.test(s)) return "sports";
+  if (/\b(election|mayor|president|prime minister|senate|governor|parliament|vote|party|ceasefire|minister)\b/.test(s)) return "politics";
+  if (/\b(fed|rate|inflation|cpi|gdp|unemployment|tariff|recession|jobs report)\b/.test(s)) return "economy";
+  if (/\b(ai|openai|nvidia|apple|google|gpu|rental price|tesla|ceo|launch)\b/.test(s)) return "tech";
+  if (/\b(movie|box office|grossing|album|oscar|grammy|netflix|song)\b/.test(s)) return "entertainment";
+  return "other";
+}
+
+/** Eenmalig per markt: categorie + betere zoektermen laten bepalen door AI. */
+async function setupMarkets(db: SupabaseClient, s: Settings, budget: Budget) {
+  const { data: todo } = await db.from("pm_markets").select("id, question, description")
+    .eq("watching", true).is("category", null).limit(12);
+  for (const m of todo ?? []) {
+    let category = guessCategory(m.question);
+    let queries = [makeSearchQuery(m.question)];
+    if (hasKey() && budget.canSpend(0.001)) {
+      try {
+        const { data } = await askJson<{ category: string; queries: string[] }>(db, budget, {
+          model: s.ai_model, purpose: "setup", maxTokens: 200,
+          system: "You prepare news searches for prediction markets. Reply with ONLY a JSON object.",
+          prompt: `Market: ${m.question}\nDetails: ${(m.description ?? "").slice(0, 600)}\n\n` +
+            `Return {"category": one of ${CATEGORIES.join("|")}, "queries": 2 or 3 short news search queries (2-5 words each) ` +
+            `that would surface breaking news that changes the probability of this market}.`,
+        });
+        if (data?.category && CATEGORIES.includes(String(data.category).toLowerCase())) category = String(data.category).toLowerCase();
+        if (Array.isArray(data?.queries) && data.queries.length) {
+          queries = data.queries.map((q) => String(q).slice(0, 80)).filter(Boolean).slice(0, 3);
+        }
+      } catch { /* terugval op eigen gok */ }
+    }
+    await db.from("pm_markets").update({ category, search_queries: queries, search_query: queries[0] }).eq("id", m.id);
+  }
+}
+
 // ---------------------------------------------------------------- SYNC
 
-async function jobSync(db: SupabaseClient, s: Settings) {
+async function jobSync(db: SupabaseClient, s: Settings, budget: Budget) {
   const now = Date.now();
   const endMax = new Date(now + s.max_days_to_end * 86400_000).toISOString();
   const endMin = new Date(now + 2 * 3600_000).toISOString();
 
-  // 1. kandidaten ophalen
   const raw = await gammaGet(
     `/markets?active=true&closed=false&limit=500&order=volume24hr&ascending=false` +
       `&liquidity_num_min=${s.min_liquidity}&liquidity_num_max=${s.max_liquidity}` +
@@ -115,21 +169,19 @@ async function jobSync(db: SupabaseClient, s: Settings) {
   );
   const candidates = raw
     .map(normalizeMarket)
-    .filter((m): m is NonNullable<ReturnType<typeof normalizeMarket>> => !!m)
+    .filter((m): m is NormMarket => !!m)
     .filter((m) => !m.closed && m.yes_price !== null && m.yes_price > 0.04 && m.yes_price < 0.96)
     .filter((m) => (m.liquidity ?? 0) >= s.min_liquidity && (m.liquidity ?? 0) <= s.max_liquidity)
     .filter((m) => !m.end_date || (Date.parse(m.end_date) > now && Date.parse(m.end_date) < Date.parse(endMax)))
     .sort((a, b) => b.volume24h - a.volume24h)
     .slice(0, s.markets_to_watch);
 
-  // 2. markten met open trades blijven altijd gevolgd
   const { data: openTrades } = await db.from("pm_trades").select("*").eq("status", "open");
   const openIds = new Set((openTrades ?? []).map((t) => t.market_id as string));
   const keepIds = new Set([...candidates.map((m) => m.id), ...openIds]);
 
-  // 3. ontbrekende markten met open trades apart ophalen (die vallen soms buiten de filters)
   const missing = [...openIds].filter((id) => !candidates.find((c) => c.id === id));
-  const extra = [];
+  const extra: NormMarket[] = [];
   for (const id of missing) {
     try {
       const r = await gammaGet(`/markets/${id}`);
@@ -139,36 +191,16 @@ async function jobSync(db: SupabaseClient, s: Settings) {
   }
 
   const all = [...candidates, ...extra];
-  const { data: existing } = await db.from("pm_markets").select("id, search_query");
-  const existingQ = new Map((existing ?? []).map((e) => [e.id as string, e.search_query as string | null]));
+  const { data: existing } = await db.from("pm_markets").select("id, watching");
+  const known = new Set((existing ?? []).map((e) => e.id as string));
 
-  const rows = all.map((m) => {
-    let resolved: "yes" | "no" | null = null;
-    if (m.closed && m.prices.length === 2) {
-      if (m.prices[0] >= 0.99) resolved = "yes";
-      else if (m.prices[1] >= 0.99) resolved = "no";
-    }
-    return {
-      id: m.id,
-      slug: m.slug,
-      event_slug: m.event_slug,
-      question: m.question,
-      description: m.description,
-      search_query: existingQ.get(m.id) || makeSearchQuery(m.question),
-      end_date: m.end_date,
-      liquidity: m.liquidity,
-      volume: m.volume,
-      yes_token_id: m.yes_token_id,
-      no_token_id: m.no_token_id,
-      yes_price: m.yes_price,
-      best_bid: m.best_bid,
-      best_ask: m.best_ask,
-      watching: keepIds.has(m.id),
-      closed: m.closed,
-      resolved_outcome: resolved,
-      updated_at: new Date().toISOString(),
-    };
-  });
+  const rows = all.map((m) => ({
+    id: m.id, slug: m.slug, event_slug: m.event_slug, question: m.question, description: m.description,
+    end_date: m.end_date, liquidity: m.liquidity, volume: m.volume, yes_token_id: m.yes_token_id,
+    no_token_id: m.no_token_id, yes_price: m.yes_price, best_bid: m.best_bid, best_ask: m.best_ask,
+    watching: keepIds.has(m.id), closed: m.closed, resolved_outcome: resolvedOf(m),
+    updated_at: new Date().toISOString(),
+  }));
 
   if (rows.length) {
     const { error } = await db.from("pm_markets").upsert(rows, { onConflict: "id" });
@@ -177,18 +209,18 @@ async function jobSync(db: SupabaseClient, s: Settings) {
       rows.filter((r) => r.yes_price !== null).map((r) => ({ market_id: r.id, yes_price: r.yes_price })),
     );
   }
-  // markten die er niet meer in zitten: niet meer volgen
-  const drop = (existing ?? []).map((e) => e.id as string).filter((id) => !keepIds.has(id));
+  const drop = (existing ?? []).filter((e) => e.watching && !keepIds.has(e.id)).map((e) => e.id as string);
   if (drop.length) await db.from("pm_markets").update({ watching: false }).in("id", drop);
 
-  // 4. open trades beoordelen
+  await setupMarkets(db, s, budget);
+
+  // open trades beoordelen
   const byId = new Map(rows.map((r) => [r.id, r]));
   let closedCount = 0;
   for (const t of openTrades ?? []) {
     const m = byId.get(t.market_id);
     if (!m) continue;
     const entry = Number(t.entry_price), target = Number(t.target_price), shares = Number(t.shares), stake = Number(t.stake_usd);
-
     let exitPrice: number | null = null;
     let status: "won" | "lost" | "closed" = "closed";
     let reason = "";
@@ -199,10 +231,9 @@ async function jobSync(db: SupabaseClient, s: Settings) {
       status = won ? "won" : "lost";
       reason = `markt beslist: ${m.resolved_outcome.toUpperCase()}`;
     } else if (m.yes_price !== null) {
-      // prijs waarvoor we nu zouden kunnen verkopen
       const sell = t.side === "yes" ? (m.best_bid ?? m.yes_price) : 1 - (m.best_ask ?? m.yes_price);
       const ageH = (now - Date.parse(t.opened_at)) / 3600_000;
-      const stop = entry - (target - entry); // even ver onder instap als het doel erboven ligt
+      const stop = entry - (target - entry);
       if (sell >= target) reason = "doel bereikt";
       else if (sell <= Math.max(0.01, stop)) reason = "stop-loss";
       else if (ageH >= 48) reason = "tijdslimiet (48 uur)";
@@ -220,39 +251,25 @@ async function jobSync(db: SupabaseClient, s: Settings) {
     }
   }
 
-  return `markten: ${rows.length} (nieuw gevolgd: ${candidates.length}), trades gesloten: ${closedCount}`;
+  const fresh = candidates.filter((c) => !known.has(c.id)).length;
+  return `markten gevolgd: ${keepIds.size} (nieuw: ${fresh}), trades gesloten: ${closedCount}`;
+}
+
+/** Haalt één markt los op (voor de afloop van markten die we niet meer volgen). */
+async function refreshMarket(db: SupabaseClient, id: string) {
+  try {
+    const r = await gammaGet(`/markets/${id}`);
+    const m = r[0] && normalizeMarket(r[0]);
+    if (!m) return;
+    await db.from("pm_markets").update({
+      yes_price: m.yes_price, closed: m.closed, resolved_outcome: resolvedOf(m), updated_at: new Date().toISOString(),
+    }).eq("id", id);
+  } catch { /* later opnieuw */ }
 }
 
 // ---------------------------------------------------------------- NEWS
 
-function decode(s: string): string {
-  return s
-    .replace(/<!\[CDATA\[(.*?)\]\]>/gs, "$1")
-    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
-    .trim();
-}
-
-async function fetchNews(query: string) {
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query + " when:1d")}&hl=en-US&gl=US&ceid=US:en`;
-  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0 pm-bayes-bot" } });
-  if (!res.ok) return [];
-  const xml = await res.text();
-  const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 10);
-  return items.map((m) => {
-    const it = m[1];
-    const get = (tag: string) => decode(it.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`))?.[1] ?? "");
-    const pub = get("pubDate");
-    return {
-      title: get("title"),
-      url: get("link"),
-      source: get("source") || null,
-      published_at: pub ? new Date(pub).toISOString() : null,
-    };
-  }).filter((n) => n.title && n.url);
-}
-
-type AiVerdict = {
+type Verdict = {
   relevant: boolean;
   priced_in: boolean;
   p_e_given_h: number;
@@ -260,29 +277,8 @@ type AiVerdict = {
   reasoning: string;
 };
 
-async function askAi(model: string, prompt: string): Promise<AiVerdict | null> {
-  const key = Deno.env.get("ANTHROPIC_API_KEY");
-  if (!key) return null;
-  const res = await fetch(ANTHROPIC_URL, {
-    method: "POST",
-    headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({
-      model,
-      max_tokens: 500,
-      system:
-        "You are a calibrated Bayesian analyst for prediction markets. You estimate how strongly a news item " +
-        "separates the world where a market resolves YES from the world where it resolves NO. " +
-        "Be conservative: most headlines are noise (likelihood ratio near 1). Only claim strong evidence when the " +
-        "news would be much more likely in one world than the other. Reply with ONLY a JSON object.",
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
-  if (!res.ok) throw new Error(`AI ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const data = await res.json();
-  const text: string = data?.content?.[0]?.text ?? "";
-  const json = text.match(/\{[\s\S]*\}/)?.[0];
-  if (!json) return null;
-  const v = JSON.parse(json);
+function cleanVerdict(v: Record<string, unknown> | null): Verdict | null {
+  if (!v) return null;
   const pH = num(v.p_e_given_h), pN = num(v.p_e_given_not_h);
   if (pH === null || pN === null) return null;
   return {
@@ -294,118 +290,214 @@ async function askAi(model: string, prompt: string): Promise<AiVerdict | null> {
   };
 }
 
-async function jobNews(db: SupabaseClient, s: Settings) {
-  const { data: markets } = await db.from("pm_markets")
-    .select("*").eq("watching", true).eq("closed", false);
-  const list = markets ?? [];
+const SYSTEM =
+  "You are a calibrated Bayesian analyst for prediction markets. You estimate how strongly a piece of evidence " +
+  "separates the world where a market resolves YES from the world where it resolves NO. Be conservative: most " +
+  "headlines are noise (likelihood ratio near 1). Only claim strong evidence when it would be much more likely in one " +
+  "world than the other. Reply with ONLY a JSON object.";
+
+const ASK = `Estimate:
+- relevant: does this carry real information about how this market resolves?
+- p_e_given_h: probability of seeing this evidence if the market WILL resolve YES
+- p_e_given_not_h: probability of seeing this evidence if the market will resolve NO
+- priced_in: has the market price clearly already moved to reflect this?
+- reasoning: one or two short sentences.
+Return JSON: {"relevant": bool, "p_e_given_h": number, "p_e_given_not_h": number, "priced_in": bool, "reasoning": string}`;
+
+async function fetchAllNews(m: Market): Promise<NewsItem[]> {
+  const queries: string[] = (m.search_queries?.length ? m.search_queries : [m.search_query || makeSearchQuery(m.question)]).slice(0, 2);
+  const tasks: Promise<NewsItem[]>[] = [];
+  for (const q of queries) {
+    tasks.push(googleNews(q).catch(() => []));
+    tasks.push(bingNews(q).catch(() => []));
+  }
+  tasks.push(redditSearch(queries[0]).catch(() => []));
+  return (await Promise.all(tasks)).flat();
+}
+
+async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
+  const { data: markets } = await db.from("pm_markets").select("*").eq("watching", true).eq("closed", false);
+  const list = (markets ?? []) as Market[];
   const maxAge = Date.now() - s.news_max_age_hours * 3600_000;
 
-  // 1. nieuws ophalen (in kleine groepjes tegelijk)
+  // 1. nieuws ophalen uit alle bronnen
   let inserted = 0;
-  for (let i = 0; i < list.length; i += 5) {
-    const batch = list.slice(i, i + 5);
-    const results = await Promise.all(batch.map((m) => fetchNews(m.search_query || m.question).catch(() => [])));
+  const perSource: Record<string, number> = { google: 0, bing: 0, reddit: 0 };
+  for (let i = 0; i < list.length; i += 6) {
+    const batch = list.slice(i, i + 6);
+    const results = await Promise.all(batch.map(fetchAllNews));
     for (let j = 0; j < batch.length; j++) {
-      const fresh = results[j].filter((n) => n.published_at && Date.parse(n.published_at) >= maxAge);
+      const seen = new Set<string>();
+      const fresh = results[j]
+        .filter((n) => n.published_at && Date.parse(n.published_at) >= maxAge)
+        .map((n) => ({ ...n, title_key: titleKey(n.title), market_id: batch[j].id }))
+        .filter((n) => n.title_key && !seen.has(n.title_key) && seen.add(n.title_key));
       if (!fresh.length) continue;
       const { data } = await db.from("pm_news")
-        .upsert(fresh.map((n) => ({ ...n, market_id: batch[j].id })), { onConflict: "market_id,url", ignoreDuplicates: true })
-        .select("id");
+        .upsert(fresh, { onConflict: "market_id,title_key", ignoreDuplicates: true })
+        .select("id, source_type");
+      for (const d of data ?? []) perSource[d.source_type] = (perSource[d.source_type] ?? 0) + 1;
       inserted += data?.length ?? 0;
     }
   }
+  const srcMsg = `nieuw: ${inserted} (google ${perSource.google}, bing ${perSource.bing}, reddit ${perSource.reddit})`;
 
-  // 2. nog niet beoordeeld nieuws inschatten
-  if (!Deno.env.get("ANTHROPIC_API_KEY")) {
-    return `nieuw nieuws: ${inserted}. AI-sleutel ontbreekt nog, dus geen inschattingen.`;
-  }
-  const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
-  const { count: usedToday } = await db.from("pm_evaluations")
-    .select("id", { count: "exact", head: true }).gte("created_at", dayStart.toISOString());
-  const budget = Math.max(0, Math.min(10, (s.max_ai_calls_per_day ?? 400) - (usedToday ?? 0)));
-  if (budget === 0) return `nieuw nieuws: ${inserted}. Dagelijks AI-plafond bereikt.`;
+  if (!hasKey()) return `${srcMsg}. AI-sleutel ontbreekt.`;
+  if (!budget.canSpend(0.001)) return `${srcMsg}. Dagbudget van $${s.daily_ai_budget_usd} is op.`;
 
-  const { data: pending } = await db.from("pm_news")
-    .select("*").eq("evaluated", false).order("published_at", { ascending: false }).limit(budget * 3);
+  // 2. snelle screening (goedkoop model)
+  const { data: pending } = await db.from("pm_news").select("*")
+    .eq("evaluated", false).gte("published_at", new Date(maxAge).toISOString())
+    .order("published_at", { ascending: false }).limit(60);
+  const byId = new Map(list.map((m) => [m.id as string, m]));
+  const calib = await loadCalibration(db);
+  const queue = (pending ?? []).filter((n) => {
+    const m = byId.get(n.market_id);
+    return m && m.yes_price !== null &&
+      Date.parse(n.published_at) >= Date.parse(m.first_seen_at) - 30 * 60_000;
+  }).slice(0, 25);
+  // wat niet in de rij komt, telt als afgehandeld (oud of van een markt die we niet meer volgen)
+  const skipIds = (pending ?? []).filter((n) => !queue.includes(n)).map((n) => n.id);
+  if (skipIds.length) await db.from("pm_news").update({ evaluated: true }).in("id", skipIds);
 
-  const marketById = new Map(list.map((m) => [m.id as string, m]));
-  let evaluated = 0, opened = 0;
-  const skipped: string[] = [];
+  const cryptoCache = new Map<string, string | null>();
+  const lessonCache = new Map<string, string[]>();
+  const ctx = async (m: Market) => {
+    if (m.category === "crypto" && !cryptoCache.has(m.id)) cryptoCache.set(m.id, await cryptoContext(m.question));
+    if (!lessonCache.has(m.category ?? "other")) lessonCache.set(m.category ?? "other", await lessonsFor(db, m.category));
+    return { crypto: cryptoCache.get(m.id) ?? null, lessons: lessonCache.get(m.category ?? "other") ?? [] };
+  };
 
-  for (const n of pending ?? []) {
-    if (evaluated >= budget) break;
-    await db.from("pm_news").update({ evaluated: true }).eq("id", n.id);
-    const m = marketById.get(n.market_id);
-    if (!m || m.yes_price === null) continue;
-    if (!n.published_at || Date.parse(n.published_at) < maxAge) continue;
-    // alleen nieuws van nádat we de markt volgen: anders is het vrijwel zeker al ingeprijsd
-    if (Date.parse(n.published_at) < Date.parse(m.first_seen_at) - 30 * 60_000) continue;
+  type Screened = { n: Record<string, any>; m: Market; v: Verdict; evalId: number; posterior: number; edge: number; minEdge: number };
+  const screened: Screened[] = [];
+  let screenedCount = 0, opened = 0;
+  const notes: string[] = [];
 
-    // prijs rond het moment van het nieuws, om te zien of het al is ingeprijsd
-    const { data: before } = await db.from("pm_prices").select("yes_price, captured_at")
-      .eq("market_id", m.id).lte("captured_at", n.published_at ?? new Date().toISOString())
-      .order("captured_at", { ascending: false }).limit(1);
-    const priceThen = before?.[0]?.yes_price ?? null;
-
-    const prior = Number(m.yes_price);
-    const prompt = `Market question: ${m.question}
-Resolution details: ${(m.description ?? "").slice(0, 1500)}
+  for (let i = 0; i < queue.length; i += 5) {
+    if (!budget.canSpend(0.002)) { notes.push("budget op tijdens screening"); break; }
+    const batch = queue.slice(i, i + 5);
+    await db.from("pm_news").update({ evaluated: true }).in("id", batch.map((n) => n.id));
+    await Promise.all(batch.map(async (n) => {
+      const m = byId.get(n.market_id)!;
+      const c = await ctx(m);
+      const prior = Number(m.yes_price);
+      const prompt = `Market question: ${m.question}
+Resolution details: ${(m.description ?? "").slice(0, 1200)}
 Market end date: ${m.end_date ?? "unknown"}
 Current market probability of YES: ${prior.toFixed(3)}
-Market probability around the time the news was published: ${priceThen !== null ? Number(priceThen).toFixed(3) : "unknown"}
 Now (UTC): ${new Date().toISOString()}
+${c.crypto ? `Live data: ${c.crypto}\n` : ""}${c.lessons.length ? `Lessons from past mistakes:\n${c.lessons.map((l) => `- ${l}`).join("\n")}\n` : ""}
+Evidence (headline): "${n.title}"
+${n.snippet ? `Snippet: ${n.snippet}\n` : ""}Source: ${n.source ?? n.source_type} (${n.source_type})
+Published (UTC): ${n.published_at}
 
-News headline: "${n.title}"
-Source: ${n.source ?? "unknown"}
-Published (UTC): ${n.published_at ?? "unknown"}
-
-Estimate:
-- relevant: does this headline carry real information about how this market resolves?
-- p_e_given_h: probability of seeing this news if the market WILL resolve YES
-- p_e_given_not_h: probability of seeing this news if the market will resolve NO
-- priced_in: has the market price clearly already moved to reflect this news?
-- reasoning: one or two short sentences.
-
-Return JSON: {"relevant": bool, "p_e_given_h": number, "p_e_given_not_h": number, "priced_in": bool, "reasoning": string}`;
-
-    let v: AiVerdict | null = null;
-    try {
-      v = await askAi(s.ai_model, prompt);
-    } catch (e) {
-      skipped.push(String(e).slice(0, 120));
-      continue;
-    }
-    if (!v) continue;
-
-    const lr = v.relevant ? v.p_e_given_h / v.p_e_given_not_h : 1;
-    const posterior = bayesUpdate(prior, lr);
-    const edge = posterior - prior;
-    const { data: ev } = await db.from("pm_evaluations").insert({
-      market_id: m.id, news_id: n.id, relevant: v.relevant, priced_in: v.priced_in,
-      prior, likelihood_ratio: Math.round(lr * 1000) / 1000,
-      posterior: Math.round(posterior * 10000) / 10000, edge: Math.round(edge * 10000) / 10000,
-      reasoning: v.reasoning, model: s.ai_model,
-    }).select("id").single();
-    evaluated++;
-
-    if (ev && v.relevant && !v.priced_in && Math.abs(edge) >= s.min_edge) {
-      const result = await maybeOpenTrade(db, s, m, ev.id, posterior);
-      if (result === "opened") opened++;
-      else skipped.push(result);
-    }
+${ASK}`;
+      try {
+        const { data, cost } = await askJson(db, budget, { model: s.ai_model, purpose: "screen", system: SYSTEM, prompt, maxTokens: 350 });
+        const v = cleanVerdict(data);
+        if (!v) return;
+        const cal = calibFor(calib, m.category);
+        const rawLr = v.relevant ? v.p_e_given_h / v.p_e_given_not_h : 1;
+        const lr = Math.exp(cal.k * Math.log(Math.min(20, Math.max(0.05, rawLr))));
+        const posterior = bayesUpdate(prior, lr);
+        const edge = posterior - prior;
+        const { data: ev } = await db.from("pm_evaluations").insert({
+          market_id: m.id, news_id: n.id, category: m.category, stage: "screen",
+          relevant: v.relevant, priced_in: v.priced_in, prior,
+          raw_lr: Math.round(rawLr * 1000) / 1000, k_used: cal.k, likelihood_ratio: Math.round(lr * 1000) / 1000,
+          posterior: Math.round(posterior * 10000) / 10000, edge: Math.round(edge * 10000) / 10000,
+          reasoning: v.reasoning, model: s.ai_model, cost_usd: cost,
+        }).select("id").single();
+        screenedCount++;
+        if (ev) screened.push({ n, m, v, evalId: ev.id, posterior, edge, minEdge: cal.min_edge ?? s.min_edge });
+      } catch (e) {
+        notes.push(String(e).slice(0, 100));
+      }
+    }));
   }
 
-  return `nieuw nieuws: ${inserted}, beoordeeld: ${evaluated}, trades geopend: ${opened}` +
-    (skipped.length ? `. Overgeslagen: ${skipped.slice(0, 5).join("; ")}` : "");
+  // 3. diepe analyse (slimmer model + hele artikel) voor de kansrijke berichten
+  const promising = screened
+    .filter((x) => x.v.relevant && !x.v.priced_in && Math.abs(x.edge) >= x.minEdge * s.deep_threshold)
+    .sort((a, b) => Math.abs(b.edge) - Math.abs(a.edge));
+  const seenMarkets = new Set<string>();
+  let deepCount = 0;
+
+  for (const x of promising) {
+    if (seenMarkets.has(x.m.id)) continue; // per markt alleen het sterkste bericht
+    seenMarkets.add(x.m.id);
+
+    let finalPosterior = x.posterior, finalEdge = x.edge, finalEval = x.evalId, decided = false;
+
+    if (deepCount < 4 && budget.canDeep(0.03)) {
+      const article = await articleText(x.n.url);
+      const { data: others } = await db.from("pm_news").select("title, source, published_at")
+        .eq("market_id", x.m.id).gte("published_at", new Date(Date.now() - 12 * 3600_000).toISOString())
+        .neq("id", x.n.id).order("published_at", { ascending: false }).limit(8);
+      const c = await ctx(x.m);
+      const prior = Number(x.m.yes_price);
+      const prompt = `Market question: ${x.m.question}
+Resolution details: ${(x.m.description ?? "").slice(0, 2500)}
+Market end date: ${x.m.end_date ?? "unknown"}
+Current market probability of YES: ${prior.toFixed(3)}
+Now (UTC): ${new Date().toISOString()}
+${c.crypto ? `Live data: ${c.crypto}\n` : ""}${c.lessons.length ? `Lessons from past mistakes:\n${c.lessons.map((l) => `- ${l}`).join("\n")}\n` : ""}
+Main evidence: "${x.n.title}" — ${x.n.source ?? x.n.source_type}, published ${x.n.published_at}
+${article ? `Article text:\n"""${article}"""\n` : "(full article not available)\n"}
+Other headlines about this market in the last 12 hours:
+${(others ?? []).map((o) => `- ${o.title} (${o.source ?? "?"}, ${o.published_at})`).join("\n") || "(none)"}
+
+A quick first pass estimated p(E|YES)=${x.v.p_e_given_h}, p(E|NO)=${x.v.p_e_given_not_h}. Re-check carefully: is this genuinely new,
+is it already reflected in the price, and how strongly does it separate the two worlds?
+
+${ASK}`;
+      try {
+        const { data, cost } = await askJson(db, budget, { model: s.deep_model, purpose: "deep", system: SYSTEM, prompt, maxTokens: 500 });
+        const v = cleanVerdict(data);
+        deepCount++;
+        if (v) {
+          const cal = calibFor(calib, x.m.category);
+          const rawLr = v.relevant ? v.p_e_given_h / v.p_e_given_not_h : 1;
+          const lr = Math.exp(cal.k * Math.log(Math.min(20, Math.max(0.05, rawLr))));
+          finalPosterior = bayesUpdate(prior, lr);
+          finalEdge = finalPosterior - prior;
+          const { data: ev } = await db.from("pm_evaluations").insert({
+            market_id: x.m.id, news_id: x.n.id, category: x.m.category, stage: "deep",
+            relevant: v.relevant, priced_in: v.priced_in, prior,
+            raw_lr: Math.round(rawLr * 1000) / 1000, k_used: cal.k, likelihood_ratio: Math.round(lr * 1000) / 1000,
+            posterior: Math.round(finalPosterior * 10000) / 10000, edge: Math.round(finalEdge * 10000) / 10000,
+            reasoning: v.reasoning, model: s.deep_model, cost_usd: cost,
+          }).select("id").single();
+          if (ev) finalEval = ev.id;
+          decided = true;
+          if (!v.relevant || v.priced_in) continue;
+        }
+      } catch (e) {
+        notes.push(String(e).slice(0, 100));
+      }
+    }
+
+    // zonder diepe analyse alleen bij een heel duidelijk signaal handelen
+    const needed = decided ? x.minEdge : x.minEdge * 1.5;
+    if (Math.abs(finalEdge) < needed) continue;
+    const result = await maybeOpenTrade(db, s, x.m, finalEval, finalPosterior, x.minEdge);
+    if (result === "opened") opened++;
+    else notes.push(result);
+  }
+
+  return `${srcMsg}. Gescreend: ${screenedCount}, diep: ${deepCount}, trades: ${opened}. ` +
+    `AI vandaag: $${budget.spent.toFixed(3)} / $${s.daily_ai_budget_usd}` +
+    (notes.length ? `. Notities: ${[...new Set(notes)].slice(0, 4).join("; ")}` : "");
 }
 
 // ---------------------------------------------------------------- TRADE
 
 async function maybeOpenTrade(
-  db: SupabaseClient, s: Settings, m: Record<string, unknown>, evaluationId: number, posterior: number,
+  db: SupabaseClient, s: Settings, m: Market, evaluationId: number, posterior: number, minEdge: number,
 ): Promise<string> {
   if (s.kill_switch) return "noodstop staat aan";
   if (s.mode === "live") return "live handelen is nog niet ingebouwd";
+  if (minEdge >= 1) return `categorie ${m.category} staat uit (verliesgevend)`;
 
   const { data: open } = await db.from("pm_trades").select("market_id").eq("status", "open");
   if ((open ?? []).some((t) => t.market_id === m.id)) return "al een open trade op deze markt";
@@ -425,7 +517,7 @@ async function maybeOpenTrade(
   const entry = side === "yes" ? Number(m.best_ask ?? yes) : 1 - Number(m.best_bid ?? yes);
   const pSide = side === "yes" ? posterior : 1 - posterior;
   if (!(entry > 0 && entry < 1)) return "geen geldige prijs";
-  if (pSide - entry < s.min_edge) return "na de spread is het verschil te klein";
+  if (pSide - entry < minEdge) return "na de spread is het verschil te klein";
 
   const stake = Math.min(s.max_stake_usd, s.kelly_fraction * kelly(pSide, entry) * bankroll);
   if (stake < 1) return "inzet te klein";
@@ -456,14 +548,21 @@ Deno.serve(async (req) => {
   const job = new URL(req.url).searchParams.get("job") ?? "all";
   const { data: settings } = await db.from("pm_settings").select("*").eq("id", 1).single();
   const s = settings as Settings;
+  const budget = await Budget.load(db, Number(s.daily_ai_budget_usd), Number(s.deep_budget_share));
   const out: Record<string, string> = {};
 
-  for (const j of job === "all" ? ["sync", "news"] : [job]) {
+  for (const j of job === "all" ? ["sync", "news", "learn"] : [job]) {
     try {
-      out[j] = j === "sync" ? await jobSync(db, s) : j === "news" ? await jobNews(db, s) : "onbekende taak";
+      if (j === "sync") out[j] = await jobSync(db, s, budget);
+      else if (j === "news") out[j] = await jobNews(db, s, budget);
+      else if (j === "learn") {
+        out[j] = s.learning_enabled
+          ? await jobLearn(db, budget, Number(s.min_edge), s.deep_model, (id) => refreshMarket(db, id))
+          : "leren staat uit";
+      } else out[j] = "onbekende taak";
       await log(db, j, true, out[j]);
     } catch (e) {
-      out[j] = `FOUT: ${e instanceof Error ? e.message : String(e)}`;
+      out[j] = `FOUT: ${e instanceof Error ? e.message : JSON.stringify(e)}`;
       await log(db, j, false, out[j]);
     }
   }

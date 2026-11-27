@@ -10,12 +10,23 @@ posterior odds = prior odds × likelihood ratio
 - **likelihood ratio**: hoeveel waarschijnlijker het nieuws is als de uitkomst Yes wordt dan als hij No wordt (AI schat P(nieuws | Yes) en P(nieuws | No))
 - **posterior**: de nieuwe kans; het verschil met de prijs is de "edge"
 
+## Hoe hij slimmer wordt
+
+1. **Meer bronnen**: Google News, Bing News en Reddit, met 2-3 zoektermen per markt die de AI eenmalig bedenkt. Bij crypto-markten krijgt hij ook de actuele koers van Coinbase mee.
+2. **Twee stappen**: een snelle check (Haiku) van elk bericht. Kansrijke berichten gaan door naar een diepe analyse (Sonnet) met het hele artikel en de andere recente koppen erbij. Zonder diepe analyse handelt hij alleen bij een heel sterk signaal (1,5× de drempel).
+3. **Leren (elk uur)**: hij vergelijkt elke inschatting met de marktprijs 6 uur later en met de uiteindelijke afloop. Per categorie (sport, crypto, politiek, ...) leert hij een factor `k`: hoeveel hij de AI moet geloven. Bij verlies in een categorie wordt de drempel strenger, en bij veel verlies gaat de categorie uit.
+4. **Lessen (dagelijks)**: Sonnet bekijkt de grootste missers en goede calls en schrijft korte lessen op. Die gaan mee in elke volgende inschatting.
+
+## Budget
+
+Elke AI-aanroep wordt met de echte tokenkosten bijgehouden in `pm_ai_usage`. Bij `daily_ai_budget_usd` (standaard $2) stopt de bot voor die dag. Maximaal `deep_budget_share` (60%) daarvan gaat naar diepe analyses.
+
 ## Onderdelen
 
 | Onderdeel | Waar | Wat |
 |---|---|---|
 | Database | Supabase-project `tradingbot`, tabellen `pm_*` | markten, prijzen, nieuws, inschattingen, trades, logboek |
-| Bot | Supabase Edge Function `pm-bot` (`supabase/functions/pm-bot`) | `?job=sync` elke 10 min, `?job=news` elke 5 min (pg_cron) |
+| Bot | Supabase Edge Function `pm-bot` (`supabase/functions/pm-bot`) | `?job=sync` en `?job=news` elke 5 min, `?job=learn` elk uur (pg_cron) |
 | Dashboard | Next.js (deze repo) op Vercel | leest alles alleen-lezen uit Supabase |
 
 ## Instellingen
@@ -36,8 +47,13 @@ Alles staat in de tabel `pm_settings` (één rij), aan te passen in de Supabase 
 | `max_days_to_end` | 45 | alleen markten die binnen 45 dagen sluiten |
 | `markets_to_watch` | 25 | aantal markten dat gevolgd wordt |
 | `news_max_age_hours` | 6 | ouder nieuws wordt genegeerd |
-| `ai_model` | `claude-haiku-5-5` | model voor de inschattingen |
-| `max_ai_calls_per_day` | 400 | kostenplafond voor AI |
+| `ai_model` | `claude-haiku-5-5` | model voor de snelle check |
+| `deep_model` | `claude-sonnet-5-5` | model voor de diepe analyse en de lessen |
+| `daily_ai_budget_usd` | 2.0 | harde AI-limiet per dag in dollars |
+| `deep_budget_share` | 0.6 | maximaal deel van het budget voor diepe analyses |
+| `deep_threshold` | 0.6 | diepe analyse vanaf 60% van de drempel |
+| `learning_enabled` | true | leren aan of uit |
+| `max_ai_calls_per_day` | 400 | (niet meer gebruikt, vervangen door het dollarbudget) |
 
 ## Hoe een trade sluit
 
