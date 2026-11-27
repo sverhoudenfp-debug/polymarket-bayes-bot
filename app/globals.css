@@ -1,0 +1,31 @@
+:root {
+  --bg: #0d0f12; --panel: #15181d; --line: #252a31; --text: #e8eaed; --muted: #8b939e;
+  --green: #3ecf8e; --red: #f2706b; --amber: #e8b04b; --blue: #6aa8ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 15px; margin: 36px 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.sub { color: var(--muted); margin-top: 4px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
+.badge.paper { color: var(--amber); border-color: #5a4720; }
+.badge.live { color: var(--red); border-color: #5c2a28; }
+.badge.ok { color: var(--green); border-color: #1f4d39; }
+.badge.bad { color: var(--red); border-color: #5c2a28; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 24px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card .label { color: var(--muted); font-size: 12px; }
+.card .value { font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.table th, .table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.table th { color: var(--muted); font-weight: 500; font-size: 12px; background: #12151a; }
+.table tr:last-child td { border-bottom: none; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pos { color: var(--green); } .neg { color: var(--red); } .muted { color: var(--muted); }
+.q { max-width: 420px; }
+a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
+.small { font-size: 12px; }
+.empty { padding: 20px; color: var(--muted); background: var(--panel); border: 1px dashed var(--line); border-radius: 10px; }
+.wrap { overflow-x: auto; }
