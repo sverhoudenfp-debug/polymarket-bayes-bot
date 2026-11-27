@@ -1,12 +1,16 @@
 // Polymarket Bayes Bot
 //   ?job=sync   -> markten + prijzen bijwerken, trades afsluiten          (elke 5 min)
 //   ?job=news   -> nieuws uit meerdere bronnen, snelle + diepe inschatting (elke 5 min)
-//   ?job=learn  -> terugkijken, bijsturen per categorie, lessen trekken    (elk uur)
+//   ?job=learn  -> terugkijken, bijsturen per categorie, lessen trekken    (elk kwartier)
+//   ?job=backfill -> nieuws van de afgelopen 3 dagen narekenen tegen de echte prijzen (elke 10 min, nieuwe markten)
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { bayesUpdate, kelly } from "./bayes.ts";
 import { askJson, Budget, hasKey } from "./ai.ts";
 import { articleText, bingNews, cryptoContext, googleNews, hackerNews, NewsItem, titleKey } from "./sources.ts";
 import { calibFor, jobLearn, lessonsFor, loadCalibration } from "./learn.ts";
+import { Agent, pct, short } from "./agent.ts";
+import { ASK, cleanVerdict, SYSTEM, Verdict } from "./prompts.ts";
+import { jobBackfill } from "./backfill.ts";
 
 const GAMMA = "https://gamma-api.polymarket.com";
 
@@ -157,8 +161,9 @@ async function setupMarkets(db: SupabaseClient, s: Settings, budget: Budget) {
 
 // ---------------------------------------------------------------- SYNC
 
-async function jobSync(db: SupabaseClient, s: Settings, budget: Budget) {
+async function jobSync(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent) {
   const now = Date.now();
+  await agent.step("Markten en prijzen ophalen bij Polymarket");
   const endMax = new Date(now + s.max_days_to_end * 86400_000).toISOString();
   const endMin = new Date(now + 2 * 3600_000).toISOString();
 
@@ -212,7 +217,13 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget) {
   const drop = (existing ?? []).filter((e) => e.watching && !keepIds.has(e.id)).map((e) => e.id as string);
   if (drop.length) await db.from("pm_markets").update({ watching: false }).in("id", drop);
 
+  const newOnes = candidates.filter((c) => !known.has(c.id));
+  for (const c of newOnes.slice(0, 5)) {
+    await agent.log("info", `Nieuwe markt gevolgd: ${short(c.question, 80)} (${pct(c.yes_price ?? 0)})`, { market_id: c.id });
+  }
+  await agent.step("Zoektermen en categorieën bepalen voor nieuwe markten");
   await setupMarkets(db, s, budget);
+  await agent.step("Open trades controleren");
 
   // open trades beoordelen
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -248,6 +259,8 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget) {
         exit_reason: reason, closed_at: new Date().toISOString(),
       }).eq("id", t.id);
       closedCount++;
+      await agent.log("trade", `Trade gesloten (${reason}): ${t.side.toUpperCase()} ${short(m.question, 55)} → ` +
+        `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`, { market_id: m.id });
     }
   }
 
@@ -269,41 +282,6 @@ async function refreshMarket(db: SupabaseClient, id: string) {
 
 // ---------------------------------------------------------------- NEWS
 
-type Verdict = {
-  relevant: boolean;
-  priced_in: boolean;
-  p_e_given_h: number;
-  p_e_given_not_h: number;
-  reasoning: string;
-};
-
-function cleanVerdict(v: Record<string, unknown> | null): Verdict | null {
-  if (!v) return null;
-  const pH = num(v.p_e_given_h), pN = num(v.p_e_given_not_h);
-  if (pH === null || pN === null) return null;
-  return {
-    relevant: Boolean(v.relevant),
-    priced_in: Boolean(v.priced_in),
-    p_e_given_h: Math.min(0.99, Math.max(0.01, pH)),
-    p_e_given_not_h: Math.min(0.99, Math.max(0.01, pN)),
-    reasoning: String(v.reasoning ?? "").slice(0, 1500),
-  };
-}
-
-const SYSTEM =
-  "You are a calibrated Bayesian analyst for prediction markets. You estimate how strongly a piece of evidence " +
-  "separates the world where a market resolves YES from the world where it resolves NO. Be conservative: most " +
-  "headlines are noise (likelihood ratio near 1). Only claim strong evidence when it would be much more likely in one " +
-  "world than the other. Reply with ONLY a JSON object.";
-
-const ASK = `Estimate:
-- relevant: does this carry real information about how this market resolves?
-- p_e_given_h: probability of seeing this evidence if the market WILL resolve YES
-- p_e_given_not_h: probability of seeing this evidence if the market will resolve NO
-- priced_in: has the market price clearly already moved to reflect this?
-- reasoning: one or two short sentences.
-Return JSON: {"relevant": bool, "p_e_given_h": number, "p_e_given_not_h": number, "priced_in": bool, "reasoning": string}`;
-
 async function fetchAllNews(m: Market): Promise<NewsItem[]> {
   const queries: string[] = (m.search_queries?.length ? m.search_queries : [m.search_query || makeSearchQuery(m.question)]).slice(0, 2);
   const tasks: Promise<NewsItem[]>[] = [];
@@ -317,7 +295,7 @@ async function fetchAllNews(m: Market): Promise<NewsItem[]> {
   return (await Promise.all(tasks)).flat();
 }
 
-async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
+async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent) {
   const { data: markets } = await db.from("pm_markets").select("*").eq("watching", true).eq("closed", false);
   const list = (markets ?? []) as Market[];
   const maxAge = Date.now() - s.news_max_age_hours * 3600_000;
@@ -325,8 +303,10 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
   // 1. nieuws ophalen uit alle bronnen
   let inserted = 0;
   const perSource: Record<string, number> = { google: 0, bing: 0, hn: 0 };
+  await agent.log("search", `Zoekt nieuws voor ${list.length} markten via Google News, Bing News en Hacker News`);
   for (let i = 0; i < list.length; i += 6) {
     const batch = list.slice(i, i + 6);
+    await agent.step(`Nieuws zoeken (${Math.min(i + 6, list.length)}/${list.length}): ${short(batch[0].question, 50)}`);
     const results = await Promise.all(batch.map(fetchAllNews));
     for (let j = 0; j < batch.length; j++) {
       const seen = new Set<string>();
@@ -340,6 +320,9 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
         .select("id, source_type");
       for (const d of data ?? []) perSource[d.source_type] = (perSource[d.source_type] ?? 0) + 1;
       inserted += data?.length ?? 0;
+      if (data?.length) {
+        await agent.log("news", `${data.length} nieuw${data.length === 1 ? "" : "e"} bericht${data.length === 1 ? "" : "en"} over: ${short(batch[j].question, 70)}`, { market_id: batch[j].id });
+      }
     }
   }
   const srcMsg = `nieuw: ${inserted} (google ${perSource.google}, bing ${perSource.bing}, hacker news ${perSource.hn})`;
@@ -375,9 +358,11 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
   let screenedCount = 0, opened = 0;
   const notes: string[] = [];
 
+  if (queue.length) await agent.log("check", `${queue.length} vers${queue.length === 1 ? "" : "e"} bericht${queue.length === 1 ? "" : "en"} gaan door de snelle check`);
   for (let i = 0; i < queue.length; i += 5) {
     if (!budget.canSpend(0.002)) { notes.push("budget op tijdens screening"); break; }
     const batch = queue.slice(i, i + 5);
+    await agent.step(`Snelle check ${i + 1}-${Math.min(i + 5, queue.length)} van ${queue.length}: "${short(batch[0].title, 50)}"`);
     await db.from("pm_news").update({ evaluated: true }).in("id", batch.map((n) => n.id));
     await Promise.all(batch.map(async (n) => {
       const m = byId.get(n.market_id)!;
@@ -412,6 +397,9 @@ ${ASK}`;
         }).select("id").single();
         screenedCount++;
         if (ev) screened.push({ n, m, v, evalId: ev.id, posterior, edge, minEdge: cal.min_edge ?? s.min_edge });
+        const verdict = !v.relevant ? "ruis" : v.priced_in ? "al ingeprijsd"
+          : `${pct(prior)} → ${pct(posterior)} (bewijs ×${lr.toFixed(2)})`;
+        await agent.log("check", `"${short(n.title, 70)}" → ${verdict}`, { market_id: m.id, url: n.url });
       } catch (e) {
         notes.push(String(e).slice(0, 100));
       }
@@ -432,7 +420,12 @@ ${ASK}`;
     let finalPosterior = x.posterior, finalEdge = x.edge, finalEval = x.evalId, decided = false;
 
     if (deepCount < 4 && budget.canDeep(0.03)) {
+      let host = x.n.source ?? x.n.source_type;
+      try { if (!x.n.url.includes("news.google.com")) host = new URL(x.n.url).hostname.replace(/^www\./, ""); } catch { /* laat zo */ }
+      await agent.step(`Leest het hele artikel (${host}) voor diepe analyse`);
+      await agent.log("deep", `Kansrijk signaal, leest het hele artikel: "${short(x.n.title, 60)}"`, { market_id: x.m.id, url: x.n.url });
       const article = await articleText(x.n.url);
+      await agent.step(`Diepe analyse met ${s.deep_model}: ${short(x.m.question, 50)}`);
       const { data: others } = await db.from("pm_news").select("title, source, published_at")
         .eq("market_id", x.m.id).gte("published_at", new Date(Date.now() - 12 * 3600_000).toISOString())
         .neq("id", x.n.id).order("published_at", { ascending: false }).limit(8);
@@ -472,6 +465,9 @@ ${ASK}`;
           }).select("id").single();
           if (ev) finalEval = ev.id;
           decided = true;
+          await agent.log("deep", `Diepe analyse${article ? " (artikel gelezen)" : ""}: ` +
+            (!v.relevant ? "toch ruis" : v.priced_in ? "al ingeprijsd" : `${pct(prior)} → ${pct(finalPosterior)}`) +
+            ` — ${short(v.reasoning, 140)}`, { market_id: x.m.id, url: x.n.url });
           if (!v.relevant || v.priced_in) continue;
         }
       } catch (e) {
@@ -483,8 +479,14 @@ ${ASK}`;
     const needed = decided ? x.minEdge : x.minEdge * 1.5;
     if (Math.abs(finalEdge) < needed) continue;
     const result = await maybeOpenTrade(db, s, x.m, finalEval, finalPosterior, x.minEdge);
-    if (result === "opened") opened++;
-    else notes.push(result);
+    if (result === "opened") {
+      opened++;
+      await agent.log("trade", `Nep-trade geopend: ${finalPosterior > Number(x.m.yes_price) ? "YES" : "NO"} op ` +
+        `${short(x.m.question, 60)} (markt ${pct(Number(x.m.yes_price))}, wij ${pct(finalPosterior)})`, { market_id: x.m.id });
+    } else {
+      notes.push(result);
+      await agent.log("info", `Geen trade op ${short(x.m.question, 50)}: ${result}`, { market_id: x.m.id });
+    }
   }
 
   return `${srcMsg}. Gescreend: ${screenedCount}, diep: ${deepCount}, trades: ${opened}. ` +
@@ -553,19 +555,30 @@ Deno.serve(async (req) => {
   const budget = await Budget.load(db, Number(s.daily_ai_budget_usd), Number(s.deep_budget_share));
   const out: Record<string, string> = {};
 
+  const LABEL: Record<string, string> = {
+    sync: "Markten bijwerken", news: "Nieuws checken", learn: "Leren van resultaten", backfill: "Terugblik op afgelopen dagen",
+  };
   for (const j of job === "all" ? ["sync", "news", "learn"] : [job]) {
+    const agent = new Agent(db, j);
+    await agent.start(LABEL[j] ?? j);
     try {
-      if (j === "sync") out[j] = await jobSync(db, s, budget);
-      else if (j === "news") out[j] = await jobNews(db, s, budget);
+      if (j === "sync") out[j] = await jobSync(db, s, budget, agent);
+      else if (j === "news") out[j] = await jobNews(db, s, budget, agent);
       else if (j === "learn") {
         out[j] = s.learning_enabled
-          ? await jobLearn(db, budget, Number(s.min_edge), s.deep_model, (id) => refreshMarket(db, id))
+          ? await jobLearn(db, budget, Number(s.min_edge), s.deep_model, (id) => refreshMarket(db, id), agent)
           : "leren staat uit";
+      } else if (j === "backfill") {
+        out[j] = s.learning_enabled ? await jobBackfill(db, s.ai_model, budget, agent) : "leren staat uit";
       } else out[j] = "onbekende taak";
       await log(db, j, true, out[j]);
+      if (j === "learn") await agent.log("learn", `Leerronde klaar: ${out[j]}`);
     } catch (e) {
       out[j] = `FOUT: ${e instanceof Error ? e.message : JSON.stringify(e)}`;
       await log(db, j, false, out[j]);
+      await agent.log("error", `${LABEL[j] ?? j} mislukt: ${out[j].slice(0, 200)}`);
+    } finally {
+      await agent.done();
     }
   }
   return new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } });

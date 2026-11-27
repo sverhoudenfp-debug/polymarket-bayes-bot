@@ -61,10 +61,10 @@ const iso = (s: string) => {
   return isNaN(d.getTime()) ? null : d.toISOString();
 };
 
-export async function googleNews(query: string): Promise<NewsItem[]> {
-  const r = await get(`https://news.google.com/rss/search?q=${encodeURIComponent(query + " when:1d")}&hl=en-US&gl=US&ceid=US:en`);
+export async function googleNews(query: string, window = "1d", max = 10): Promise<NewsItem[]> {
+  const r = await get(`https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:${window}`)}&hl=en-US&gl=US&ceid=US:en`);
   if (!r) return [];
-  return parseRss(await r.text()).slice(0, 10).filter((i) => i.title && i.link).map((i) => ({
+  return parseRss(await r.text()).slice(0, max).filter((i) => i.title && i.link).map((i) => ({
     title: i.title, url: i.link, source: i.source, source_type: "google", published_at: iso(i.pub), snippet: null,
   }));
 }

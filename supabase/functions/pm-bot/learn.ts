@@ -1,6 +1,7 @@
 // Het leersysteem: kijkt terug naar eigen inschattingen en stelt zichzelf bij
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Budget, askJson } from "./ai.ts";
+import type { Agent } from "./agent.ts";
 
 const logit = (p: number) => Math.log(p / (1 - p));
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
@@ -21,18 +22,30 @@ export function calibFor(map: Map<string, Calib>, category: string | null): Cali
 }
 
 type EvalRow = {
-  category: string | null; prior: number; raw_lr: number; price_6h: number | null; outcome: number | null;
+  category: string | null; prior: number; raw_lr: number;
+  price_1h: number | null; price_6h: number | null; outcome: number | null;
 };
+
+/** Beste beschikbare "waarheid": echte afloop > prijs na 6 uur > prijs na 1 uur. */
+function targetOf(r: { outcome: number | null; price_6h: number | null; price_1h: number | null }) {
+  if (r.outcome !== null) return { t: Number(r.outcome), w: 2 };
+  if (r.price_6h !== null) return { t: Number(r.price_6h), w: 1 };
+  if (r.price_1h !== null) return { t: Number(r.price_1h), w: 0.5 };
+  return null;
+}
 
 /** Zoekt de demping k waarbij onze kansen het dichtst bij de werkelijkheid kwamen. */
 function fitK(rows: EvalRow[]) {
-  const pts = rows.map((r) => ({
-    lp: logit(clamp(Number(r.prior))),
-    ll: Math.log(Math.min(20, Math.max(0.05, Number(r.raw_lr)))),
-    prior: Number(r.prior),
-    target: r.outcome !== null ? Number(r.outcome) : Number(r.price_6h),
-    w: r.outcome !== null ? 2 : 1, // echte afloop telt zwaarder dan de prijs 6 uur later
-  }));
+  const pts = rows.flatMap((r) => {
+    const tg = targetOf(r);
+    return tg ? [{
+      lp: logit(clamp(Number(r.prior))),
+      ll: Math.log(Math.min(20, Math.max(0.05, Number(r.raw_lr)))),
+      prior: Number(r.prior),
+      target: tg.t,
+      w: tg.w,
+    }] : [];
+  });
   const wsum = pts.reduce((a, p) => a + p.w, 0) || 1;
   const errFor = (k: number) => pts.reduce((a, p) => a + p.w * (sigmoid(p.lp + k * p.ll) - p.target) ** 2, 0) / wsum;
 
@@ -55,23 +68,26 @@ function fitK(rows: EvalRow[]) {
 
 export async function jobLearn(
   db: SupabaseClient, budget: Budget, baseMinEdge: number, deepModel: string,
-  refreshMarket: (id: string) => Promise<void>,
+  refreshMarket: (id: string) => Promise<void>, agent: Agent,
 ): Promise<string> {
   // 1. afloop ophalen voor markten waarvan de einddatum voorbij is
+  await agent.step("Uitslagen ophalen van afgelopen markten");
   const { data: pendingMarkets } = await db.from("pm_markets").select("id")
     .is("resolved_outcome", null).lt("end_date", new Date().toISOString()).limit(15);
   for (const m of pendingMarkets ?? []) await refreshMarket(m.id);
 
   // 2. prijzen 1 en 6 uur na elke inschatting invullen
+  await agent.step("Kijken wat de markt deed na eerdere inschattingen");
   await db.rpc("pm_fill_outcomes");
 
   // 3. per categorie de beste demping k en drempel bepalen
+  await agent.step("Eigen nauwkeurigheid per categorie berekenen");
   const since = new Date(Date.now() - 60 * 86400_000).toISOString();
   const { data: evals } = await db.from("pm_evaluations")
-    .select("category, prior, raw_lr, price_6h, outcome")
+    .select("category, prior, raw_lr, price_1h, price_6h, outcome")
     .eq("relevant", true).not("raw_lr", "is", null).neq("raw_lr", 1)
-    .or("price_6h.not.is.null,outcome.not.is.null")
-    .gte("created_at", since).limit(3000);
+    .or("price_1h.not.is.null,price_6h.not.is.null,outcome.not.is.null")
+    .gte("created_at", since).limit(5000);
   const rows = (evals ?? []) as EvalRow[];
 
   const { data: trades } = await db.from("pm_trades")
@@ -79,12 +95,16 @@ export async function jobLearn(
 
   const cats = new Set<string>(["all", ...rows.map((r) => r.category ?? "other")]);
   const out: string[] = [];
-  const global = rows.length >= 15 ? fitK(rows) : null;
+  const global = rows.length >= 10 ? fitK(rows) : null;
+  const { data: before } = await db.from("pm_calibration").select("category, k");
+  const oldK = new Map((before ?? []).map((b) => [b.category as string, Number(b.k)]));
 
   for (const cat of cats) {
     const sub = cat === "all" ? rows : rows.filter((r) => (r.category ?? "other") === cat);
-    const fit = sub.length >= 15 ? fitK(sub) : null;
-    const k = fit?.k ?? global?.k ?? 1;
+    const fit = sub.length >= 6 ? fitK(sub) : null;
+    // weinig voorbeelden? dan trekken we het resultaat richting het algemene beeld (voorkomt toevalstreffers)
+    const kGlobal = global?.k ?? 1;
+    const k = fit ? Math.round(((fit.n * fit.k + 10 * kGlobal) / (fit.n + 10)) * 100) / 100 : kGlobal;
 
     const tr = (trades ?? []).filter((t) =>
       cat === "all" || ((t.pm_evaluations as { category?: string } | null)?.category ?? "other") === cat);
@@ -105,29 +125,41 @@ export async function jobLearn(
       hit_rate: fit?.hitRate ?? null, err_bot: fit?.errBot ?? null, err_market: fit?.errMarket ?? null,
       min_edge: minEdge, trades_n: tr.length, roi, updated_at: new Date().toISOString(),
     }, { onConflict: "category" });
-    if (fit) out.push(`${cat}: k=${k} (n=${fit.n})`);
+    if (fit) {
+      out.push(`${cat}: k=${k} (n=${fit.n})`);
+      const prev = oldK.get(cat);
+      if (prev === undefined || Math.abs(prev - k) >= 0.05) {
+        const name = cat === "all" ? "algemeen" : cat;
+        await agent.log("learn", `Bijgesteld (${name}): vertrouwen in AI ${Math.round((prev ?? 1) * 100)}% → ${Math.round(k * 100)}% ` +
+          `op basis van ${fit.n} voorbeelden, goede richting ${fit.hitRate !== null ? Math.round(fit.hitRate * 100) + "%" : "–"}`);
+      }
+    }
   }
 
-  // 4. één keer per dag: lessen trekken uit de grootste missers
-  const lessonMsg = await maybeWriteLessons(db, budget, deepModel);
+  // 4. lessen trekken uit de grootste missers (elke 8 uur)
+  await agent.step("Lessen trekken uit eigen fouten");
+  const lessonMsg = await maybeWriteLessons(db, budget, deepModel, agent);
 
-  return `kalibratie: ${out.length ? out.join(", ") : "nog te weinig data (min. 15 per categorie)"}. ${lessonMsg}`;
+  // 5. oud logboek opruimen
+  await db.from("pm_activity").delete().lt("created_at", new Date(Date.now() - 3 * 86400_000).toISOString());
+
+  return `kalibratie: ${out.length ? out.join(", ") : `nog te weinig data (${rows.length} voorbeelden)`}. ${lessonMsg}`;
 }
 
-async function maybeWriteLessons(db: SupabaseClient, budget: Budget, model: string): Promise<string> {
+async function maybeWriteLessons(db: SupabaseClient, budget: Budget, model: string, agent: Agent): Promise<string> {
   const { data: last } = await db.from("pm_lessons").select("created_at").order("created_at", { ascending: false }).limit(1);
-  if (last?.[0] && Date.now() - Date.parse(last[0].created_at) < 20 * 3600_000) return "lessen: al bijgewerkt vandaag.";
+  if (last?.[0] && Date.now() - Date.parse(last[0].created_at) < 8 * 3600_000) return "lessen: recent bijgewerkt.";
   if (!budget.canSpend(0.08)) return "lessen: budget op.";
 
   const since = new Date(Date.now() - 4 * 86400_000).toISOString();
   const { data } = await db.from("pm_evaluations")
-    .select("category, prior, posterior, price_6h, outcome, reasoning, stage, pm_news(title, source), pm_markets(question)")
-    .eq("relevant", true).or("price_6h.not.is.null,outcome.not.is.null").gte("created_at", since).limit(400);
-  const ex = (data ?? []).map((e) => {
-    const target = e.outcome !== null ? Number(e.outcome) : Number(e.price_6h);
-    return { ...e, target, err: Math.abs(Number(e.posterior) - target), moved: target - Number(e.prior) };
+    .select("category, prior, posterior, price_1h, price_6h, outcome, reasoning, stage, pm_news(title, source), pm_markets(question)")
+    .eq("relevant", true).or("price_1h.not.is.null,price_6h.not.is.null,outcome.not.is.null").gte("created_at", since).limit(600);
+  const ex = (data ?? []).flatMap((e) => {
+    const tg = targetOf(e as { outcome: number | null; price_6h: number | null; price_1h: number | null });
+    return tg ? [{ ...e, target: tg.t, err: Math.abs(Number(e.posterior) - tg.t), moved: tg.t - Number(e.prior) }] : [];
   });
-  if (ex.length < 8) return `lessen: nog te weinig afgeronde voorbeelden (${ex.length}/8).`;
+  if (ex.length < 6) return `lessen: nog te weinig afgeronde voorbeelden (${ex.length}/6).`;
 
   const worst = [...ex].sort((a, b) => b.err - a.err).slice(0, 12);
   const best = [...ex].filter((e) => Math.sign(Number(e.posterior) - Number(e.prior)) === Math.sign(e.moved) && Math.abs(e.moved) > 0.02)
@@ -151,6 +183,7 @@ async function maybeWriteLessons(db: SupabaseClient, budget: Budget, model: stri
   const valid = lessons.filter((l) => l?.lesson && l?.category).slice(0, 8)
     .map((l) => ({ category: String(l.category).toLowerCase(), lesson: String(l.lesson).slice(0, 300) }));
   await db.from("pm_lessons").insert(valid);
+  for (const l of valid.slice(0, 3)) await agent.log("learn", `Nieuwe les (${l.category}): ${l.lesson}`);
 
   // alleen de 30 nieuwste lessen blijven actief
   const { data: keep } = await db.from("pm_lessons").select("id").eq("active", true)

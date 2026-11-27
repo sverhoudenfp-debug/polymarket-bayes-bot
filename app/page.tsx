@@ -1,4 +1,8 @@
 import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson, type Usage } from "@/lib/db";
+import AgentPanel from "./AgentPanel";
+import AutoRefresh from "./AutoRefresh";
+
+export const dynamic = "force-dynamic";
 
 const CAT_NL: Record<string, string> = {
   all: "Alles samen", sports: "Sport", crypto: "Crypto", politics: "Politiek", economy: "Economie",
@@ -7,12 +11,10 @@ const CAT_NL: Record<string, string> = {
 const cat = (c: string | null | undefined) => CAT_NL[c ?? "other"] ?? c ?? "Overig";
 const SRC_NL: Record<string, string> = { google: "Google", bing: "Bing", hn: "Hacker News" };
 
-export const dynamic = "force-dynamic";
-
 const pct = (p: number | null | undefined) => (p === null || p === undefined ? "–" : `${(Number(p) * 100).toFixed(1)}%`);
-const usd = (v: number | null | undefined) =>
-  v === null || v === undefined ? "–" : `${Number(v) < 0 ? "-" : ""}$${Math.abs(Number(v)).toFixed(2)}`;
-const cls = (v: number | null | undefined) => (v === null || v === undefined ? "" : Number(v) >= 0 ? "pos" : "neg");
+const usd = (v: number | null | undefined, sign = false) =>
+  v === null || v === undefined ? "–" : `${Number(v) < 0 ? "−" : sign && Number(v) > 0 ? "+" : ""}$${Math.abs(Number(v)).toFixed(2)}`;
+const cls = (v: number | null | undefined) => (v === null || v === undefined || Number(v) === 0 ? "" : Number(v) > 0 ? "pos" : "neg");
 const when = (s: string | null) =>
   s ? new Date(s).toLocaleString("nl-NL", { timeZone: "America/New_York", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "–";
 const pmUrl = (m?: Market) => (m?.event_slug ? `https://polymarket.com/event/${m.event_slug}` : m?.slug ? `https://polymarket.com/market/${m.slug}` : "#");
@@ -22,187 +24,270 @@ function sellPrice(t: Trade, m?: Market): number | null {
   return t.side === "yes" ? Number(m.best_bid ?? m.yes_price) : 1 - Number(m.best_ask ?? m.yes_price);
 }
 
+type LearnRow = { backtest: boolean; price_1h: number | null; price_6h: number | null; outcome: number | null; category: string | null };
+
+function Equity({ start, closed }: { start: number; closed: Trade[] }) {
+  const sorted = [...closed].filter((t) => t.closed_at).sort((a, b) => Date.parse(a.closed_at!) - Date.parse(b.closed_at!));
+  const pts = [start];
+  for (const t of sorted) pts.push(pts[pts.length - 1] + Number(t.pnl_usd ?? 0));
+  if (pts.length < 2) pts.push(start);
+  const W = 600, H = 170, P = 10;
+  const min = Math.min(...pts), max = Math.max(...pts);
+  const span = Math.max(max - min, start * 0.02);
+  const lo = (min + max) / 2 - span / 2 - span * 0.1, hi = (min + max) / 2 + span / 2 + span * 0.1;
+  const x = (i: number) => P + (i / (pts.length - 1)) * (W - 2 * P);
+  const y = (v: number) => H - P - ((v - lo) / (hi - lo)) * (H - 2 * P);
+  const line = pts.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const up = pts[pts.length - 1] >= start;
+  const color = up ? "var(--green)" : "var(--red)";
+  return (
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="eq" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor={up ? "#22d37a" : "#ff5c5c"} stopOpacity="0.25" />
+          <stop offset="100%" stopColor={up ? "#22d37a" : "#ff5c5c"} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {[0.25, 0.5, 0.75].map((f) => (
+        <line key={f} x1={P} x2={W - P} y1={P + f * (H - 2 * P)} y2={P + f * (H - 2 * P)} stroke="#1d232a" strokeDasharray="3 4" />
+      ))}
+      <line x1={P} x2={W - P} y1={y(start)} y2={y(start)} stroke="#5f6b78" strokeDasharray="2 3" />
+      <polygon points={`${x(0)},${H - P} ${line} ${x(pts.length - 1)},${H - P}`} fill="url(#eq)" />
+      <polyline points={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      <circle cx={x(pts.length - 1)} cy={y(pts[pts.length - 1])} r="3.5" fill={color} />
+    </svg>
+  );
+}
+
 export default async function Page() {
   const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
-  const [settingsRows, markets, trades, evals, runs, calib, lessons, usage] = await Promise.all([
+  const [settingsRows, markets, trades, evals, runs, calib, lessons, usage, learnRows] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<Market>("pm_markets", "select=*&order=liquidity.desc"),
-    q<Trade>("pm_trades", "select=*&order=opened_at.desc&limit=200"),
-    q<Evaluation>("pm_evaluations", "select=*,pm_news(title,url,source,source_type)&order=created_at.desc&limit=50"),
-    q<Run>("pm_runs", "select=*&order=created_at.desc&limit=15"),
+    q<Trade>("pm_trades", "select=*&order=opened_at.desc&limit=300"),
+    q<Evaluation>("pm_evaluations", "select=*,pm_news(title,url,source,source_type)&backtest=eq.false&order=created_at.desc&limit=40"),
+    q<Run>("pm_runs", "select=*&order=created_at.desc&limit=10"),
     q<Calibration>("pm_calibration", "select=*&order=n.desc"),
     q<Lesson>("pm_lessons", "select=*&active=eq.true&order=created_at.desc&limit=30"),
-    q<Usage>("pm_ai_usage", `select=model,purpose,cost_usd&created_at=gte.${dayStart.toISOString()}&limit=10000`),
+    q<Usage>("pm_ai_usage", `select=model,purpose,cost_usd&created_at=gte.${dayStart.toISOString()}&limit=20000`),
+    q<LearnRow>("pm_evaluations", "select=backtest,price_1h,price_6h,outcome,category&relevant=eq.true&limit=20000"),
   ]);
-  const aiToday = usage.reduce((a, u) => a + Number(u.cost_usd), 0);
-  const deepToday = usage.filter((u) => u.purpose === "deep").length;
+
   const s = settingsRows[0] ?? {};
   const byId = new Map(markets.map((m) => [m.id, m]));
   const open = trades.filter((t) => t.status === "open");
   const closed = trades.filter((t) => t.status !== "open");
-
+  const start = Number(s.bankroll_usd ?? 1000);
   const realized = closed.reduce((a, t) => a + Number(t.pnl_usd ?? 0), 0);
   const unrealized = open.reduce((a, t) => {
     const p = sellPrice(t, byId.get(t.market_id));
     return p === null ? a : a + Number(t.shares) * p - Number(t.stake_usd);
   }, 0);
   const wins = closed.filter((t) => Number(t.pnl_usd ?? 0) > 0).length;
-  const bankroll = Number(s.bankroll_usd ?? 0) + realized;
   const watching = markets.filter((m) => m.watching && !m.closed);
-  const signals = evals.filter((e) => e.relevant && Math.abs(Number(e.edge)) >= Number(s.min_edge ?? 0.08));
+
+  const budget = Number(s.daily_ai_budget_usd ?? 2);
+  const aiToday = usage.reduce((a, u) => a + Number(u.cost_usd), 0);
+  const deepToday = usage.filter((u) => u.purpose === "deep").length;
+
+  const finished = learnRows.filter((r) => r.price_1h !== null || r.price_6h !== null || r.outcome !== null);
+  const fromBacktest = finished.filter((r) => r.backtest).length;
+  const learnTarget = 150;
+  const calibCats = calib.filter((c) => c.category !== "all");
+  const calibAll = calib.find((c) => c.category === "all");
   const lastRun = runs[0];
 
   return (
-    <main>
-      <div className="top">
-        <div>
-          <h1>Bayes Bot · Polymarket</h1>
-          <div className="sub">Nieuws → nieuwe kans → handelen op het verschil met de marktprijs</div>
+    <>
+      <AutoRefresh seconds={30} />
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">▲</span><span>BAYES</span><span className="slash">//</span><span>BOT</span>
+          <span className="muted" style={{ fontWeight: 400, letterSpacing: 0 }}>polymarket terminal</span>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <span className={`badge ${s.mode === "live" ? "live" : "paper"}`}>{s.mode === "live" ? "LIVE" : "PAPER TRADING"}</span>
-          {s.kill_switch ? <span className="badge bad">NOODSTOP AAN</span> : null}
-          {lastRun ? (
-            <span className={`badge ${lastRun.ok ? "ok" : "bad"}`}>laatste run {when(lastRun.created_at)}</span>
-          ) : (
-            <span className="badge">nog geen runs</span>
-          )}
+        <div className="right">
+          <span className={`tag ${s.mode === "live" ? "live" : "paper"}`}>{s.mode === "live" ? "LIVE" : "PAPER"}</span>
+          {s.kill_switch ? <span className="tag bad">NOODSTOP</span> : null}
+          <span className="tag">AI ${aiToday.toFixed(2)} / ${budget.toFixed(2)}</span>
+          {lastRun ? <span className={`tag ${lastRun.ok ? "ok" : "bad"}`}>laatste run {when(lastRun.created_at)} NY</span> : null}
         </div>
-      </div>
+      </header>
 
-      <div className="cards">
-        <div className="card"><div className="label">Kapitaal (nep)</div><div className="value">{usd(bankroll)}</div></div>
-        <div className="card"><div className="label">Gerealiseerde winst</div><div className={`value ${cls(realized)}`}>{usd(realized)}</div></div>
-        <div className="card"><div className="label">Open winst/verlies</div><div className={`value ${cls(unrealized)}`}>{usd(unrealized)}</div></div>
-        <div className="card"><div className="label">Winrate</div><div className="value">{closed.length ? `${Math.round((wins / closed.length) * 100)}%` : "–"}</div><div className="small muted">{wins}/{closed.length} trades</div></div>
-        <div className="card"><div className="label">Open trades</div><div className="value">{open.length}</div></div>
-        <div className="card"><div className="label">Markten gevolgd</div><div className="value">{watching.length}</div></div>
-        <div className="card">
-          <div className="label">AI-kosten vandaag</div>
-          <div className="value">${aiToday.toFixed(2)}</div>
-          <div className="small muted">van ${Number(s.daily_ai_budget_usd ?? 2).toFixed(2)} · {usage.length} vragen, {deepToday} diep</div>
-        </div>
-      </div>
+      <div className="shell">
+        <main className="main">
+          {/* ---- kerncijfers */}
+          <section className="kpis">
+            <div className="kpi"><div className="label">Kapitaal (nep)</div><div className="value">{usd(start + realized)}</div><div className="sub">start {usd(start)}</div></div>
+            <div className="kpi"><div className="label">Gerealiseerd</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">{closed.length} gesloten trades</div></div>
+            <div className="kpi"><div className="label">Open W/V</div><div className={`value ${cls(unrealized)}`}>{usd(unrealized, true)}</div><div className="sub">{open.length} open trades</div></div>
+            <div className="kpi"><div className="label">Winrate</div><div className="value">{closed.length ? `${Math.round((wins / closed.length) * 100)}%` : "–"}</div><div className="sub">{wins}/{closed.length}</div></div>
+            <div className="kpi"><div className="label">Markten</div><div className="value">{watching.length}</div><div className="sub">gevolgd</div></div>
+            <div className="kpi">
+              <div className="label">AI vandaag</div><div className="value">${aiToday.toFixed(2)}</div>
+              <div className="sub">{usage.length} vragen · {deepToday} diep</div>
+              <div className={`bar ${aiToday / budget > 0.8 ? "warn" : ""}`}><span style={{ width: `${Math.min(100, (aiToday / budget) * 100)}%` }} /></div>
+            </div>
+            <div className="kpi">
+              <div className="label">Leervoorbeelden</div><div className="value">{finished.length}</div>
+              <div className="sub">{fromBacktest} uit terugblik</div>
+              <div className="bar"><span style={{ width: `${Math.min(100, (finished.length / learnTarget) * 100)}%` }} /></div>
+            </div>
+          </section>
 
-      <h2>Open trades</h2>
-      {open.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Markt</th><th>Kant</th><th>Instap</th><th>Doel</th><th>Nu</th><th>Inzet</th><th>W/V</th><th>Geopend</th></tr></thead>
-          <tbody>{open.map((t) => {
-            const m = byId.get(t.market_id); const now = sellPrice(t, m);
-            const pnl = now === null ? null : Number(t.shares) * now - Number(t.stake_usd);
-            return (<tr key={t.id}>
-              <td className="q"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
-              <td>{t.side.toUpperCase()}</td><td className="num">{pct(t.entry_price)}</td><td className="num">{pct(t.target_price)}</td>
-              <td className="num">{pct(now)}</td><td className="num">{usd(t.stake_usd)}</td>
-              <td className={`num ${cls(pnl)}`}>{usd(pnl)}</td><td className="num small">{when(t.opened_at)}</td>
-            </tr>);
-          })}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen open trades. De bot opent er pas een als nieuws de kans duidelijk verschuift.</div>}
-
-      <h2>Laatste inschattingen</h2>
-      {evals.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Nieuws</th><th>Markt</th><th>Prijs</th><th>Bewijs (LR)</th><th>Onze kans</th><th>Verschil</th><th>Actie</th></tr></thead>
-          <tbody>{evals.map((e) => {
-            const m = byId.get(e.market_id);
-            return (<tr key={e.id}>
-              <td className="q">
-                <div style={{ display: "flex", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
-                  <span className={`badge ${e.stage === "deep" ? "ok" : ""}`}>{e.stage === "deep" ? "diepe analyse" : "snelle check"}</span>
-                  <span className="badge">{cat(e.category)}</span>
-                  {e.pm_news ? <span className="badge">{SRC_NL[e.pm_news.source_type] ?? e.pm_news.source_type}</span> : null}
+          {/* ---- grafiek + leren */}
+          <section className="two">
+            <div className="panel">
+              <div className="panel-head"><span>Kapitaal</span><span className="hint">na elke gesloten trade</span></div>
+              <div className="panel-body" style={{ paddingBottom: 6 }}>
+                <Equity start={start} closed={closed} />
+                <div className="small muted mono" style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+                  <span>start {usd(start)}</span><span>nu {usd(start + realized)}</span>
                 </div>
-                {e.pm_news ? <a href={e.pm_news.url} target="_blank">{e.pm_news.title}</a> : "–"}
-                {e.reasoning ? <div className="small muted">{e.reasoning}</div> : null}
-              </td>
-              <td className="q small"><a href={pmUrl(m)} target="_blank">{m?.question ?? e.market_id}</a></td>
-              <td className="num">{pct(e.prior)}</td>
-              <td className="num">{e.relevant ? `×${Number(e.likelihood_ratio).toFixed(2)}` : <span className="muted">ruis</span>}</td>
-              <td className="num">{pct(e.posterior)}</td>
-              <td className={`num ${cls(e.edge)}`}>{(Number(e.edge) * 100).toFixed(1)} pt</td>
-              <td className="small">{e.acted ? <span className="badge ok">trade</span> : e.priced_in ? <span className="muted">al ingeprijsd</span> : <span className="muted">–</span>}</td>
-            </tr>);
-          })}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen inschattingen. Die verschijnen zodra er vers nieuws is en de AI-sleutel is ingesteld.</div>}
-      <div className="small muted" style={{ marginTop: 8 }}>{signals.length} van de laatste {evals.length} inschattingen waren sterk genoeg voor een signaal.</div>
+              </div>
+            </div>
 
-      <h2>Wat de bot geleerd heeft</h2>
-      <div className="small muted" style={{ marginBottom: 10 }}>
-        Elk uur vergelijkt de bot zijn inschattingen met wat de markt daarna deed. &quot;Vertrouwen in AI&quot; onder 100% betekent dat hij
-        de AI dempt omdat die te enthousiast was; boven 100% dat de AI juist te voorzichtig was. Per categorie zijn minstens 15 voorbeelden nodig.
+            <div className="panel">
+              <div className="panel-head">
+                <span>Wat de bot geleerd heeft</span>
+                <span className="hint">{calibAll?.hit_rate != null ? `goede richting ${Math.round(Number(calibAll.hit_rate) * 100)}%` : "leert nog"}</span>
+              </div>
+              {calibCats.length ? (
+                <>
+                  <div className="panel-note">Balk = hoeveel de bot de AI gelooft. Het streepje is 100%. Links daarvan dempt hij de AI, rechts versterkt hij.</div>
+                  {calibCats.map((c) => {
+                    const k = Number(c.k);
+                    const ready = c.n >= 6;
+                    return (
+                      <div className="learn-row" key={c.category}>
+                        <span>{cat(c.category)}</span>
+                        <div className="kbar" title={`${c.n} voorbeelden`}>
+                          <span className="fill" style={{ width: `${Math.min(100, (k / 1.5) * 100)}%`, opacity: ready ? 1 : 0.35 }} />
+                          <span className="mid" />
+                        </div>
+                        <span className="num" style={{ textAlign: "right" }}>
+                          {ready ? `${Math.round(k * 100)}%` : <span className="muted">{c.n}/6</span>}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </>
+              ) : <div className="empty">Nog niets geleerd. De terugblik verzamelt nu voorbeelden; de eerste leerronde volgt binnen 15 minuten.</div>}
+            </div>
+          </section>
+
+          {/* ---- open trades */}
+          <section className="panel">
+            <div className="panel-head"><span>Open trades</span><span className="hint">{open.length} open</span></div>
+            {open.length ? (
+              <div className="wrap"><table className="table">
+                <thead><tr><th>Markt</th><th>Kant</th><th>Instap</th><th>Doel</th><th>Nu</th><th>Inzet</th><th>W/V</th><th>Geopend</th></tr></thead>
+                <tbody>{open.map((t) => {
+                  const m = byId.get(t.market_id); const now = sellPrice(t, m);
+                  const pnl = now === null ? null : Number(t.shares) * now - Number(t.stake_usd);
+                  return (<tr key={t.id}>
+                    <td className="q"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
+                    <td className={t.side === "yes" ? "side-yes" : "side-no"}>{t.side.toUpperCase()}</td>
+                    <td className="num">{pct(t.entry_price)}</td><td className="num">{pct(t.target_price)}</td>
+                    <td className="num">{pct(now)}</td><td className="num">{usd(t.stake_usd)}</td>
+                    <td className={`num ${cls(pnl)}`}>{usd(pnl, true)}</td><td className="num small dim">{when(t.opened_at)}</td>
+                  </tr>);
+                })}</tbody>
+              </table></div>
+            ) : <div className="empty">Geen open trades. De bot opent er pas een als nieuws de kans duidelijk verschuift.</div>}
+          </section>
+
+          {/* ---- signalen */}
+          <section className="panel">
+            <div className="panel-head"><span>Live inschattingen</span><span className="hint">nieuws → bewijs → nieuwe kans</span></div>
+            {evals.length ? (
+              <div className="wrap"><table className="table">
+                <thead><tr><th>Nieuws</th><th>Markt</th><th>Prijs</th><th>Bewijs</th><th>Bot</th><th>Verschil</th><th></th></tr></thead>
+                <tbody>{evals.map((e) => {
+                  const m = byId.get(e.market_id);
+                  return (<tr key={e.id}>
+                    <td className="q">
+                      <div className="chips">
+                        <span className={`tag ${e.stage === "deep" ? "deep" : ""}`}>{e.stage === "deep" ? "diep" : "snel"}</span>
+                        <span className="tag">{cat(e.category)}</span>
+                        {e.pm_news ? <span className="tag">{SRC_NL[e.pm_news.source_type] ?? e.pm_news.source_type}</span> : null}
+                      </div>
+                      {e.pm_news ? <a href={e.pm_news.url} target="_blank">{e.pm_news.title}</a> : "–"}
+                      {e.reasoning ? <div className="reason">{e.reasoning}</div> : null}
+                    </td>
+                    <td className="q small"><a href={pmUrl(m)} target="_blank" className="dim">{m?.question ?? e.market_id}</a></td>
+                    <td className="num">{pct(e.prior)}</td>
+                    <td className="num">{e.relevant ? `×${Number(e.likelihood_ratio).toFixed(2)}` : <span className="muted">ruis</span>}</td>
+                    <td className="num">{pct(e.posterior)}</td>
+                    <td className={`num ${cls(e.edge)}`}>{Number(e.edge) > 0 ? "+" : ""}{(Number(e.edge) * 100).toFixed(1)}pt</td>
+                    <td className="small">{e.acted ? <span className="tag ok">trade</span> : e.priced_in ? <span className="muted">ingeprijsd</span> : null}</td>
+                  </tr>);
+                })}</tbody>
+              </table></div>
+            ) : <div className="empty">Nog geen inschattingen.</div>}
+          </section>
+
+          {/* ---- lessen + gesloten trades */}
+          <section className="two">
+            <div className="panel">
+              <div className="panel-head"><span>Lessen uit eigen fouten</span><span className="hint">gaan mee in elke inschatting</span></div>
+              {lessons.length ? (
+                <div className="wrap"><table className="table"><tbody>{lessons.map((l) => (
+                  <tr key={l.id}><td style={{ width: 110 }}><span className="tag">{cat(l.category)}</span></td><td>{l.lesson}</td></tr>
+                ))}</tbody></table></div>
+              ) : <div className="empty">Nog geen lessen. Ze verschijnen zodra er genoeg afgeronde voorbeelden zijn.</div>}
+            </div>
+            <div className="panel">
+              <div className="panel-head"><span>Gesloten trades</span><span className="hint">{closed.length} totaal</span></div>
+              {closed.length ? (
+                <div className="wrap"><table className="table">
+                  <thead><tr><th>Markt</th><th>Kant</th><th>W/V</th><th>Reden</th></tr></thead>
+                  <tbody>{closed.slice(0, 25).map((t) => {
+                    const m = byId.get(t.market_id);
+                    return (<tr key={t.id}>
+                      <td className="q small"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
+                      <td className={t.side === "yes" ? "side-yes" : "side-no"}>{t.side.toUpperCase()}</td>
+                      <td className={`num ${cls(t.pnl_usd)}`}>{usd(t.pnl_usd, true)}</td>
+                      <td className="small dim">{t.exit_reason}</td>
+                    </tr>);
+                  })}</tbody>
+                </table></div>
+              ) : <div className="empty">Nog geen gesloten trades.</div>}
+            </div>
+          </section>
+
+          {/* ---- markten */}
+          <section className="panel">
+            <div className="panel-head"><span>Gevolgde markten</span><span className="hint">{watching.length} markten</span></div>
+            {watching.length ? (
+              <div className="wrap"><table className="table">
+                <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>Liquiditeit</th><th>Sluit (NY)</th></tr></thead>
+                <tbody>{watching.map((m) => (<tr key={m.id}>
+                  <td className="q"><a href={pmUrl(m)} target="_blank">{m.question}</a></td>
+                  <td><span className="tag">{cat(m.category)}</span></td>
+                  <td className="num">{pct(m.yes_price)}</td>
+                  <td className="num dim">{m.liquidity ? `$${Math.round(Number(m.liquidity)).toLocaleString("en-US")}` : "–"}</td>
+                  <td className="num small dim">{when(m.end_date)}</td>
+                </tr>))}</tbody>
+              </table></div>
+            ) : <div className="empty">Nog geen markten.</div>}
+          </section>
+
+          {/* ---- runs */}
+          <section className="panel">
+            <div className="panel-head"><span>Systeemlog</span><span className="hint">laatste 10 rondes</span></div>
+            <div className="wrap"><table className="table">
+              <tbody>{runs.map((r) => (<tr key={r.id}>
+                <td className="num small dim" style={{ width: 120 }}>{when(r.created_at)}</td>
+                <td className="mono small" style={{ width: 80 }}>{r.job}</td>
+                <td style={{ width: 50 }}>{r.ok ? <span className="tag ok">ok</span> : <span className="tag bad">fout</span>}</td>
+                <td className="small dim">{r.message}</td>
+              </tr>))}</tbody>
+            </table></div>
+          </section>
+        </main>
+
+        <aside className="side"><AgentPanel /></aside>
       </div>
-      {calib.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Categorie</th><th>Voorbeelden</th><th>Vertrouwen in AI</th><th>Goede richting</th><th>Fout bot vs. markt</th><th>Trades</th><th>Rendement</th><th>Drempel</th></tr></thead>
-          <tbody>{calib.map((c) => (<tr key={c.category}>
-            <td>{cat(c.category)}</td>
-            <td className="num">{c.n}</td>
-            <td className="num">{c.n >= 15 ? `${Math.round(Number(c.k) * 100)}%` : <span className="muted">leert nog</span>}</td>
-            <td className="num">{c.hit_rate !== null ? `${Math.round(Number(c.hit_rate) * 100)}%` : "–"}</td>
-            <td className="num">{c.err_bot !== null && c.err_market !== null
-              ? <span className={Number(c.err_bot) <= Number(c.err_market) ? "pos" : "neg"}>{Number(c.err_bot).toFixed(4)} vs {Number(c.err_market).toFixed(4)}</span>
-              : "–"}</td>
-            <td className="num">{c.trades_n}</td>
-            <td className={`num ${cls(c.roi)}`}>{c.roi !== null ? `${(Number(c.roi) * 100).toFixed(1)}%` : "–"}</td>
-            <td className="num">{c.min_edge === null ? <span className="muted">standaard</span> : Number(c.min_edge) >= 1 ? <span className="neg">uit</span> : `${(Number(c.min_edge) * 100).toFixed(0)} pt`}</td>
-          </tr>))}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog niets geleerd. De eerste leerronde draait elk uur; na een paar dagen zie je hier per categorie hoe goed de bot is.</div>}
-
-      <h2>Lessen uit eigen fouten</h2>
-      {lessons.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Categorie</th><th>Les</th><th>Sinds</th></tr></thead>
-          <tbody>{lessons.map((l) => (<tr key={l.id}>
-            <td>{cat(l.category)}</td><td>{l.lesson}</td><td className="num small">{when(l.created_at)}</td>
-          </tr>))}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen lessen. Zodra er genoeg afgeronde voorbeelden zijn (minstens 8), schrijft de bot één keer per dag lessen op die hij bij elke nieuwe inschatting meeneemt.</div>}
-
-      <h2>Afgesloten trades</h2>
-      {closed.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Markt</th><th>Kant</th><th>Instap</th><th>Uit</th><th>Inzet</th><th>W/V</th><th>Reden</th><th>Gesloten</th></tr></thead>
-          <tbody>{closed.map((t) => {
-            const m = byId.get(t.market_id);
-            return (<tr key={t.id}>
-              <td className="q"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
-              <td>{t.side.toUpperCase()}</td><td className="num">{pct(t.entry_price)}</td><td className="num">{pct(t.exit_price)}</td>
-              <td className="num">{usd(t.stake_usd)}</td><td className={`num ${cls(t.pnl_usd)}`}>{usd(t.pnl_usd)}</td>
-              <td className="small">{t.exit_reason}</td><td className="num small">{when(t.closed_at)}</td>
-            </tr>);
-          })}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen afgesloten trades.</div>}
-
-      <h2>Gevolgde markten</h2>
-      {watching.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>Liquiditeit</th><th>Sluit</th></tr></thead>
-          <tbody>{watching.map((m) => (<tr key={m.id}>
-            <td className="q"><a href={pmUrl(m)} target="_blank">{m.question}</a></td>
-            <td className="small">{cat(m.category)}</td>
-            <td className="num">{pct(m.yes_price)}</td>
-            <td className="num">{m.liquidity ? `$${Math.round(Number(m.liquidity)).toLocaleString("en-US")}` : "–"}</td>
-            <td className="num small">{when(m.end_date)}</td>
-          </tr>))}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen markten. De eerste sync haalt ze binnen.</div>}
-
-      <h2>Logboek</h2>
-      {runs.length ? (
-        <div className="wrap"><table className="table">
-          <thead><tr><th>Tijd (NY)</th><th>Taak</th><th>Status</th><th>Bericht</th></tr></thead>
-          <tbody>{runs.map((r) => (<tr key={r.id}>
-            <td className="num small">{when(r.created_at)}</td><td>{r.job}</td>
-            <td>{r.ok ? <span className="badge ok">ok</span> : <span className="badge bad">fout</span>}</td>
-            <td className="small">{r.message}</td>
-          </tr>))}</tbody>
-        </table></div>
-      ) : <div className="empty">Nog geen runs.</div>}
-    </main>
+    </>
   );
 }

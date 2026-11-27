@@ -72,3 +72,9 @@ Alles staat in de tabel `pm_settings` (één rij), aan te passen in de Supabase 
 1. **Paper trading**: nu
 2. **Afrekenen**: na een paar weken kijken of de bot beter scoort dan de markt
 3. **Live**: pas daarna, met kleine bedragen, harde limieten en de noodstop
+
+## Sneller leren en live meekijken
+
+- **Terugblik** (`?job=backfill`, elke 10 min): voor elke nieuwe markt haalt de bot het nieuws van de afgelopen 3 dagen op plus de echte prijsgeschiedenis (Polymarket CLOB). Per bericht rekent hij na wat hij toen voorspeld zou hebben en wat de prijs 1 en 6 uur later echt deed. Zo heeft hij binnen een uur honderden leervoorbeelden.
+- **Leren** draait elk kwartier, gebruikt ook de prijs na 1 uur als (lichter wegend) signaal, en heeft per categorie al genoeg aan 6 voorbeelden (bij weinig data getrokken richting het algemene beeld).
+- **Agent-paneel** op het dashboard: `pm_status` (wat hij nu doet) en `pm_activity` (logboek van elke stap), ververst elke 3 seconden.

@@ -27,7 +27,7 @@ export type Evaluation = {
   id: number; market_id: string; relevant: boolean; priced_in: boolean; prior: number;
   likelihood_ratio: number; posterior: number; edge: number; reasoning: string | null;
   acted: boolean; created_at: string; category: string | null; stage: "screen" | "deep";
-  price_6h: number | null;
+  price_1h: number | null; price_6h: number | null; backtest: boolean;
   pm_news: { title: string; url: string; source: string | null; source_type: string } | null;
 };
 export type Calibration = {
