@@ -196,8 +196,10 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   }
 
   const all = [...candidates, ...extra];
-  const { data: existing } = await db.from("pm_markets").select("id, watching");
-  const known = new Set((existing ?? []).map((e) => e.id as string));
+  // alleen opvragen wat we nodig hebben (een volledige tabel wordt afgekapt op 1000 rijen)
+  const { data: existing } = await db.from("pm_markets").select("id, watching").eq("watching", true);
+  const { data: knownRows } = await db.from("pm_markets").select("id").in("id", all.map((m) => m.id));
+  const known = new Set((knownRows ?? []).map((e) => e.id as string));
 
   const rows = all.map((m) => ({
     id: m.id, slug: m.slug, event_slug: m.event_slug, question: m.question, description: m.description,
@@ -283,19 +285,22 @@ async function refreshMarket(db: SupabaseClient, id: string) {
 // ---------------------------------------------------------------- NEWS
 
 async function fetchAllNews(m: Market): Promise<NewsItem[]> {
-  const queries: string[] = (m.search_queries?.length ? m.search_queries : [m.search_query || makeSearchQuery(m.question)]).slice(0, 2);
-  const tasks: Promise<NewsItem[]>[] = [];
-  for (const q of queries) {
-    tasks.push(googleNews(q).catch(() => []));
-    tasks.push(bingNews(q).catch(() => []));
-  }
+  const queries: string[] = m.search_queries?.length ? m.search_queries : [m.search_query || makeSearchQuery(m.question)];
+  // per ronde één zoekterm, roulerend: zo vragen we Google/Bing de helft minder vaak (minder kans op blokkade)
+  const q = queries[Math.floor(Date.now() / 300_000) % queries.length];
+  const tasks: Promise<NewsItem[]>[] = [googleNews(q).catch(() => []), bingNews(q).catch(() => [])];
   if (["tech", "crypto", "economy", "other"].includes(m.category ?? "other")) {
-    tasks.push(hackerNews(queries[0]).catch(() => []));
+    tasks.push(hackerNews(q).catch(() => []));
   }
   return (await Promise.all(tasks)).flat();
 }
 
+// Supabase stopt een functie na ~150 seconden; we houden ruim marge aan
+const DEADLINE_MS = 115_000;
+
 async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent) {
+  const t0 = Date.now();
+  const timeLeft = () => DEADLINE_MS - (Date.now() - t0);
   const { data: markets } = await db.from("pm_markets").select("*").eq("watching", true).eq("closed", false);
   const list = (markets ?? []) as Market[];
   const maxAge = Date.now() - s.news_max_age_hours * 3600_000;
@@ -361,8 +366,10 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   if (queue.length) await agent.log("check", `${queue.length} vers${queue.length === 1 ? "" : "e"} bericht${queue.length === 1 ? "" : "en"} gaan door de snelle check`);
   for (let i = 0; i < queue.length; i += 5) {
     if (!budget.canSpend(0.002)) { notes.push("budget op tijdens screening"); break; }
+    if (timeLeft() < 45_000) { notes.push("tijd op, rest volgende ronde"); break; }
     const batch = queue.slice(i, i + 5);
     await agent.step(`Snelle check ${i + 1}-${Math.min(i + 5, queue.length)} van ${queue.length}: "${short(batch[0].title, 50)}"`);
+    // pas als afgehandeld markeren wanneer we ze ook echt checken (de rest blijft staan voor de volgende ronde)
     await db.from("pm_news").update({ evaluated: true }).in("id", batch.map((n) => n.id));
     await Promise.all(batch.map(async (n) => {
       const m = byId.get(n.market_id)!;
@@ -419,7 +426,7 @@ ${ASK}`;
 
     let finalPosterior = x.posterior, finalEdge = x.edge, finalEval = x.evalId, decided = false;
 
-    if (deepCount < 4 && budget.canDeep(0.03)) {
+    if (deepCount < 3 && budget.canDeep(0.03) && timeLeft() > 30_000) {
       let host = x.n.source ?? x.n.source_type;
       try { if (!x.n.url.includes("news.google.com")) host = new URL(x.n.url).hostname.replace(/^www\./, ""); } catch { /* laat zo */ }
       await agent.step(`Leest het hele artikel (${host}) voor diepe analyse`);

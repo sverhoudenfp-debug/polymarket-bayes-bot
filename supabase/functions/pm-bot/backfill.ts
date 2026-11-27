@@ -41,8 +41,10 @@ export async function jobBackfill(db: SupabaseClient, model: string, budget: Bud
   if (!markets?.length) return "alle gevolgde markten zijn al nagerekend";
 
   let total = 0;
+  const t0 = Date.now();
   for (const m of markets) {
     if (!budget.canSpend(0.01)) { await agent.log("info", "Terugblik gepauzeerd: dagbudget bijna op"); break; }
+    if (Date.now() - t0 > 90_000) break; // rest in de volgende ronde (functie-tijdslimiet)
     await agent.step(`Terugblik: ${short(m.question, 60)}`);
 
     const history = await priceHistory(m.yes_token_id);

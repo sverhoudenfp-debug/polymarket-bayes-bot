@@ -1,5 +1,5 @@
-import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson, type Usage } from "@/lib/db";
-import AgentPanel from "./AgentPanel";
+import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson } from "@/lib/db";
+import AgentPanel, { type Today } from "./AgentPanel";
 import AutoRefresh from "./AutoRefresh";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,22 @@ function sellPrice(t: Trade, m?: Market): number | null {
   return t.side === "yes" ? Number(m.best_bid ?? m.yes_price) : 1 - Number(m.best_ask ?? m.yes_price);
 }
 
-type LearnRow = { backtest: boolean; price_1h: number | null; price_6h: number | null; outcome: number | null; category: string | null };
+type Funnel = Today & { learn_total: number; learn_backtest: number };
+type AiToday = { spent: number; deep_spent: number; calls: number; deep_calls: number };
+type Spark = { market_id: string; prices: number[] };
+
+function Sparkline({ data, w = 90, h = 22 }: { data: number[]; w?: number; h?: number }) {
+  if (!data || data.length < 2) return <span className="muted small mono">—</span>;
+  const min = Math.min(...data), max = Math.max(...data);
+  const span = Math.max(max - min, 0.01);
+  const pts = data.map((v, i) => `${((i / (data.length - 1)) * w).toFixed(1)},${(h - 2 - ((v - min) / span) * (h - 4)).toFixed(1)}`).join(" ");
+  const up = data[data.length - 1] >= data[0];
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="spark">
+      <polyline points={pts} fill="none" stroke={up ? "var(--green)" : "var(--red)"} strokeWidth="1.5" />
+    </svg>
+  );
+}
 
 function Equity({ start, closed }: { start: number; closed: Trade[] }) {
   const sorted = [...closed].filter((t) => t.closed_at).sort((a, b) => Date.parse(a.closed_at!) - Date.parse(b.closed_at!));
@@ -60,38 +75,49 @@ function Equity({ start, closed }: { start: number; closed: Trade[] }) {
 }
 
 export default async function Page() {
-  const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
-  const [settingsRows, markets, trades, evals, runs, calib, lessons, usage, learnRows] = await Promise.all([
+  const [settingsRows, watchedRows, trades, evals, runs, calib, lessons, aiRows, funnelRows, sparks, statRows] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
-    q<Market>("pm_markets", "select=*&order=liquidity.desc"),
+    q<Market>("pm_markets", "select=*&watching=eq.true&order=liquidity.desc"),
     q<Trade>("pm_trades", "select=*&order=opened_at.desc&limit=300"),
     q<Evaluation>("pm_evaluations", "select=*,pm_news(title,url,source,source_type)&backtest=eq.false&order=created_at.desc&limit=40"),
     q<Run>("pm_runs", "select=*&order=created_at.desc&limit=10"),
     q<Calibration>("pm_calibration", "select=*&order=n.desc"),
     q<Lesson>("pm_lessons", "select=*&active=eq.true&order=created_at.desc&limit=30"),
-    q<Usage>("pm_ai_usage", `select=model,purpose,cost_usd&created_at=gte.${dayStart.toISOString()}&limit=20000`),
-    q<LearnRow>("pm_evaluations", "select=backtest,price_1h,price_6h,outcome,category&relevant=eq.true&limit=20000"),
+    q<AiToday>("pm_ai_today", "select=*"),
+    q<Funnel>("pm_funnel_today", "select=*"),
+    q<Spark>("pm_spark", "select=*"),
+    q<{ realized: number; closed: number; wins: number; open: number }>("pm_trade_stats", "select=*"),
   ]);
+  // markten die we niet meer volgen maar wel in trades/inschattingen voorkomen, los ophalen
+  const known = new Set(watchedRows.map((m) => m.id));
+  const extraIds = [...new Set([...trades.map((t) => t.market_id), ...evals.map((e) => e.market_id)])].filter((id) => !known.has(id));
+  const extra = extraIds.length ? await q<Market>("pm_markets", `select=*&id=in.(${extraIds.map((i) => `"${i}"`).join(",")})`) : [];
+  const markets = [...watchedRows, ...extra];
+  const sparkBy = new Map(sparks.map((x) => [x.market_id, (x.prices ?? []).map(Number)]));
+  const funnel: Funnel = funnelRows[0] ?? { news: 0, checked: 0, relevant: 0, deep: 0, trades: 0, learn_total: 0, learn_backtest: 0 };
+  const ai: AiToday = aiRows[0] ?? { spent: 0, deep_spent: 0, calls: 0, deep_calls: 0 };
 
   const s = settingsRows[0] ?? {};
   const byId = new Map(markets.map((m) => [m.id, m]));
   const open = trades.filter((t) => t.status === "open");
   const closed = trades.filter((t) => t.status !== "open");
   const start = Number(s.bankroll_usd ?? 1000);
-  const realized = closed.reduce((a, t) => a + Number(t.pnl_usd ?? 0), 0);
+  // totalen uit de database (niet beperkt tot de laatste 300 trades); terugval op eigen telling
+  const stats = statRows[0];
+  const realized = stats ? Number(stats.realized) : closed.reduce((a, t) => a + Number(t.pnl_usd ?? 0), 0);
+  const closedCount = stats ? Number(stats.closed) : closed.length;
   const unrealized = open.reduce((a, t) => {
     const p = sellPrice(t, byId.get(t.market_id));
     return p === null ? a : a + Number(t.shares) * p - Number(t.stake_usd);
   }, 0);
-  const wins = closed.filter((t) => Number(t.pnl_usd ?? 0) > 0).length;
+  const wins = stats ? Number(stats.wins) : closed.filter((t) => Number(t.pnl_usd ?? 0) > 0).length;
   const watching = markets.filter((m) => m.watching && !m.closed);
 
   const budget = Number(s.daily_ai_budget_usd ?? 2);
-  const aiToday = usage.reduce((a, u) => a + Number(u.cost_usd), 0);
-  const deepToday = usage.filter((u) => u.purpose === "deep").length;
-
-  const finished = learnRows.filter((r) => r.price_1h !== null || r.price_6h !== null || r.outcome !== null);
-  const fromBacktest = finished.filter((r) => r.backtest).length;
+  const aiToday = Number(ai.spent);
+  const deepToday = Number(ai.deep_calls);
+  const finishedCount = Number(funnel.learn_total);
+  const fromBacktest = Number(funnel.learn_backtest);
   const learnTarget = 150;
   const calibCats = calib.filter((c) => c.category !== "all");
   const calibAll = calib.find((c) => c.category === "all");
@@ -113,24 +139,47 @@ export default async function Page() {
         </div>
       </header>
 
+      {/* koersticker */}
+      <div className="ticker">
+        <div className="ticker-track">
+          {[0, 1].map((dup) => (
+            <div className="ticker-set" key={dup} aria-hidden={dup === 1}>
+              {watching.map((m) => {
+                const sp = sparkBy.get(m.id) ?? [];
+                const ch = sp.length >= 2 ? Number(m.yes_price ?? 0) - sp[0] : 0;
+                return (
+                  <a key={m.id} className="tick" href={pmUrl(m)} target="_blank">
+                    <span className="tick-q">{m.question.replace(/^Will /, "").replace(/\?$/, "").slice(0, 46)}</span>
+                    <span className="tick-p">{pct(m.yes_price)}</span>
+                    <span className={ch > 0.0005 ? "pos" : ch < -0.0005 ? "neg" : "muted"}>
+                      {ch > 0.0005 ? "▲" : ch < -0.0005 ? "▼" : "■"} {Math.abs(ch * 100).toFixed(1)}
+                    </span>
+                  </a>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="shell">
         <main className="main">
           {/* ---- kerncijfers */}
           <section className="kpis">
             <div className="kpi"><div className="label">Kapitaal (nep)</div><div className="value">{usd(start + realized)}</div><div className="sub">start {usd(start)}</div></div>
-            <div className="kpi"><div className="label">Gerealiseerd</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">{closed.length} gesloten trades</div></div>
+            <div className="kpi"><div className="label">Gerealiseerd</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">{closedCount} gesloten trades</div></div>
             <div className="kpi"><div className="label">Open W/V</div><div className={`value ${cls(unrealized)}`}>{usd(unrealized, true)}</div><div className="sub">{open.length} open trades</div></div>
-            <div className="kpi"><div className="label">Winrate</div><div className="value">{closed.length ? `${Math.round((wins / closed.length) * 100)}%` : "–"}</div><div className="sub">{wins}/{closed.length}</div></div>
+            <div className="kpi"><div className="label">Winrate</div><div className="value">{closedCount ? `${Math.round((wins / closedCount) * 100)}%` : "–"}</div><div className="sub">{wins}/{closedCount}</div></div>
             <div className="kpi"><div className="label">Markten</div><div className="value">{watching.length}</div><div className="sub">gevolgd</div></div>
             <div className="kpi">
               <div className="label">AI vandaag</div><div className="value">${aiToday.toFixed(2)}</div>
-              <div className="sub">{usage.length} vragen · {deepToday} diep</div>
+              <div className="sub">{ai.calls} vragen · {deepToday} diep</div>
               <div className={`bar ${aiToday / budget > 0.8 ? "warn" : ""}`}><span style={{ width: `${Math.min(100, (aiToday / budget) * 100)}%` }} /></div>
             </div>
             <div className="kpi">
-              <div className="label">Leervoorbeelden</div><div className="value">{finished.length}</div>
+              <div className="label">Leervoorbeelden</div><div className="value">{finishedCount}</div>
               <div className="sub">{fromBacktest} uit terugblik</div>
-              <div className="bar"><span style={{ width: `${Math.min(100, (finished.length / learnTarget) * 100)}%` }} /></div>
+              <div className="bar"><span style={{ width: `${Math.min(100, (finishedCount / learnTarget) * 100)}%` }} /></div>
             </div>
           </section>
 
@@ -172,6 +221,29 @@ export default async function Page() {
                   })}
                 </>
               ) : <div className="empty">Nog niets geleerd. De terugblik verzamelt nu voorbeelden; de eerste leerronde volgt binnen 15 minuten.</div>}
+            </div>
+          </section>
+
+          {/* ---- trechter */}
+          <section className="panel">
+            <div className="panel-head"><span>Nieuwstrechter vandaag</span><span className="hint">van alles wat binnenkomt naar een trade</span></div>
+            <div className="funnel">
+              {[
+                { label: "Berichten verzameld", n: funnel.news, c: "var(--blue)" },
+                { label: "Snel gecheckt", n: funnel.checked, c: "var(--text-2)" },
+                { label: "Echt relevant", n: funnel.relevant, c: "var(--cyan)" },
+                { label: "Diep geanalyseerd", n: funnel.deep, c: "var(--violet)" },
+                { label: "Trades", n: funnel.trades, c: "var(--amber)" },
+              ].map((f, i, arr) => {
+                const max = Math.max(1, arr[0].n);
+                return (
+                  <div className="funnel-step" key={f.label}>
+                    <div className="funnel-top"><span>{f.label}</span><b className="num" style={{ color: f.c }}>{f.n}</b></div>
+                    <div className="funnel-bar"><span style={{ width: `${Math.max(f.n ? 2 : 0, (f.n / max) * 100)}%`, background: f.c }} /></div>
+                    {i > 0 && arr[i - 1].n > 0 && <div className="funnel-rate">{Math.round((f.n / arr[i - 1].n) * 100)}% door</div>}
+                  </div>
+                );
+              })}
             </div>
           </section>
 
@@ -237,7 +309,7 @@ export default async function Page() {
               ) : <div className="empty">Nog geen lessen. Ze verschijnen zodra er genoeg afgeronde voorbeelden zijn.</div>}
             </div>
             <div className="panel">
-              <div className="panel-head"><span>Gesloten trades</span><span className="hint">{closed.length} totaal</span></div>
+              <div className="panel-head"><span>Gesloten trades</span><span className="hint">{closedCount} totaal</span></div>
               {closed.length ? (
                 <div className="wrap"><table className="table">
                   <thead><tr><th>Markt</th><th>Kant</th><th>W/V</th><th>Reden</th></tr></thead>
@@ -260,11 +332,12 @@ export default async function Page() {
             <div className="panel-head"><span>Gevolgde markten</span><span className="hint">{watching.length} markten</span></div>
             {watching.length ? (
               <div className="wrap"><table className="table">
-                <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>Liquiditeit</th><th>Sluit (NY)</th></tr></thead>
+                <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>24 uur</th><th>Liquiditeit</th><th>Sluit (NY)</th></tr></thead>
                 <tbody>{watching.map((m) => (<tr key={m.id}>
                   <td className="q"><a href={pmUrl(m)} target="_blank">{m.question}</a></td>
                   <td><span className="tag">{cat(m.category)}</span></td>
                   <td className="num">{pct(m.yes_price)}</td>
+                  <td><Sparkline data={sparkBy.get(m.id) ?? []} /></td>
                   <td className="num dim">{m.liquidity ? `$${Math.round(Number(m.liquidity)).toLocaleString("en-US")}` : "–"}</td>
                   <td className="num small dim">{when(m.end_date)}</td>
                 </tr>))}</tbody>
@@ -286,7 +359,7 @@ export default async function Page() {
           </section>
         </main>
 
-        <aside className="side"><AgentPanel /></aside>
+        <aside className="side"><AgentPanel today={{ news: funnel.news, checked: funnel.checked, relevant: funnel.relevant, deep: funnel.deep, trades: funnel.trades }} /></aside>
       </div>
     </>
   );

@@ -22,12 +22,14 @@ export class Budget {
 
   static async load(db: SupabaseClient, daily: number, deepShare: number): Promise<Budget> {
     const b = new Budget(daily, deepShare);
-    const start = new Date(); start.setUTCHours(0, 0, 0, 0);
-    const { data } = await db.from("pm_ai_usage").select("cost_usd, purpose").gte("created_at", start.toISOString());
-    for (const r of data ?? []) {
-      b.spent += Number(r.cost_usd);
-      if (r.purpose === "deep") b.deepSpent += Number(r.cost_usd);
+    // één opgetelde rij uit de database (losse rijen ophalen wordt afgekapt op 1000)
+    const { data, error } = await db.from("pm_ai_today").select("spent, deep_spent").single();
+    if (error || !data) {
+      b.spent = daily; // bij twijfel: niets uitgeven
+      return b;
     }
+    b.spent = Number(data.spent);
+    b.deepSpent = Number(data.deep_spent);
     return b;
   }
   left(): number { return this.daily - this.spent; }

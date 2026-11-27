@@ -72,8 +72,11 @@ export async function jobLearn(
 ): Promise<string> {
   // 1. afloop ophalen voor markten waarvan de einddatum voorbij is
   await agent.step("Uitslagen ophalen van afgelopen markten");
+  // roulerend (oudste update eerst), zodat markten die lang onbeslist blijven de rest niet blokkeren
   const { data: pendingMarkets } = await db.from("pm_markets").select("id")
-    .is("resolved_outcome", null).lt("end_date", new Date().toISOString()).limit(15);
+    .is("resolved_outcome", null).lt("end_date", new Date().toISOString())
+    .gt("end_date", new Date(Date.now() - 21 * 86400_000).toISOString())
+    .order("updated_at", { ascending: true }).limit(15);
   for (const m of pendingMarkets ?? []) await refreshMarket(m.id);
 
   // 2. prijzen 1 en 6 uur na elke inschatting invullen
@@ -87,7 +90,7 @@ export async function jobLearn(
     .select("category, prior, raw_lr, price_1h, price_6h, outcome")
     .eq("relevant", true).not("raw_lr", "is", null).neq("raw_lr", 1)
     .or("price_1h.not.is.null,price_6h.not.is.null,outcome.not.is.null")
-    .gte("created_at", since).limit(5000);
+    .gte("created_at", since).order("created_at", { ascending: false }).limit(1000);
   const rows = (evals ?? []) as EvalRow[];
 
   const { data: trades } = await db.from("pm_trades")
