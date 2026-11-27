@@ -12,7 +12,7 @@ posterior odds = prior odds × likelihood ratio
 
 ## Hoe hij slimmer wordt
 
-1. **Meer bronnen**: Google News, Bing News en Reddit, met 2-3 zoektermen per markt die de AI eenmalig bedenkt. Bij crypto-markten krijgt hij ook de actuele koers van Coinbase mee.
+1. **Meer bronnen**: Google News, Bing News en Hacker News (Reddit blokkeert serververkeer), met 2-3 zoektermen per markt die de AI eenmalig bedenkt. Bij crypto-markten krijgt hij ook de actuele koers van Coinbase mee.
 2. **Twee stappen**: een snelle check (Haiku) van elk bericht. Kansrijke berichten gaan door naar een diepe analyse (Sonnet) met het hele artikel en de andere recente koppen erbij. Zonder diepe analyse handelt hij alleen bij een heel sterk signaal (1,5× de drempel).
 3. **Leren (elk uur)**: hij vergelijkt elke inschatting met de marktprijs 6 uur later en met de uiteindelijke afloop. Per categorie (sport, crypto, politiek, ...) leert hij een factor `k`: hoeveel hij de AI moet geloven. Bij verlies in een categorie wordt de drempel strenger, en bij veel verlies gaat de categorie uit.
 4. **Lessen (dagelijks)**: Sonnet bekijkt de grootste missers en goede calls en schrijft korte lessen op. Die gaan mee in elke volgende inschatting.

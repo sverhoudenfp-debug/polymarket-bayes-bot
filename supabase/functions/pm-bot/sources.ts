@@ -1,10 +1,10 @@
-// Nieuwsbronnen: Google News, Bing News, Reddit + crypto-koersen + artikeltekst
+// Nieuwsbronnen: Google News, Bing News, Hacker News + crypto-koersen + artikeltekst
 
 export type NewsItem = {
   title: string;
   url: string;
   source: string | null;
-  source_type: "google" | "bing" | "reddit";
+  source_type: "google" | "bing" | "hn";
   published_at: string | null;
   snippet: string | null;
 };
@@ -70,7 +70,7 @@ export async function googleNews(query: string): Promise<NewsItem[]> {
 }
 
 export async function bingNews(query: string): Promise<NewsItem[]> {
-  const r = await get(`https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&qft=sortbydate%3d%221%22`);
+  const r = await get(`https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&qft=sortbydate%3d%221%22&setmkt=en-US&setlang=en-US`);
   if (!r) return [];
   return parseRss(await r.text()).slice(0, 10).filter((i) => i.title && i.link).map((i) => {
     let url = i.link;
@@ -82,24 +82,27 @@ export async function bingNews(query: string): Promise<NewsItem[]> {
   });
 }
 
-export async function redditSearch(query: string): Promise<NewsItem[]> {
+/** Hacker News (via Algolia): sterk voor tech-, crypto- en economienieuws. Reddit blokkeert serververkeer. */
+export async function hackerNews(query: string): Promise<NewsItem[]> {
+  const since = Math.floor(Date.now() / 1000) - 24 * 3600;
   const r = await get(
-    `https://www.reddit.com/search.json?q=${encodeURIComponent(query)}&sort=new&t=day&limit=10`, 8000, "application/json",
+    `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&numericFilters=created_at_i>${since}&hitsPerPage=10`,
+    8000, "application/json",
   );
   if (!r) return [];
   try {
     const j = await r.json();
-    return (j?.data?.children ?? []).map((c: { data: Record<string, unknown> }) => c.data)
-      .filter((p: Record<string, unknown>) => Number(p.score ?? 0) >= 5)
-      .map((p: Record<string, unknown>) => ({
-        title: String(p.title ?? ""),
-        url: `https://www.reddit.com${p.permalink}`,
-        source: `r/${p.subreddit}`,
-        source_type: "reddit" as const,
-        published_at: p.created_utc ? new Date(Number(p.created_utc) * 1000).toISOString() : null,
-        snippet: String(p.selftext ?? "").slice(0, 400) || null,
-      }))
-      .filter((n: NewsItem) => n.title);
+    return (j?.hits ?? [])
+      .filter((h: Record<string, unknown>) => h.title && Number(h.points ?? 0) >= 3)
+      .map((h: Record<string, unknown>) => {
+        const url = (h.url as string) || `https://news.ycombinator.com/item?id=${h.objectID}`;
+        let host = "Hacker News";
+        try { host = `HN · ${new URL(url).hostname.replace(/^www\./, "")}`; } catch { /* laat zo */ }
+        return {
+          title: String(h.title), url, source: host, source_type: "hn" as const,
+          published_at: h.created_at ? String(h.created_at) : null, snippet: null,
+        };
+      });
   } catch {
     return [];
   }

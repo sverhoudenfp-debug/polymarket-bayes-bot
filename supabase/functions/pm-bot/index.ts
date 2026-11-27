@@ -5,7 +5,7 @@
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { bayesUpdate, kelly } from "./bayes.ts";
 import { askJson, Budget, hasKey } from "./ai.ts";
-import { articleText, bingNews, cryptoContext, googleNews, NewsItem, redditSearch, titleKey } from "./sources.ts";
+import { articleText, bingNews, cryptoContext, googleNews, hackerNews, NewsItem, titleKey } from "./sources.ts";
 import { calibFor, jobLearn, lessonsFor, loadCalibration } from "./learn.ts";
 
 const GAMMA = "https://gamma-api.polymarket.com";
@@ -311,7 +311,9 @@ async function fetchAllNews(m: Market): Promise<NewsItem[]> {
     tasks.push(googleNews(q).catch(() => []));
     tasks.push(bingNews(q).catch(() => []));
   }
-  tasks.push(redditSearch(queries[0]).catch(() => []));
+  if (["tech", "crypto", "economy", "other"].includes(m.category ?? "other")) {
+    tasks.push(hackerNews(queries[0]).catch(() => []));
+  }
   return (await Promise.all(tasks)).flat();
 }
 
@@ -322,7 +324,7 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
 
   // 1. nieuws ophalen uit alle bronnen
   let inserted = 0;
-  const perSource: Record<string, number> = { google: 0, bing: 0, reddit: 0 };
+  const perSource: Record<string, number> = { google: 0, bing: 0, hn: 0 };
   for (let i = 0; i < list.length; i += 6) {
     const batch = list.slice(i, i + 6);
     const results = await Promise.all(batch.map(fetchAllNews));
@@ -340,7 +342,7 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget) {
       inserted += data?.length ?? 0;
     }
   }
-  const srcMsg = `nieuw: ${inserted} (google ${perSource.google}, bing ${perSource.bing}, reddit ${perSource.reddit})`;
+  const srcMsg = `nieuw: ${inserted} (google ${perSource.google}, bing ${perSource.bing}, hacker news ${perSource.hn})`;
 
   if (!hasKey()) return `${srcMsg}. AI-sleutel ontbreekt.`;
   if (!budget.canSpend(0.001)) return `${srcMsg}. Dagbudget van $${s.daily_ai_budget_usd} is op.`;

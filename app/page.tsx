@@ -5,7 +5,7 @@ const CAT_NL: Record<string, string> = {
   tech: "Tech", entertainment: "Entertainment", other: "Overig", general: "Algemeen",
 };
 const cat = (c: string | null | undefined) => CAT_NL[c ?? "other"] ?? c ?? "Overig";
-const SRC_NL: Record<string, string> = { google: "Google", bing: "Bing", reddit: "Reddit" };
+const SRC_NL: Record<string, string> = { google: "Google", bing: "Bing", hn: "Hacker News" };
 
 export const dynamic = "force-dynamic";
 
