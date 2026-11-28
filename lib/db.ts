@@ -48,14 +48,14 @@ export type Settings = Record<string, string | number | boolean>;
 // ---- cross-platform arbitrage
 export type CrossMarket = {
   id: number; polymarket_market_id: string; kalshi_market_id: string; relation: "same" | "opposite" | null;
-  matching_status: "candidate" | "ai_checked" | "approved" | "rejected" | "expired";
+  matching_status: "candidate" | "ai_checked" | "approved" | "experimental" | "rejected" | "expired";
   matching_confidence: number | null; matching_score: number | null; matching_reason: string | null;
   contract_validation: { checks?: Record<string, { ok: boolean; note: string }>; differences?: string[]; lenient?: boolean } | null;
   pm_question: string | null; kalshi_title: string | null; pm_end: string | null; kalshi_close: string | null;
   checked_at: string | null; updated_at: string;
 };
 export type CrossOpp = {
-  id: number; key: string; cross_market_id: number | null; strategy: string;
+  id: number; key: string; cross_market_id: number | null; strategy: string; track: "strict" | "experimental";
   polymarket_side: string | null; kalshi_side: string | null; polymarket_price: number | null; kalshi_price: number | null;
   best_polymarket_price: number | null; best_kalshi_price: number | null; combined_price: number | null; max_combined: number | null;
   executable_quantity: number | null; total_cost: number | null; estimated_fees: number | null; fees_polymarket: number | null;
@@ -72,6 +72,7 @@ export type CrossTrade = {
 };
 export type CrossExec = {
   group_id: string; opportunity_id: number | null; cross_market_id: number | null; execution_status: string;
+  track: "strict" | "experimental"; risk_label: string | null; outcome_mismatch: boolean;
   leg_a_platform: string | null; leg_b_platform: string | null; planned_pairs: number | null; hedged_pairs: number | null;
   unhedged_shares: number; unhedged_platform: string | null; total_cost: number | null; total_fees: number | null;
   expected_payout: number | null; pnl: number | null; error_message: string | null; created_at: string; settled_at: string | null;
@@ -82,4 +83,9 @@ export type CrossStats = {
   opportunities: number; approved: number; missed: number; groups: number; success: number; failed: number; open_groups: number;
   gross_expected: number; net_expected: number; net_realized: number; invested_settled: number;
   matched: number; candidates: number; kalshi_markets: number;
+};
+export type TrackStat = {
+  track: "strict" | "experimental"; pairs: number; opportunities: number; approved: number; groups: number; open_groups: number;
+  settled: number; wins: number; losses: number; profit: number; loss: number; net_realized: number; invested_settled: number;
+  net_expected_open: number; mismatches: number;
 };

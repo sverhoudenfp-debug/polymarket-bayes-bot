@@ -309,7 +309,7 @@ async function validateStep(db: SupabaseClient, s: S, budget: Budget, agent: Age
   const { data: cands } = await queue(db, "screened", Number(s.xa_ai_checks_per_run ?? 6));
   if (!cands?.length) return;
   const info = await pmInfo([...new Set(cands.map((c) => c.polymarket_market_id as string))]);
-  let ok = 0, rej = 0;
+  let ok = 0, rej = 0, exp = 0;
   for (const c of cands) {
     if (deadline() < 25_000) break;
     if (spent.v + 0.02 > cap || !budget.canDeep(0.03)) { st.paused_budget = 1; break; }
@@ -352,8 +352,10 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
       const relOk = v.relation === "same" || v.relation === "opposite";
       const minConf = Number(s.xa_match_min_confidence ?? 0.9);
       const strict = v.same_event === true && relOk && !failedCore.length && edgeOk && conf >= minConf && !v.insufficient_info;
-      // optioneel (standaard UIT): alleen uitzonderingsregels verschillen
-      const lenient = !strict && !!s.xa_allow_edge_case_diff && v.same_event === true && relOk && !failedCore.length && !edgeOk &&
+      // Experimental Arbitrage: ALLEEN de uitzonderingsregels (uitstel/afgelasting) verschillen, de rest is gelijk.
+      // Altijd vastgelegd (ook als de strategie uit staat), zodat het dashboard toont hoeveel extra kansen dit oplevert.
+      // Zo'n paar krijgt de aparte status 'experimental': nooit 'ai_checked'/'approved', dus nooit strikte arbitrage.
+      const lenient = !strict && v.same_event === true && relOk && !failedCore.length && !edgeOk &&
         conf >= minConf && !v.insufficient_info;
       const pass = strict || lenient;
       const cat: Cat = v.insufficient_info ? "insufficient_info"
@@ -363,16 +365,19 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
         : conf < minConf ? "low_confidence"
         : ((CATS as readonly string[]).includes(v.category ?? "") ? v.category as Cat : "not_equivalent");
       await db.from("pm_cross_markets").update({
-        matching_status: pass ? "ai_checked" : "rejected", stage: "validate", reject_category: pass ? null : cat,
+        matching_status: strict ? "ai_checked" : lenient ? "experimental" : "rejected", stage: "validate", reject_category: pass ? null : cat,
         relation: relOk ? v.relation : null, matching_confidence: Number.isFinite(conf) ? conf : null, ai_cost: aiCost,
         matching_reason: ((lenient ? "⚠ RISICO: uitzonderingsregels verschillen. " : "") + String(v.summary ?? "") +
           (v.edge_case_differences?.length ? ` Uitzonderingen: ${v.edge_case_differences.join("; ")}` : "")).slice(0, 900),
         contract_validation: { ...c.contract_validation, checks: v.checks, edge_case_differences: v.edge_case_differences ?? [], lenient, ai_model: s.deep_model },
         checked_at: iso(), updated_at: iso(),
       }).eq("id", c.id);
-      if (pass) {
+      if (lenient) {
+        exp++;
+        await agent.log("xarb", `🧪 Experimentele koppeling (${Math.round(conf * 100)}%, ⚠ uitzonderingsregels verschillen): "${short(p.question, 60)}" ↔ Kalshi "${short(`${k.title}`, 50)}". Alleen voor Experimental Arbitrage (paper), nooit gegarandeerd.`);
+      } else if (pass) {
         ok++;
-        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%${lenient ? ", ⚠ uitzonderingsregels verschillen" : ""}): "${short(p.question, 60)}" ↔ Kalshi "${short(`${k.title}`, 50)}". Wacht op jouw goedkeuring voor 'gegarandeerd'.`);
+        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%): "${short(p.question, 60)}" ↔ Kalshi "${short(`${k.title}`, 50)}". Wacht op jouw goedkeuring voor 'gegarandeerd'.`);
       } else {
         rej++;
         await agent.log("xarb", `Koppeling afgekeurd (${cat}): "${short(p.question, 50)}" — ${short(String(v.summary ?? ""), 90)}`);
@@ -382,7 +387,7 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
       break;
     }
   }
-  Object.assign(st, { validate_ok: ok, validate_rej: rej });
+  Object.assign(st, { validate_ok: ok, validate_rej: rej, validate_exp: exp });
 }
 
 // ---------------------------------------------------------------- alles samen
@@ -416,6 +421,6 @@ export async function runMatching(db: SupabaseClient, s: S, budget: Budget, agen
   Object.assign(st, { now_queue_new: counts[0], now_queue_gated: counts[1], now_queue_screened: counts[2] });
   await saveStats(db, st);
   msgs.push(`poort ${st.gate_ok ?? 0}/${(st.gate_ok ?? 0) + (st.gate_rej ?? 0)} door, snelle AI ${st.screen_ok ?? 0}/${(st.screen_ok ?? 0) + (st.screen_rej ?? 0)}, ` +
-    `contract ${st.validate_ok ?? 0}/${(st.validate_ok ?? 0) + (st.validate_rej ?? 0)} goedgekeurd; wachtrij ${counts.join("/")}${st.paused_budget ? " (AI-pot op)" : ""}`);
+    `contract ${st.validate_ok ?? 0}/${(st.validate_ok ?? 0) + (st.validate_rej ?? 0) + (st.validate_exp ?? 0)} goedgekeurd (+${st.validate_exp ?? 0} experimenteel); wachtrij ${counts.join("/")}${st.paused_budget ? " (AI-pot op)" : ""}`);
   return msgs.join(". ");
 }

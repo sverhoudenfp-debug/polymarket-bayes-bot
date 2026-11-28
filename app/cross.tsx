@@ -1,5 +1,6 @@
 // Onderdelen voor het cross-platform dashboard (Polymarket ↔ Kalshi). Alleen weergave; data komt van de pagina.
-import type { CrossExec, CrossMarket, CrossOpp } from "@/lib/db";
+import type { ReactNode } from "react";
+import type { CrossExec, CrossMarket, CrossOpp, TrackStat } from "@/lib/db";
 
 export const usd = (v: number | null | undefined, sign = false) =>
   v === null || v === undefined ? "–" : `${Number(v) < 0 ? "−" : sign && Number(v) > 0 ? "+" : ""}$${Math.abs(Number(v)).toFixed(2)}`;
@@ -20,7 +21,7 @@ export const STRAT_NL: Record<string, string> = {
   pm_internal: "JA + NEE op Polymarket", kalshi_internal: "JA + NEE op Kalshi",
 };
 export const MATCH_NL: Record<string, string> = {
-  candidate: "kandidaat", ai_checked: "AI-gecontroleerd", approved: "door jou goedgekeurd", rejected: "afgekeurd", expired: "verlopen",
+  candidate: "kandidaat", ai_checked: "AI-gecontroleerd", approved: "door jou goedgekeurd", experimental: "🧪 experimenteel", rejected: "afgekeurd", expired: "verlopen",
 };
 export const EXEC_NL: Record<string, string> = {
   detected: "gevonden", validated: "gecontroleerd", ready: "klaar", leg_a_pending: "kant A bezig", leg_a_filled: "kant A gevuld",
@@ -66,6 +67,7 @@ export function OppTable({ opps, compact = false }: { opps: CrossOpp[]; compact?
         const over = o.combined_price !== null && o.max_combined !== null && Number(o.combined_price) > Number(o.max_combined);
         return (<tr key={o.id}>
           <td className="q small">
+            {o.track === "experimental" ? <div><span className="tag exp">🧪 Experimental · niet gegarandeerd</span></div> : null}
             <div>{m?.pm_question ?? o.key}</div>
             {m?.kalshi_title ? <div className="reason">Kalshi: {m.kalshi_title}</div> : null}
             {m && !compact ? <div className="chips" style={{ marginTop: 4 }}>
@@ -110,13 +112,21 @@ export function OppTable({ opps, compact = false }: { opps: CrossOpp[]; compact?
 
 const expNet = (e: CrossExec) => Number(e.expected_payout ?? 0) - Number(e.total_cost ?? 0) - Number(e.total_fees ?? 0);
 
+function ExpTag({ e }: { e: CrossExec }) {
+  if (e.track !== "experimental") return null;
+  return (<div className="chips" style={{ marginBottom: 3 }}>
+    <span className="tag exp" title={e.risk_label ?? ""}>🧪 Experimental · niet gegarandeerd</span>
+    {e.outcome_mismatch ? <span className="tag bad">⚠ contracten wikkelden verschillend af</span> : null}
+  </div>);
+}
+
 export function OpenTable({ list }: { list: CrossExec[] }) {
   if (!list.length) return <Empty>Geen open posities.</Empty>;
   return (
     <div className="wrap"><table className="table">
       <thead><tr><th>Gebeurtenis</th><th>Posities</th><th>Investering</th><th>Kosten</th><th>Status</th><th>Ongedekt</th><th>Verwachte uitbetaling</th><th>Verwacht netto</th></tr></thead>
       <tbody>{list.map((e) => (<tr key={e.group_id}>
-        <td className="q small">{e.pm_cross_markets?.pm_question ?? e.group_id}<div className="reason">geopend {when(e.created_at)} NY</div></td>
+        <td className="q small"><ExpTag e={e} />{e.pm_cross_markets?.pm_question ?? e.group_id}<div className="reason">geopend {when(e.created_at)} NY</div></td>
         <td className="num small">{e.pm_cross_trades.map((t) => (
           <div key={t.id}>{t.action === "sell" ? "verkocht " : ""}{t.side === "yes" ? "JA" : "NEE"} {PF(t.platform)}: {Number(t.shares)} @ {cents(t.entry_price)}</div>
         ))}</td>
@@ -138,7 +148,7 @@ export function HistoryTable({ list }: { list: CrossExec[] }) {
     <div className="wrap"><table className="table">
       <thead><tr><th>Gebeurtenis</th><th>Status</th><th>Geïnvesteerd</th><th>Resultaat</th><th>Afgerond</th><th>Bijzonderheden</th></tr></thead>
       <tbody>{list.map((e) => (<tr key={e.group_id}>
-        <td className="q small">{e.pm_cross_markets?.pm_question ?? e.group_id}</td>
+        <td className="q small"><ExpTag e={e} />{e.pm_cross_markets?.pm_question ?? e.group_id}</td>
         <td><span className={`tag ${e.execution_status === "settled" ? "ok" : "bad"}`}>{EXEC_NL[e.execution_status] ?? e.execution_status}</span></td>
         <td className="num">{usd(Number(e.total_cost ?? 0) + Number(e.total_fees ?? 0))}</td>
         <td className={`num ${cls(e.pnl)}`}>{usd(e.pnl, true)}</td>
@@ -202,5 +212,38 @@ export function ReasonBars({ rows, active }: { rows: { category: string; n: numb
         </a>
       ))}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- strict vs experimental
+
+export function TrackCompare({ rows }: { rows: TrackStat[] }) {
+  const S = rows.find((r) => r.track === "strict"), E = rows.find((r) => r.track === "experimental");
+  if (!S || !E) return <Empty>Nog geen gegevens.</Empty>;
+  const roi = (r: TrackStat) => Number(r.invested_settled) > 0 ? `${((Number(r.net_realized) / Number(r.invested_settled)) * 100).toFixed(2)}%` : "–";
+  const line: [string, (r: TrackStat) => ReactNode, string?][] = [
+    ["Koppelingen", (r) => r.pairs],
+    ["Kansen goedgekeurd", (r) => r.approved, "zelfde winst- en risicoregels"],
+    ["Paper-groepen", (r) => `${r.groups} (${r.open_groups} open)`],
+    ["Afgewikkeld", (r) => `${r.settled} (${r.wins} winst · ${r.losses} verlies)`],
+    ["Winst", (r) => <span className="pos">{usd(r.profit)}</span>],
+    ["Verlies", (r) => <span className="neg">{usd(r.loss)}</span>],
+    ["Netto gerealiseerd", (r) => <span className={cls(r.net_realized)}>{usd(r.net_realized, true)}</span>],
+    ["ROI (afgewikkeld)", roi],
+    ["Verwacht netto (open)", (r) => usd(r.net_expected_open, true)],
+    ["Verschillend afgewikkeld", (r) => r.mismatches ? <span className="neg">{r.mismatches}</span> : "0", "uitslagen kwamen niet overeen"],
+  ];
+  return (
+    <div className="wrap"><table className="table">
+      <thead><tr><th></th><th>Strict Arbitrage<div className="muted small">gegarandeerd, contracten gelijk</div></th>
+        <th>🧪 Experimental<div className="muted small">alleen paper · uitzonderingsregels verschillen</div></th></tr></thead>
+      <tbody>{line.map(([k, f, h]) => (<tr key={k}>
+        <td className="small">{k}{h ? <div className="muted small">{h}</div> : null}</td>
+        <td className="num">{f(S)}</td><td className="num">{f(E)}</td>
+      </tr>))}
+        <tr><td className="small">Extra kansen door Experimental</td><td className="num dim">–</td>
+          <td className="num"><b>+{E.approved}</b>{S.approved ? <span className="muted small"> ({Math.round((E.approved / S.approved) * 100)}% van Strict)</span> : null}</td></tr>
+      </tbody>
+    </table></div>
   );
 }

@@ -371,3 +371,4 @@ a.tag:hover { color: var(--text); border-color: var(--text-2); }
 .rbar i { display: block; height: 100%; background: var(--red); opacity: .75; border-radius: 3px; }
 .reason-row b { text-align: right; color: var(--text); }
 .funnel-rate { min-height: 15px; }
+.tag.exp { background: rgba(167, 139, 250, .14); color: #c4b5fd; border-color: rgba(167, 139, 250, .35); }

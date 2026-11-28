@@ -1,11 +1,11 @@
 // Dashboard: uitsluitend cross-platform arbitrage tussen Polymarket en Kalshi (paper trading).
 // De oude nieuwsbot en interne arbitrage staan uit; hun historische data blijft in de database maar wordt hier niet getoond.
 import Link from "next/link";
-import { q, type CrossExec, type CrossMarket, type CrossOpp, type CrossStats, type Run, type Settings } from "@/lib/db";
+import { q, type CrossExec, type CrossMarket, type CrossOpp, type CrossStats, type Run, type Settings, type TrackStat } from "@/lib/db";
 import AgentPanel from "./AgentPanel";
 import AutoRefresh from "./AutoRefresh";
 import {
-  ago, cents, CAT_NL, cls, type Discovery, Empty, HistoryTable, type MatchAi, type MatchStat, OpenTable, OppTable, PairsTable, Panel, pc, ReasonBars, usd, when,
+  ago, cents, CAT_NL, cls, TrackCompare, type Discovery, Empty, HistoryTable, type MatchAi, type MatchStat, OpenTable, OppTable, PairsTable, Panel, pc, ReasonBars, usd, when,
 } from "./cross";
 
 export const dynamic = "force-dynamic";
@@ -71,7 +71,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
   const cat = sp.cat && /^[a-z_]+$/.test(sp.cat) ? sp.cat : undefined;
   const since = new Date(Date.now() - 30 * 60_000).toISOString();
 
-  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons] = await Promise.all([
+  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons, tracks, expPairs] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<CrossStats>("pm_cross_stats", "select=*"),
     q<Api>("pm_api_status", "select=*"),
@@ -85,6 +85,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
     q<MatchStat>("pm_cross_match_stats", "select=*"),
     q<MatchAi>("pm_match_ai", "select=*"),
     q<{ category: string; n: number }>("pm_cross_reject_stats", "select=*"),
+    q<TrackStat>("pm_cross_track_stats", "select=*"),
+    q<CrossMarket>("pm_cross_markets", "select=*&matching_status=eq.experimental&order=updated_at.desc&limit=50"),
   ]);
   const s0 = () => settingsRows[0] ?? {};
   const disc = discRows[0];
@@ -105,10 +107,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
   const apiPm = apiRows.find((a) => a.platform === "polymarket"), apiK = apiRows.find((a) => a.platform === "kalshi");
   const open = execs.filter((e) => OPEN.includes(e.execution_status));
   const done = execs.filter((e) => !OPEN.includes(e.execution_status));
-  const settled = execs.filter((e) => e.execution_status === "settled");
+  // equity-lijn en totalen op het overzicht = alleen Strict; Experimental staat apart in de vergelijking
+  const settled = execs.filter((e) => e.execution_status === "settled" && e.track !== "experimental");
   const problems = execs.filter((e) => ["failed", "partially_filled", "unhedged"].includes(e.execution_status) || !!e.error_message);
   const unhedged = open.filter((e) => Number(e.unhedged_shares) > 0);
-  const invested = execs.filter((e) => e.execution_status !== "failed").reduce((a, e) => a + Number(e.total_cost ?? 0) + Number(e.total_fees ?? 0), 0);
+  const invested = execs.filter((e) => e.execution_status !== "failed" && e.track !== "experimental").reduce((a, e) => a + Number(e.total_cost ?? 0) + Number(e.total_fees ?? 0), 0);
   const realized = Number(st?.net_realized ?? 0);
   const roi = Number(st?.invested_settled ?? 0) > 0 ? realized / Number(st?.invested_settled) : null;
   const expected = open.reduce((a, e) => a + Number(e.expected_payout ?? 0) - Number(e.total_cost ?? 0) - Number(e.total_fees ?? 0), 0);
@@ -162,10 +165,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
             <div className="funnel-step" key={f.label}>
               <div className="funnel-top"><span>{f.label}</span><b className="num" style={{ color: f.c }}>{f.n}</b></div>
               <div className="funnel-bar"><span style={{ width: `${Math.max(f.n ? 2 : 0, (f.n / Math.max(1, arr[0].n)) * 100)}%`, background: f.c }} /></div>
-              <div className="funnel-rate">{i > 0 && arr[i - 1].n > 0 ? `${Math.round((f.n / arr[i - 1].n) * 100)}% door` : " "}</div>
+              <div className="funnel-rate">{f.sub}{i > 0 && arr[i - 1].n > 0 ? ` · ${Math.round((f.n / arr[i - 1].n) * 100)}% door` : ""}</div>
             </div>
           ))}
         </div>
+      </Panel>
+
+      <Panel title="Strict vs Experimental" accent="var(--violet)" hint="volledig gescheiden bijgehouden · Experimental is nooit gegarandeerd en nooit live">
+        <TrackCompare rows={tracks} />
       </Panel>
 
       <section className="two">
@@ -219,7 +226,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
         note: `afgevallen: ${tot.pre_type ?? 0} andere soort · ${tot.pre_date ?? 0} andere dag · ${(tot.pre_words ?? 0) + (tot.pre_number ?? 0)} woorden/bedragen` },
       { k: "Poort (geen AI)", d: "volledige Kalshi-regels: ploegen, stad, bedrag, datum", ok: tot.gate_ok ?? 0, rej: tot.gate_rej ?? 0, note: `${qNew} wachten` },
       { k: "Snelle AI-check (Haiku)", d: `± $${avgScreen.toFixed(4)} per check`, ok: tot.screen_ok ?? 0, rej: tot.screen_rej ?? 0, note: `${qGated} wachten` },
-      { k: "Contractcontrole (Sonnet)", d: `± $${avgVal.toFixed(3)} per check`, ok: tot.validate_ok ?? 0, rej: tot.validate_rej ?? 0, note: `${qScreened} wachten` },
+      { k: "Contractcontrole (Sonnet)", d: `± $${avgVal.toFixed(3)} per check`, ok: tot.validate_ok ?? 0, rej: tot.validate_rej ?? 0, note: `${qScreened} wachten · +${tot.validate_exp ?? 0} experimenteel` },
     ];
     content = (<>
       <Panel title="Market discovery & matching" accent="var(--cyan)" hint={disc?.updated_at ? `laatste ronde ${ago(disc.updated_at)} geleden` : "nog geen ronde"}>
@@ -254,6 +261,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
           <PairsTable list={matched} showChecks />
         </Panel>
       </section>
+
+      <Panel title="🧪 Experimentele koppelingen" accent="var(--violet)" count={expPairs.length}
+        hint={s0().xa_allow_edge_case_diff ? "alleen uitstel-/afgelastingsregels verschillen · alleen paper" : "Experimental staat uit"}>
+        <PairsTable list={expPairs} showChecks />
+      </Panel>
 
       <div id="afgewezen" />
       <Panel title={cat ? `Afgewezen: ${CAT_NL[cat] ?? cat}` : "Afgewezen kandidaten"} accent="var(--red)" count={rejected.length}

@@ -16,7 +16,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       xa_enabled: { label: "Strategie aan", help: "Polymarket en Kalshi vergelijken en (nep-)arbitrage uitvoeren.", unit: "bool" },
       xa_kill_switch: { label: "Noodstop cross-platform", help: "Aan = geen nieuwe posities meer openen (afwikkelen gaat door).", unit: "bool" },
       xa_paper_allow_ai_checked: { label: "Paper: ook AI-gecontroleerde koppelingen", help: "Uit = alleen koppelingen die jij zelf hebt goedgekeurd.", unit: "bool" },
-      xa_allow_edge_case_diff: { label: "Paper: verschil in uitzonderingsregels toestaan", help: "Bijv. ander uitstel-/afgelastingsbeleid. Krijgt een risicolabel. Standaard uit.", unit: "bool" },
+      xa_allow_edge_case_diff: { label: "🧪 Experimental Arbitrage (alleen paper)", help: "Aparte strategie voor paren die alleen in uitstel-/afgelastingsregels verschillen. Altijd paper, met risicolabel, apart bijgehouden en nooit als gegarandeerde arbitrage. Strict blijft ongewijzigd.", unit: "bool" },
     },
   },
   {

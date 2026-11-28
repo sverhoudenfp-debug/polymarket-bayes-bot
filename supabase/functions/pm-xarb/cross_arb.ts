@@ -157,6 +157,7 @@ const SIDE_NL = (l: Leg) => `${l.side === "yes" ? "JA" : "NEE"} op ${l.platform 
 export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   if (!s.xa_enabled) return "cross-platform arbitrage staat uit";
   const statuses = s.xa_paper_allow_ai_checked ? ["approved", "ai_checked"] : ["approved"];
+  if (s.xa_allow_edge_case_diff) statuses.push("experimental"); // Experimental Arbitrage (alleen paper)
   const { data: pairs } = await db.from("pm_cross_markets").select("*").in("matching_status", statuses)
     .order("updated_at", { ascending: true }).limit(40);
   if (!pairs?.length) return "nog geen gevalideerde koppelingen om te scannen";
@@ -187,7 +188,7 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   const serBy = new Map((kser ?? []).map((x) => [x.ticker as string, x]));
 
   const rules = rulesOf(s);
-  const strategies: { pair: S; st: Strategy; ageSec: number; diffH: number | null }[] = [];
+  const strategies: { pair: S; st: Strategy; ageSec: number; diffH: number | null; track: Track }[] = [];
   const priceRows: Record<string, unknown>[] = [];
   const seenInternal = new Set<string>();
 
@@ -241,21 +242,23 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
       orderbook_data: { yes_asks: top(kb.yesAsks), no_asks: top(kb.noAsks) }, liquidity: Math.min(liq(kb.yesAsks), liq(kb.noAsks)) });
 
     const rel = p.relation as "same" | "opposite" | null;
+    const track: Track = p.matching_status === "experimental" ? "experimental" : "strict";
     if (rel === "same") {
-      strategies.push({ pair: p, ageSec, diffH, st: { name: "pm_yes_k_no", a: legPm("yes"), b: legK("no"), key: `${p.id}|pm_yes_k_no`, internal: false } });
-      strategies.push({ pair: p, ageSec, diffH, st: { name: "pm_no_k_yes", a: legPm("no"), b: legK("yes"), key: `${p.id}|pm_no_k_yes`, internal: false } });
+      strategies.push({ pair: p, ageSec, diffH, track, st: { name: "pm_yes_k_no", a: legPm("yes"), b: legK("no"), key: `${p.id}|pm_yes_k_no`, internal: false } });
+      strategies.push({ pair: p, ageSec, diffH, track, st: { name: "pm_no_k_yes", a: legPm("no"), b: legK("yes"), key: `${p.id}|pm_no_k_yes`, internal: false } });
     } else if (rel === "opposite") {
-      strategies.push({ pair: p, ageSec, diffH, st: { name: "pm_yes_k_yes", a: legPm("yes"), b: legK("yes"), key: `${p.id}|pm_yes_k_yes`, internal: false } });
-      strategies.push({ pair: p, ageSec, diffH, st: { name: "pm_no_k_no", a: legPm("no"), b: legK("no"), key: `${p.id}|pm_no_k_no`, internal: false } });
+      strategies.push({ pair: p, ageSec, diffH, track, st: { name: "pm_yes_k_yes", a: legPm("yes"), b: legK("yes"), key: `${p.id}|pm_yes_k_yes`, internal: false } });
+      strategies.push({ pair: p, ageSec, diffH, track, st: { name: "pm_no_k_no", a: legPm("no"), b: legK("no"), key: `${p.id}|pm_no_k_no`, internal: false } });
     }
     // interne combinaties (zelfde platform: JA + NEE van dezelfde markt)
-    if (!seenInternal.has(`pm:${p.polymarket_market_id}`)) {
+    // interne combinaties alleen vanuit strikte koppelingen (die zijn hoe dan ook gegarandeerd en horen bij Strict)
+    if (track === "strict" && !seenInternal.has(`pm:${p.polymarket_market_id}`)) {
       seenInternal.add(`pm:${p.polymarket_market_id}`);
-      strategies.push({ pair: p, ageSec, diffH: 0, st: { name: "pm_internal", a: legPm("yes"), b: legPm("no"), key: `pm:${p.polymarket_market_id}|pm_internal`, internal: true } });
+      strategies.push({ pair: p, ageSec, diffH: 0, track: "strict", st: { name: "pm_internal", a: legPm("yes"), b: legPm("no"), key: `pm:${p.polymarket_market_id}|pm_internal`, internal: true } });
     }
-    if (!seenInternal.has(`k:${p.kalshi_market_id}`)) {
+    if (track === "strict" && !seenInternal.has(`k:${p.kalshi_market_id}`)) {
       seenInternal.add(`k:${p.kalshi_market_id}`);
-      strategies.push({ pair: p, ageSec, diffH: 0, st: { name: "kalshi_internal", a: legK("yes"), b: legK("no"), key: `k:${p.kalshi_market_id}|kalshi_internal`, internal: true } });
+      strategies.push({ pair: p, ageSec, diffH: 0, track: "strict", st: { name: "kalshi_internal", a: legK("yes"), b: legK("no"), key: `k:${p.kalshi_market_id}|kalshi_internal`, internal: true } });
     }
   }
   if (priceRows.length) await db.from("pm_cross_prices").insert(priceRows);
@@ -265,29 +268,32 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     .in("key", strategies.map((x) => x.st.key));
   const prevBy = new Map((prev ?? []).map((o) => [o.key as string, o]));
 
-  let approved = 0, executed = 0;
-  for (const { pair, st, ageSec, diffH } of strategies) {
+  let approved = 0, executed = 0, expApproved = 0;
+  for (const { pair, st, ageSec, diffH, track } of strategies) {
     const plan = planPairs({
       a: st.a.asks, b: st.b.asks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined,
       safety: Number(s.xa_safety_margin), minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi,
       maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder,
     });
     const lenientPair = !!(pair.contract_validation as { lenient?: boolean } | null)?.lenient;
-    const matchOk = st.internal || ((pair.matching_status === "approved" ||
-      (pair.matching_status === "ai_checked" && !!s.xa_paper_allow_ai_checked && s.mode !== "live")) &&
-      (!lenientPair || (!!s.xa_allow_edge_case_diff && s.mode !== "live")));
+    // Strict: volledig gelijke contracten, nooit met verschillende uitzonderingsregels.
+    // Experimental: alleen paren met status 'experimental', alleen als de strategie aan staat; altijd paper (ook als mode=live).
+    const matchOk = track === "experimental"
+      ? !st.internal && pair.matching_status === "experimental" && !!s.xa_allow_edge_case_diff
+      : st.internal || ((pair.matching_status === "approved" ||
+        (pair.matching_status === "ai_checked" && !!s.xa_paper_allow_ai_checked && s.mode !== "live")) && !lenientPair);
     const depthB = Math.min(
       depthUpTo(st.a.asks, plan.worstA + rules.maxSlippage),
       depthUpTo(st.b.asks, plan.worstB + rules.maxSlippage),
     );
     const reasons = decide(plan, rules, {
-      matchOk, matchNote: lenientPair ? "uitzonderingsregels verschillen" : pair.matching_status === "ai_checked" ? "alleen AI-gecontroleerd" : undefined,
+      matchOk, matchNote: track === "experimental" ? "experimentele koppeling (uitzonderingsregels verschillen)" : lenientPair ? "uitzonderingsregels verschillen" : pair.matching_status === "ai_checked" ? "alleen AI-gecontroleerd" : undefined,
       priceAgeSec: ageSec, apiOk, deadlineDiffHours: diffH, legBDepthAtLimit: depthB,
     });
     const decision = reasons.length ? "rejected" : "approved";
     const old = prevBy.get(st.key);
     const row = {
-      key: st.key, cross_market_id: pair.id, strategy: st.name,
+      key: st.key, cross_market_id: pair.id, strategy: st.name, track,
       polymarket_side: st.a.platform === "polymarket" ? st.a.side : st.b.platform === "polymarket" ? st.b.side : null,
       kalshi_side: st.b.platform === "kalshi" ? st.b.side : st.a.platform === "kalshi" ? st.a.side : null,
       polymarket_price: st.a.platform === "polymarket" ? r4(plan.avgA) : st.b.platform === "polymarket" ? r4(plan.avgB) : null,
@@ -313,14 +319,14 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     const { data: saved } = await db.from("pm_cross_opportunities").upsert(row, { onConflict: "key" }).select("id, status").single();
 
     if (decision === "approved") {
-      approved++;
+      if (track === "experimental") expApproved++; else approved++;
       if (!old || old.decision !== "approved") {
-        await agent.log("xarb", `Prijsverschil gevonden (${SIDE_NL(st.a)} ${cents(plan.avgA)} + ${SIDE_NL(st.b)} ${cents(plan.avgB)} = ` +
+        await agent.log("xarb", `${track === "experimental" ? "🧪 EXPERIMENTEEL — " : ""}Prijsverschil gevonden (${SIDE_NL(st.a)} ${cents(plan.avgA)} + ${SIDE_NL(st.b)} ${cents(plan.avgB)} = ` +
           `${cents(plan.combinedAvg)} per paar). Kosten ${usd(plan.totalFees)}, verwacht netto ${usd(plan.net)} ` +
-          `(${(plan.roi * 100).toFixed(2)}%) op ${plan.pairs} paren. Koppeling: ${pair.matching_status === "approved" ? "door jou goedgekeurd" : "AI-gecontroleerd"}.`);
+          `(${(plan.roi * 100).toFixed(2)}%) op ${plan.pairs} paren. Koppeling: ${track === "experimental" ? "experimenteel, ⚠ uitzonderingsregels verschillen (niet gegarandeerd)" : pair.matching_status === "approved" ? "door jou goedgekeurd" : "AI-gecontroleerd"}.`);
       }
       if (saved && saved.status !== "acted") {
-        const res = await executePaper(db, s, agent, { pair, st, plan, oppId: saved.id });
+        const res = await executePaper(db, s, agent, { pair, st, plan, oppId: saved.id, track });
         if (res === "executed") executed++;
       }
     } else if (!old && plan.combinedBest !== null && plan.combinedBest <= rules.maxCombined + 0.02) {
@@ -328,31 +334,34 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
       await agent.log("xarb", `Kans afgekeurd: ${SIDE_NL(st.a)} + ${SIDE_NL(st.b)} = ${cents(plan.combinedBest)} — ${reasons[0]}`);
     }
   }
-  return `scan: ${pairs.length} koppelingen, ${strategies.length} combinaties, ${approved} goedgekeurd, ${executed} nep-uitgevoerd` +
+  return `scan: ${pairs.length} koppelingen, ${strategies.length} combinaties, ${approved} goedgekeurd (strict), ${expApproved} experimenteel, ${executed} nep-uitgevoerd` +
     (!apiOk.polymarket || !apiOk.kalshi ? ` (storing: ${!apiOk.polymarket ? "Polymarket " : ""}${!apiOk.kalshi ? "Kalshi" : ""})` : "");
 }
 
 // ---------------------------------------------------------------- NEP-UITVOERING (state machine)
 
-type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number };
+type Track = "strict" | "experimental";
+type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number; track: Track };
+const RISK_LABEL = "EXPERIMENTEEL: uitzonderingsregels (uitstel/afgelasting) verschillen — geen gegarandeerde arbitrage";
 
-async function limitsBlock(db: SupabaseClient, s: S, plan: Plan, st: Strategy): Promise<string | null> {
-  if (s.mode === "live") return "live handelen is nog niet ingebouwd";
+// De limieten gelden per strategie apart: experimentele groepen gebruiken nooit de ruimte van Strict (en andersom).
+async function limitsBlock(db: SupabaseClient, s: S, plan: Plan, st: Strategy, track: Track): Promise<string | null> {
+  if (track === "strict" && s.mode === "live") return "live handelen is nog niet ingebouwd";
   if (s.kill_switch) return "algemene noodstop staat aan";
   if (s.xa_kill_switch) return "noodstop cross-platform staat aan";
   const { data: open } = await db.from("pm_cross_execution").select("group_id, total_cost, total_fees")
-    .not("execution_status", "in", "(settled,failed,expired)");
+    .eq("track", track).not("execution_status", "in", "(settled,failed,expired)");
   if ((open ?? []).length >= Number(s.xa_max_open_groups)) return `max ${s.xa_max_open_groups} open groepen bereikt`;
   const exposure = (open ?? []).reduce((a, g) => a + Number(g.total_cost ?? 0) + Number(g.total_fees ?? 0), 0);
   if (exposure + plan.totalCost + plan.totalFees > Number(s.xa_max_total_usd)) return `max totaal kapitaal ${usd(Number(s.xa_max_total_usd))} bereikt`;
-  const { data: legs } = await db.from("pm_cross_trades").select("platform, stake, action").eq("status", "open");
+  const { data: legs } = await db.from("pm_cross_trades").select("platform, stake, action").eq("status", "open").eq("track", track);
   for (const pf of ["polymarket", "kalshi"] as const) {
     const cur = (legs ?? []).filter((l) => l.platform === pf && l.action === "buy").reduce((a, l) => a + Number(l.stake), 0);
     const add = (st.a.platform === pf ? plan.costA : 0) + (st.b.platform === pf ? plan.costB : 0);
     if (cur + add > Number(s.xa_max_platform_usd)) return `max blootstelling ${pf} ${usd(Number(s.xa_max_platform_usd))} bereikt`;
   }
   const start = new Date(); start.setUTCHours(0, 0, 0, 0);
-  const { data: today } = await db.from("pm_cross_execution").select("pnl").eq("execution_status", "settled").gte("settled_at", start.toISOString());
+  const { data: today } = await db.from("pm_cross_execution").select("pnl").eq("track", track).eq("execution_status", "settled").gte("settled_at", start.toISOString());
   const loss = (today ?? []).reduce((a, g) => a + Number(g.pnl ?? 0), 0);
   if (loss <= -Number(s.xa_daily_loss_limit_usd)) return "dagelijkse verlieslimiet cross-platform bereikt";
   return null;
@@ -369,7 +378,8 @@ async function freshAsks(l: Leg): Promise<{ asks: Level[]; bids: Level[] }> {
 
 async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): Promise<string> {
   const { st, plan } = x;
-  const block = await limitsBlock(db, s, plan, st);
+  const exp = x.track === "experimental";
+  const block = await limitsBlock(db, s, plan, st, x.track);
   if (block) {
     await db.from("pm_cross_opportunities").update({ reasons: [`Goedgekeurd, maar niet uitgevoerd: ${block}`] }).eq("id", x.oppId);
     return block;
@@ -386,7 +396,8 @@ async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): 
 
   // detected → validated (unieke index voorkomt een tweede lopende groep voor dezelfde kans)
   const { error } = await db.from("pm_cross_execution").insert({
-    group_id: group, opportunity_id: x.oppId, cross_market_id: x.st.internal ? null : x.pair.id, mode: "paper",
+    group_id: group, opportunity_id: x.oppId, cross_market_id: x.st.internal ? null : x.pair.id, mode: "paper", // altijd paper; experimenteel kan ook in de database nooit live
+    track: x.track, risk_label: exp ? RISK_LABEL : null,
     execution_status: "detected", leg_a_platform: A.platform, leg_b_platform: B.platform, planned_pairs: plan.pairs,
     log: [{ t: iso(), s: "detected" }],
   });
@@ -399,7 +410,7 @@ async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): 
   await step("leg_a_pending", { leg_a_status: "pending" });
   const fa = simulateIOC(A.asks, plan.pairs, limA, A.fee);
   await db.from("pm_cross_trades").insert({
-    group_id: group, opportunity_id: x.oppId, leg: "a", platform: A.platform, market_id: A.marketId, side: A.side,
+    group_id: group, opportunity_id: x.oppId, track: x.track, leg: "a", platform: A.platform, market_id: A.marketId, side: A.side,
     entry_price: r4(fa.avg), limit_price: limA, requested_shares: plan.pairs, shares: fa.filled, stake: r2(fa.cost), fees: r4(fa.fees),
     fill_status: fa.filled === 0 ? "failed" : fa.filled < plan.pairs ? "partial" : "filled", status: fa.filled ? "open" : "closed",
   });
@@ -425,7 +436,7 @@ async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): 
     if (be > limB) fb = simulateIOC(bBook.asks, fa.filled, be, B.fee);
   }
   await db.from("pm_cross_trades").insert({
-    group_id: group, opportunity_id: x.oppId, leg: "b", platform: B.platform, market_id: B.marketId, side: B.side,
+    group_id: group, opportunity_id: x.oppId, track: x.track, leg: "b", platform: B.platform, market_id: B.marketId, side: B.side,
     entry_price: r4(fb.avg), limit_price: limB, requested_shares: fa.filled, shares: fb.filled, stake: r2(fb.cost), fees: r4(fb.fees),
     fill_status: fb.filled === 0 ? "failed" : fb.filled < fa.filled ? "partial" : "filled", status: fb.filled ? "open" : "closed",
   });
@@ -438,7 +449,7 @@ async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): 
     const u = simulateSell(aBids, unhedged, A.fee);
     if (u.sold > 0) {
       await db.from("pm_cross_trades").insert({
-        group_id: group, opportunity_id: x.oppId, leg: "unwind", platform: A.platform, market_id: A.marketId, side: A.side,
+        group_id: group, opportunity_id: x.oppId, track: x.track, leg: "unwind", platform: A.platform, market_id: A.marketId, side: A.side,
         action: "sell", entry_price: r4(u.proceeds / u.sold), requested_shares: unhedged, shares: u.sold, stake: r2(u.proceeds),
         fees: r4(u.fees), fill_status: u.sold < unhedged ? "partial" : "filled", status: "closed",
       });
@@ -462,8 +473,9 @@ async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): 
     : status === "partially_filled"
     ? `Nep-arbitrage deels gelukt: ${fb.filled} paren afgedekt, rest van kant A teruggedraaid. Verwacht netto ${usd(expNet)}.`
     : `LET OP: ${unhedged} aandelen ${SIDE_NL(A)} ongedekt (kant B kon niet veilig worden gekocht). Dit is een open risico.`;
-  await agent.log(status === "unhedged" ? "error" : "trade", msg);
+  await agent.log(status === "unhedged" ? "error" : "trade", (exp ? "🧪 EXPERIMENTEEL (niet gegarandeerd) — " : "") + msg);
   await notify(db, !!s.telegram_enabled,
+    (exp ? `🧪 <b>EXPERIMENTEEL</b> — ⚠️ uitzonderingsregels verschillen, géén gegarandeerde arbitrage\n` : "") +
     `🔀 <b>Cross-platform nep-arbitrage</b> (${status === "hedged" ? "afgedekt" : status === "partially_filled" ? "deels" : "⚠️ ongedekt"})\n` +
     `${esc(short(String(x.pair.pm_question ?? ""), 90))}\n` +
     `• ${esc(SIDE_NL(A))}: ${fa.filled} @ ${cents(fa.avg)}\n• ${esc(SIDE_NL(B))}: ${fb.filled} @ ${cents(fb.avg)}\n` +
@@ -495,7 +507,7 @@ export async function jobXSettle(db: SupabaseClient, s: S, agent: Agent): Promis
   await db.from("pm_cross_opportunities").update({ status: "expired" }).eq("status", "seen")
     .lt("last_seen", new Date(now() - 10 * 60_000).toISOString());
   await db.from("pm_cross_markets").update({ matching_status: "expired", updated_at: iso() })
-    .in("matching_status", ["candidate", "ai_checked", "approved"]).lt("pm_end", new Date(now() - 3600_000).toISOString());
+    .in("matching_status", ["candidate", "ai_checked", "approved", "experimental"]).lt("pm_end", new Date(now() - 3600_000).toISOString());
   await db.from("pm_cross_prices").delete().lt("observed_at", new Date(now() - 6 * 3600_000).toISOString()); // 6 uur bewaren (databasegrootte)
 
   const { data: groups } = await db.from("pm_cross_execution").select("*").in("execution_status", ["hedged", "partially_filled", "unhedged"]).limit(30);
@@ -521,16 +533,18 @@ export async function jobXSettle(db: SupabaseClient, s: S, agent: Agent): Promis
     const expectedHedge = Number(g.hedged_pairs ?? 0);
     const mismatch = payout + 1e-6 < expectedHedge; // afgedekte paren moeten precies $1 per paar opleveren
     await db.from("pm_cross_execution").update({
-      execution_status: "settled", pnl: r2(pnl), settled_at: iso(), updated_at: iso(),
+      execution_status: "settled", pnl: r2(pnl), settled_at: iso(), updated_at: iso(), outcome_mismatch: mismatch,
       ...(mismatch ? { error_message: `Uitslagen waren NIET complementair (uitbetaling ${usd(payout)} i.p.v. ${usd(expectedHedge)}): de koppeling klopte niet` } : {}),
     }).eq("group_id", g.group_id);
     if (mismatch && g.cross_market_id) {
-      await db.from("pm_cross_markets").update({ matching_status: "rejected", matching_reason: "Uitslagen bleken niet complementair", updated_at: iso() }).eq("id", g.cross_market_id);
+      await db.from("pm_cross_markets").update({ matching_status: "rejected", reject_category: g.track === "experimental" ? "different_rules" : "not_equivalent",
+        matching_reason: `Uitslagen bleken niet complementair${g.track === "experimental" ? " (experimentele koppeling: de uitzonderingsregels maakten het verschil)" : ""}`, updated_at: iso() }).eq("id", g.cross_market_id);
     }
     settled++;
-    await agent.log(mismatch ? "error" : "trade", `Arbitragegroep afgewikkeld: uitbetaling ${usd(payout)}, resultaat ${pnl >= 0 ? "+" : "−"}${usd(Math.abs(pnl))}` +
+    const xp = g.track === "experimental" ? "🧪 EXPERIMENTEEL — " : "";
+    await agent.log(mismatch ? "error" : "trade", `${xp}Arbitragegroep afgewikkeld: uitbetaling ${usd(payout)}, resultaat ${pnl >= 0 ? "+" : "−"}${usd(Math.abs(pnl))}` +
       (mismatch ? " — LET OP: uitslagen kwamen niet overeen, koppeling afgekeurd." : "."));
-    await notify(db, !!s.telegram_enabled, `${pnl >= 0 ? "✅" : "❌"} <b>Cross-platform arbitrage afgewikkeld</b>\nResultaat: <b>${pnl >= 0 ? "+" : "−"}${usd(Math.abs(pnl))}</b>` +
+    await notify(db, !!s.telegram_enabled, `${xp}${pnl >= 0 ? "✅" : "❌"} <b>Cross-platform arbitrage afgewikkeld</b>\nResultaat: <b>${pnl >= 0 ? "+" : "−"}${usd(Math.abs(pnl))}</b>` +
       (mismatch ? "\n⚠️ Uitslagen kwamen niet overeen: koppeling afgekeurd." : ""));
   }
   return `afwikkeling: ${settled} van ${(groups ?? []).length} open groepen afgewikkeld`;
@@ -540,22 +554,29 @@ export async function jobXSettle(db: SupabaseClient, s: S, agent: Agent): Promis
 
 export async function jobXDaily(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const since = new Date(now() - 86400_000).toISOString();
-  const [{ data: st }, { data: pairs }, { data: opps }, { data: groups }, { data: settled }, { data: api }, { data: ai }] = await Promise.all([
+  const [{ data: st }, { data: pairs }, { data: opps }, { data: groups }, { data: settled }, { data: api }, { data: ai }, { data: tracks }] = await Promise.all([
     db.from("pm_cross_stats").select("*").single(),
     db.from("pm_cross_markets").select("matching_status").gte("checked_at", since),
-    db.from("pm_cross_opportunities").select("decision").gte("last_seen", since),
-    db.from("pm_cross_execution").select("execution_status, total_cost, total_fees, expected_payout").gte("created_at", since),
-    db.from("pm_cross_execution").select("pnl").eq("execution_status", "settled").gte("settled_at", since),
+    db.from("pm_cross_opportunities").select("decision").eq("track", "strict").gte("last_seen", since),
+    db.from("pm_cross_execution").select("execution_status, total_cost, total_fees, expected_payout").eq("track", "strict").gte("created_at", since),
+    db.from("pm_cross_execution").select("pnl").eq("track", "strict").eq("execution_status", "settled").gte("settled_at", since),
     db.from("pm_api_status").select("platform, ok"),
-    db.from("pm_ai_usage").select("cost_usd").eq("purpose", "match").gte("created_at", since),
+    db.from("pm_ai_usage").select("cost_usd").in("purpose", ["match", "match_screen"]).gte("created_at", since),
+    db.from("pm_cross_track_stats").select("*"),
   ]);
+  const ex = (tracks ?? []).find((t) => t.track === "experimental");
+  const sg = (v: number) => `${v >= 0 ? "+" : "−"}$${Math.abs(v).toFixed(2)}`;
+  const exLine = ex ? `\n\n🧪 <b>Experimental</b> (alleen paper, niet gegarandeerd): ${ex.pairs} koppelingen · ${ex.approved} extra kansen · ` +
+    `${ex.groups} groepen · gerealiseerd ${sg(Number(ex.net_realized))}` +
+    (Number(ex.invested_settled) > 0 ? ` (ROI ${(Number(ex.net_realized) / Number(ex.invested_settled) * 100).toFixed(1)}%)` : "") +
+    (ex.mismatches ? ` · ⚠️ ${ex.mismatches}× verschillend afgewikkeld` : "") : "";
   const cnt = (arr: { [k: string]: unknown }[] | null, key: string, val: string) => (arr ?? []).filter((x) => x[key] === val).length;
   const pnl24 = (settled ?? []).reduce((a, g) => a + Number(g.pnl ?? 0), 0);
   const problems = (groups ?? []).filter((g) => ["failed", "partially_filled", "unhedged"].includes(String(g.execution_status))).length;
   const aiCost = (ai ?? []).reduce((a, u) => a + Number(u.cost_usd), 0);
   const apiLine = (api ?? []).map((a) => `${a.platform === "polymarket" ? "Polymarket" : "Kalshi"} ${a.ok ? "✅" : "❌"}`).join(" · ") || "onbekend";
   const html =
-    `📊 <b>BYTE dagoverzicht · Polymarket ↔ Kalshi</b> (24 uur, nep-geld)\n\n` +
+    `📊 <b>BYTE dagoverzicht · Polymarket ↔ Kalshi</b> (24 uur, nep-geld · Strict)\n\n` +
     `🔎 Kalshi-markten bekeken: <b>${st?.kalshi_markets ?? 0}</b>\n` +
     `🔗 Koppelingen gecontroleerd: ${(pairs ?? []).length} (${cnt(pairs, "matching_status", "ai_checked") + cnt(pairs, "matching_status", "approved")} goed, ${cnt(pairs, "matching_status", "rejected")} afgekeurd)\n` +
     `📈 Kansen bekeken: ${(opps ?? []).length} · goedgekeurd: <b>${cnt(opps, "decision", "approved")}</b>\n` +
@@ -563,7 +584,7 @@ export async function jobXDaily(db: SupabaseClient, s: S, agent: Agent): Promise
     `✅ Afgewikkeld: ${(settled ?? []).length} · resultaat <b>${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}</b>\n\n` +
     `💰 Totaal gerealiseerd: <b>${Number(st?.net_realized ?? 0) >= 0 ? "+" : "−"}$${Math.abs(Number(st?.net_realized ?? 0)).toFixed(2)}</b> · ` +
     `open groepen: ${st?.open_groups ?? 0}\n` +
-    `🌐 API's: ${apiLine}\n🤖 AI-kosten koppelcontroles: $${aiCost.toFixed(2)}`;
+    `🌐 API's: ${apiLine}\n🤖 AI-kosten koppelcontroles: $${aiCost.toFixed(2)}` + exLine;
   const sent = await notify(db, !!s.telegram_enabled, html);
   await agent.log("xarb", `Dagoverzicht: ${(groups ?? []).length} nep-arbitrages, ${cnt(opps, "decision", "approved")} goedgekeurde kansen, resultaat ${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}`);
   return sent ? "dagoverzicht verstuurd" : `dagoverzicht niet verstuurd: ${lastNotifyError}`;
