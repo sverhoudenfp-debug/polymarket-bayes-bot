@@ -2,7 +2,9 @@
 //   ?job=sync   -> markten + prijzen bijwerken, trades afsluiten          (elke 5 min)
 //   ?job=news   -> nieuws uit meerdere bronnen, snelle + diepe inschatting (elke 5 min)
 //   ?job=learn  -> terugkijken, bijsturen per categorie, lessen trekken    (elk kwartier)
-//   ?job=backfill -> nieuws van de afgelopen 3 dagen narekenen tegen de echte prijzen (elke 10 min, nieuwe markten)
+//   ?job=backfill -> nieuws van de afgelopen 3 dagen narekenen tegen de echte prijzen (elke 5 min, nieuwe markten)
+//   ?job=fast   -> snelle ronde (elke 2 min) voor markten die bijna sluiten of net een koerssprong maakten
+//   ?job=daily  -> dagelijks overzicht via Telegram
 import { createClient, SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { bayesUpdate, kelly } from "./bayes.ts";
 import { askJson, Budget, hasKey } from "./ai.ts";
@@ -11,8 +13,9 @@ import { calibFor, jobLearn, lessonsFor, loadCalibration } from "./learn.ts";
 import { Agent, pct, short } from "./agent.ts";
 import { ASK, cleanVerdict, SYSTEM, Verdict } from "./prompts.ts";
 import { jobBackfill } from "./backfill.ts";
-
-const GAMMA = "https://gamma-api.polymarket.com";
+import { checkArb } from "./arb.ts";
+import { esc, notify } from "./notify.ts";
+import { gammaGet, isYesNo, marketRow, normalizeMarket, NormMarket, resolvedOf } from "./polymarket.ts";
 
 type Settings = {
   mode: "paper" | "live";
@@ -34,77 +37,34 @@ type Settings = {
   deep_budget_share: number;
   daily_ai_budget_usd: number;
   learning_enabled: boolean;
+  arb_enabled: boolean;
+  arb_margin: number;
+  arb_stake_usd: number;
+  arb_max_open: number;
+  jump_threshold: number;
+  fast_hours: number;
+  telegram_enabled: boolean;
 };
+
+const pmLink = (m: Market) => m.event_slug ? `https://polymarket.com/event/${m.event_slug}` : `https://polymarket.com/market/${m.slug}`;
+const sideLabel = (m: Market, side: string) =>
+  isYesNo(m) ? side.toUpperCase() : `${side === "yes" ? m.outcome_yes : m.outcome_no}`;
+/** Extra uitleg voor de AI bij markten met teamnamen en na een koerssprong. */
+function marketContext(m: Market): string {
+  let out = "";
+  if (!isYesNo(m)) {
+    out += `Outcomes: "${m.outcome_yes}" (treated as YES in this analysis) vs "${m.outcome_no}" (treated as NO).\n`;
+  }
+  if (m.jump_at && Date.now() - Date.parse(m.jump_at) < 30 * 60_000 && m.prev_price !== null && m.prev_price !== undefined) {
+    out += `Note: the market price just moved sharply from ${Number(m.prev_price).toFixed(3)} to ${Number(m.yes_price).toFixed(3)} in the last minutes.\n`;
+  }
+  return out;
+}
 
 type Market = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const num = (v: unknown): number | null => {
-  const n = typeof v === "string" ? parseFloat(v) : typeof v === "number" ? v : NaN;
-  return Number.isFinite(n) ? n : null;
-};
-const parseArr = (v: unknown): string[] => {
-  if (Array.isArray(v)) return v.map(String);
-  if (typeof v === "string") {
-    try {
-      const a = JSON.parse(v);
-      return Array.isArray(a) ? a.map(String) : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-};
-
 async function log(db: SupabaseClient, job: string, ok: boolean, message: string) {
   await db.from("pm_runs").insert({ job, ok, message: message.slice(0, 4000) });
-}
-
-// ---------------------------------------------------------------- Polymarket
-
-type GammaMarket = Record<string, unknown>;
-
-function normalizeMarket(m: GammaMarket) {
-  const outcomes = parseArr(m.outcomes).map((s) => s.toLowerCase());
-  if (outcomes.length !== 2 || outcomes[0] !== "yes" || outcomes[1] !== "no") return null;
-  const prices = parseArr(m.outcomePrices).map((s) => parseFloat(s));
-  const tokens = parseArr(m.clobTokenIds);
-  const events = Array.isArray(m.events) ? (m.events as GammaMarket[]) : [];
-  return {
-    id: String(m.id),
-    slug: (m.slug as string) ?? null,
-    event_slug: (events[0]?.slug as string) ?? null,
-    question: String(m.question ?? ""),
-    description: ((m.description as string) ?? "").slice(0, 3000),
-    end_date: (m.endDate as string) ?? null,
-    liquidity: num(m.liquidityNum) ?? num(m.liquidity),
-    volume: num(m.volumeNum) ?? num(m.volume),
-    yes_token_id: tokens[0] ?? null,
-    no_token_id: tokens[1] ?? null,
-    yes_price: Number.isFinite(prices[0]) ? prices[0] : null,
-    best_bid: num(m.bestBid),
-    best_ask: num(m.bestAsk),
-    closed: Boolean(m.closed),
-    volume24h: num(m.volume24hr) ?? 0,
-    prices,
-  };
-}
-type NormMarket = NonNullable<ReturnType<typeof normalizeMarket>>;
-
-async function gammaGet(path: string): Promise<GammaMarket[]> {
-  const res = await fetch(`${GAMMA}${path}`, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`Gamma ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = await res.json();
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.data)) return data.data;
-  if (Array.isArray(data?.markets)) return data.markets;
-  return data && typeof data === "object" && data.id ? [data] : [];
-}
-
-function resolvedOf(m: NormMarket): "yes" | "no" | null {
-  if (!m.closed || m.prices.length !== 2) return null;
-  if (m.prices[0] >= 0.99) return "yes";
-  if (m.prices[1] >= 0.99) return "no";
-  return null;
 }
 
 function makeSearchQuery(question: string): string {
@@ -198,24 +158,7 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   const all = [...candidates, ...extra];
   // alleen opvragen wat we nodig hebben (een volledige tabel wordt afgekapt op 1000 rijen)
   const { data: existing } = await db.from("pm_markets").select("id, watching").eq("watching", true);
-  const { data: knownRows } = await db.from("pm_markets").select("id").in("id", all.map((m) => m.id));
-  const known = new Set((knownRows ?? []).map((e) => e.id as string));
-
-  const rows = all.map((m) => ({
-    id: m.id, slug: m.slug, event_slug: m.event_slug, question: m.question, description: m.description,
-    end_date: m.end_date, liquidity: m.liquidity, volume: m.volume, yes_token_id: m.yes_token_id,
-    no_token_id: m.no_token_id, yes_price: m.yes_price, best_bid: m.best_bid, best_ask: m.best_ask,
-    watching: keepIds.has(m.id), closed: m.closed, resolved_outcome: resolvedOf(m),
-    updated_at: new Date().toISOString(),
-  }));
-
-  if (rows.length) {
-    const { error } = await db.from("pm_markets").upsert(rows, { onConflict: "id" });
-    if (error) throw error;
-    await db.from("pm_prices").insert(
-      rows.filter((r) => r.yes_price !== null).map((r) => ({ market_id: r.id, yes_price: r.yes_price })),
-    );
-  }
+  const known = await savePrices(db, s, agent, all, keepIds);
   const drop = (existing ?? []).filter((e) => e.watching && !keepIds.has(e.id)).map((e) => e.id as string);
   if (drop.length) await db.from("pm_markets").update({ watching: false }).in("id", drop);
 
@@ -225,25 +168,79 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   }
   await agent.step("Zoektermen en categorieën bepalen voor nieuwe markten");
   await setupMarkets(db, s, budget);
-  await agent.step("Open trades controleren");
 
-  // open trades beoordelen
-  const byId = new Map(rows.map((r) => [r.id, r]));
+  await agent.step("Open trades controleren");
+  const closedCount = await reviewTrades(db, s, agent, all, openTrades ?? []);
+
+  let arbMsg = "";
+  try {
+    arbMsg = await checkArb(db, s, agent);
+  } catch (e) {
+    arbMsg = `arbitrage-fout: ${String(e).slice(0, 80)}`;
+  }
+
+  return `markten gevolgd: ${keepIds.size} (nieuw: ${newOnes.length}), trades gesloten: ${closedCount}. ${arbMsg}`;
+}
+
+/**
+ * Slaat nieuwe prijzen op en herkent koerssprongen. Geeft de set markt-id's terug die al bekend waren.
+ * keepIds = welke markten we volgen (undefined = 'watching' niet aanpassen).
+ */
+async function savePrices(
+  db: SupabaseClient, s: Settings, agent: Agent, markets: NormMarket[], keepIds?: Set<string>,
+): Promise<Set<string>> {
+  if (!markets.length) return new Set();
+  const { data: prevRows } = await db.from("pm_markets").select("id, yes_price, jump_at").in("id", markets.map((m) => m.id));
+  const prev = new Map((prevRows ?? []).map((p) => [p.id as string, p]));
+  const nowIso = new Date().toISOString();
+
+  const rows = markets.map((m) => {
+    const p = prev.get(m.id);
+    const before = p?.yes_price === null || p?.yes_price === undefined ? null : Number(p.yes_price);
+    const jumped = before !== null && m.yes_price !== null && Math.abs(m.yes_price - before) >= Number(s.jump_threshold);
+    return {
+      ...marketRow(m),
+      ...(keepIds ? { watching: keepIds.has(m.id) } : {}),
+      prev_price: before,
+      jump_at: jumped ? nowIso : (p?.jump_at ?? null),
+      _jumped: jumped,
+    };
+  });
+  const clean = rows.map(({ _jumped, ...r }) => r);
+  const { error } = await db.from("pm_markets").upsert(clean, { onConflict: "id" });
+  if (error) throw error;
+  await db.from("pm_prices").insert(
+    clean.filter((r) => r.yes_price !== null).map((r) => ({ market_id: r.id, yes_price: r.yes_price })),
+  );
+  for (const r of rows.filter((x) => x._jumped)) {
+    await agent.log("jump", `Koerssprong: ${short(r.question, 60)} ${pct(Number(r.prev_price))} → ${pct(Number(r.yes_price))}. ` +
+      `Zoekt in de snelle ronde naar de oorzaak.`, { market_id: r.id });
+  }
+  return new Set(prev.keys());
+}
+
+/** Beoordeelt open trades: doel, stop-loss, tijdslimiet of uitslag. Arbitrage houdt hij vast tot de uitslag. */
+async function reviewTrades(
+  db: SupabaseClient, s: Settings, agent: Agent, markets: NormMarket[], openTrades: Record<string, any>[],
+): Promise<number> {
+  const byId = new Map(markets.map((m) => [m.id, m]));
+  const now = Date.now();
   let closedCount = 0;
-  for (const t of openTrades ?? []) {
+  for (const t of openTrades) {
     const m = byId.get(t.market_id);
     if (!m) continue;
+    const resolved = resolvedOf(m);
     const entry = Number(t.entry_price), target = Number(t.target_price), shares = Number(t.shares), stake = Number(t.stake_usd);
     let exitPrice: number | null = null;
     let status: "won" | "lost" | "closed" = "closed";
     let reason = "";
 
-    if (m.resolved_outcome) {
-      const won = m.resolved_outcome === t.side;
+    if (resolved) {
+      const won = resolved === t.side;
       exitPrice = won ? 1 : 0;
       status = won ? "won" : "lost";
-      reason = `markt beslist: ${m.resolved_outcome.toUpperCase()}`;
-    } else if (m.yes_price !== null) {
+      reason = `markt beslist: ${resolved === "yes" ? m.outcome_yes : m.outcome_no}`;
+    } else if (t.strategy !== "arb" && m.yes_price !== null) {
       const sell = t.side === "yes" ? (m.best_bid ?? m.yes_price) : 1 - (m.best_ask ?? m.yes_price);
       const ageH = (now - Date.parse(t.opened_at)) / 3600_000;
       const stop = entry - (target - entry);
@@ -252,22 +249,25 @@ async function jobSync(db: SupabaseClient, s: Settings, budget: Budget, agent: A
       else if (ageH >= 48) reason = "tijdslimiet (48 uur)";
       if (reason) exitPrice = sell;
     }
+    if (exitPrice === null) continue;
 
-    if (exitPrice !== null) {
-      const pnl = shares * exitPrice - stake;
-      if (status === "closed") status = pnl >= 0 ? "won" : "lost";
-      await db.from("pm_trades").update({
-        status, exit_price: exitPrice, pnl_usd: Math.round(pnl * 100) / 100,
-        exit_reason: reason, closed_at: new Date().toISOString(),
-      }).eq("id", t.id);
-      closedCount++;
-      await agent.log("trade", `Trade gesloten (${reason}): ${t.side.toUpperCase()} ${short(m.question, 55)} → ` +
-        `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`, { market_id: m.id });
-    }
+    const pnl = shares * exitPrice - stake;
+    if (status === "closed") status = pnl >= 0 ? "won" : "lost";
+    await db.from("pm_trades").update({
+      status, exit_price: exitPrice, pnl_usd: Math.round(pnl * 100) / 100,
+      exit_reason: reason, closed_at: new Date().toISOString(),
+    }).eq("id", t.id);
+    closedCount++;
+    const label = sideLabel(m, t.side);
+    await agent.log("trade", `Trade gesloten (${reason}): ${label} ${short(m.question, 55)} → ` +
+      `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`, { market_id: m.id });
+    await notify(db, s.telegram_enabled,
+      `${pnl >= 0 ? "✅" : "❌"} <b>Trade gesloten</b> (${esc(reason)})${t.strategy === "arb" ? " · arbitrage" : ""}\n` +
+      `${esc(label)} op <a href="${pmLink(m)}">${esc(short(m.question, 90))}</a>\n` +
+      `Instap ${(entry * 100).toFixed(1)}¢ → uit ${(exitPrice * 100).toFixed(1)}¢\n` +
+      `Resultaat: <b>${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}</b>`);
   }
-
-  const fresh = candidates.filter((c) => !known.has(c.id)).length;
-  return `markten gevolgd: ${keepIds.size} (nieuw: ${fresh}), trades gesloten: ${closedCount}`;
+  return closedCount;
 }
 
 /** Haalt één markt los op (voor de afloop van markten die we niet meer volgen). */
@@ -277,7 +277,8 @@ async function refreshMarket(db: SupabaseClient, id: string) {
     const m = r[0] && normalizeMarket(r[0]);
     if (!m) return;
     await db.from("pm_markets").update({
-      yes_price: m.yes_price, closed: m.closed, resolved_outcome: resolvedOf(m), updated_at: new Date().toISOString(),
+      yes_price: m.yes_price, closed: m.closed, resolved_outcome: resolvedOf(m),
+      outcome_yes: m.outcome_yes, outcome_no: m.outcome_no, updated_at: new Date().toISOString(),
     }).eq("id", id);
   } catch { /* later opnieuw */ }
 }
@@ -298,17 +299,27 @@ async function fetchAllNews(m: Market): Promise<NewsItem[]> {
 // Supabase stopt een functie na ~150 seconden; we houden ruim marge aan
 const DEADLINE_MS = 115_000;
 
-async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent) {
+async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent, only?: Market[]) {
   const t0 = Date.now();
   const timeLeft = () => DEADLINE_MS - (Date.now() - t0);
-  const { data: markets } = await db.from("pm_markets").select("*").eq("watching", true).eq("closed", false);
-  const list = (markets ?? []) as Market[];
+  let list: Market[];
+  if (only) {
+    list = only;
+  } else {
+    const { data: markets } = await db.from("pm_markets").select("*").eq("watching", true).eq("closed", false);
+    list = (markets ?? []) as Market[];
+  }
+  // markten met een recente koerssprong eerst
+  const jumpedRecently = (m: Market) => m.jump_at && Date.now() - Date.parse(m.jump_at) < 30 * 60_000;
+  list.sort((a, b) => Number(jumpedRecently(b)) - Number(jumpedRecently(a)));
   const maxAge = Date.now() - s.news_max_age_hours * 3600_000;
 
   // 1. nieuws ophalen uit alle bronnen
   let inserted = 0;
   const perSource: Record<string, number> = { google: 0, bing: 0, hn: 0 };
-  await agent.log("search", `Zoekt nieuws voor ${list.length} markten via Google News, Bing News en Hacker News`);
+  await agent.log("search", only
+    ? `Snelle ronde: ${list.length} markt${list.length === 1 ? "" : "en"} die bijna sluiten of net sprongen`
+    : `Zoekt nieuws voor ${list.length} markten via Google News, Bing News en Hacker News`);
   for (let i = 0; i < list.length; i += 6) {
     const batch = list.slice(i, i + 6);
     await agent.step(`Nieuws zoeken (${Math.min(i + 6, list.length)}/${list.length}): ${short(batch[0].question, 50)}`);
@@ -336,9 +347,11 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   if (!budget.canSpend(0.001)) return `${srcMsg}. Dagbudget van $${s.daily_ai_budget_usd} is op.`;
 
   // 2. snelle screening (goedkoop model)
-  const { data: pending } = await db.from("pm_news").select("*")
-    .eq("evaluated", false).gte("published_at", new Date(maxAge).toISOString())
-    .order("published_at", { ascending: false }).limit(60);
+  let pendingQ = db.from("pm_news").select("*")
+    .eq("evaluated", false).gte("published_at", new Date(maxAge).toISOString());
+  // in de snelle ronde alleen het nieuws van die markten aanraken
+  if (only) pendingQ = pendingQ.in("market_id", list.map((m) => m.id as string));
+  const { data: pending } = await pendingQ.order("published_at", { ascending: false }).limit(60);
   const byId = new Map(list.map((m) => [m.id as string, m]));
   const calib = await loadCalibration(db);
   const queue = (pending ?? []).filter((n) => {
@@ -376,7 +389,7 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: A
       const c = await ctx(m);
       const prior = Number(m.yes_price);
       const prompt = `Market question: ${m.question}
-Resolution details: ${(m.description ?? "").slice(0, 1200)}
+${marketContext(m)}Resolution details: ${(m.description ?? "").slice(0, 1200)}
 Market end date: ${m.end_date ?? "unknown"}
 Current market probability of YES: ${prior.toFixed(3)}
 Now (UTC): ${new Date().toISOString()}
@@ -439,7 +452,7 @@ ${ASK}`;
       const c = await ctx(x.m);
       const prior = Number(x.m.yes_price);
       const prompt = `Market question: ${x.m.question}
-Resolution details: ${(x.m.description ?? "").slice(0, 2500)}
+${marketContext(x.m)}Resolution details: ${(x.m.description ?? "").slice(0, 2500)}
 Market end date: ${x.m.end_date ?? "unknown"}
 Current market probability of YES: ${prior.toFixed(3)}
 Now (UTC): ${new Date().toISOString()}
@@ -488,8 +501,14 @@ ${ASK}`;
     const result = await maybeOpenTrade(db, s, x.m, finalEval, finalPosterior, x.minEdge);
     if (result === "opened") {
       opened++;
-      await agent.log("trade", `Nep-trade geopend: ${finalPosterior > Number(x.m.yes_price) ? "YES" : "NO"} op ` +
+      const side = finalPosterior > Number(x.m.yes_price) ? "yes" : "no";
+      const label = sideLabel(x.m, side);
+      await agent.log("trade", `Nep-trade geopend: ${label} op ` +
         `${short(x.m.question, 60)} (markt ${pct(Number(x.m.yes_price))}, wij ${pct(finalPosterior)})`, { market_id: x.m.id });
+      await notify(db, s.telegram_enabled,
+        `📈 <b>Nieuwe nep-trade: ${esc(label)}</b>\n<a href="${pmLink(x.m)}">${esc(short(x.m.question, 100))}</a>\n\n` +
+        `Markt zegt <b>${pct(Number(x.m.yes_price))}</b>, BYTE rekent <b>${pct(finalPosterior)}</b>\n` +
+        `Aanleiding: ${esc(short(x.n.title, 140))}`);
     } else {
       notes.push(result);
       await agent.log("info", `Geen trade op ${short(x.m.question, 50)}: ${result}`, { market_id: x.m.id });
@@ -510,7 +529,7 @@ async function maybeOpenTrade(
   if (s.mode === "live") return "live handelen is nog niet ingebouwd";
   if (minEdge >= 1) return `categorie ${m.category} staat uit (verliesgevend)`;
 
-  const { data: open } = await db.from("pm_trades").select("market_id").eq("status", "open");
+  const { data: open } = await db.from("pm_trades").select("market_id").eq("status", "open").eq("strategy", "news");
   if ((open ?? []).some((t) => t.market_id === m.id)) return "al een open trade op deze markt";
   if ((open ?? []).length >= s.max_open_trades) return "max. aantal open trades bereikt";
 
@@ -543,6 +562,66 @@ async function maybeOpenTrade(
   return "opened";
 }
 
+// ---------------------------------------------------------------- SNELLE RONDE
+
+/** Elke 2 min: verse prijzen + nieuws voor markten die binnen `fast_hours` sluiten of net een koerssprong maakten. */
+async function jobFast(db: SupabaseClient, s: Settings, budget: Budget, agent: Agent): Promise<string> {
+  const soon = new Date(Date.now() + Number(s.fast_hours) * 3600_000).toISOString();
+  const recent = new Date(Date.now() - 15 * 60_000).toISOString();
+  const { data } = await db.from("pm_markets").select("id").eq("watching", true).eq("closed", false)
+    .or(`end_date.lt.${soon},jump_at.gt.${recent}`).limit(15);
+  const ids = (data ?? []).map((d) => d.id as string);
+  if (!ids.length) return "geen markten die bijna sluiten";
+
+  await agent.step(`Verse prijzen voor ${ids.length} markten die bijna sluiten`);
+  const fresh = (await gammaGet(`/markets?${ids.map((id) => `id=${id}`).join("&")}`))
+    .map(normalizeMarket).filter((m): m is NormMarket => !!m);
+  await savePrices(db, s, agent, fresh);
+
+  const { data: open } = await db.from("pm_trades").select("*").eq("status", "open").in("market_id", ids);
+  const closed = await reviewTrades(db, s, agent, fresh, open ?? []);
+
+  const { data: rows } = await db.from("pm_markets").select("*").in("id", ids).eq("closed", false);
+  const msg = await jobNews(db, s, budget, agent, (rows ?? []) as Market[]);
+  return `snel: ${ids.length} markten, trades gesloten: ${closed}. ${msg}`;
+}
+
+// ---------------------------------------------------------------- DAGOVERZICHT
+
+async function jobDaily(db: SupabaseClient, s: Settings): Promise<string> {
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const [{ data: opened }, { data: closed }, { data: stats }, { data: calib }, { data: lesson }, { data: spent }, { data: arbs }] =
+    await Promise.all([
+      db.from("pm_trades").select("strategy").gte("opened_at", since),
+      db.from("pm_trades").select("pnl_usd, strategy").neq("status", "open").gte("closed_at", since),
+      db.from("pm_trade_stats").select("*").single(),
+      db.from("pm_calibration").select("category, k, n, hit_rate").eq("category", "all").maybeSingle(),
+      db.from("pm_lessons").select("lesson").eq("active", true).order("created_at", { ascending: false }).limit(1),
+      db.rpc("pm_ai_spent_since", { since }),
+      db.from("pm_arb").select("key").gte("first_seen", since),
+    ]);
+  const pnl24 = (closed ?? []).reduce((a, t) => a + Number(t.pnl_usd ?? 0), 0);
+  const wins24 = (closed ?? []).filter((t) => Number(t.pnl_usd ?? 0) > 0).length;
+  const total = Number(stats?.realized ?? 0);
+  const bankroll = Number(s.bankroll_usd) + total;
+  const winrate = stats?.closed ? Math.round((Number(stats.wins) / Number(stats.closed)) * 100) : null;
+
+  const html =
+    `📊 <b>BYTE dagoverzicht</b> (laatste 24 uur)\n\n` +
+    `Trades geopend: <b>${opened?.length ?? 0}</b> (${(opened ?? []).filter((t) => t.strategy === "arb").length} arbitrage)\n` +
+    `Trades gesloten: <b>${closed?.length ?? 0}</b> · ${wins24} gewonnen\n` +
+    `Resultaat 24u: <b>${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}</b>\n` +
+    `Open posities: ${stats?.open ?? 0}\n` +
+    `Rekenfouten gezien: ${arbs?.length ?? 0}\n\n` +
+    `💰 Nep-kapitaal: <b>$${bankroll.toFixed(2)}</b> (totaal ${total >= 0 ? "+" : "−"}$${Math.abs(total).toFixed(2)}` +
+    `${winrate !== null ? `, winrate ${winrate}%` : ""})\n` +
+    `🧠 Leren: ${calib ? `${calib.n} voorbeelden, goede richting ${calib.hit_rate !== null ? Math.round(Number(calib.hit_rate) * 100) + "%" : "–"}, vertrouwen in AI ${Math.round(Number(calib.k) * 100)}%` : "nog geen data"}\n` +
+    `🤖 AI-kosten 24u: $${Number(spent ?? 0).toFixed(2)}\n` +
+    (lesson?.[0] ? `\n💡 Nieuwste les: <i>${esc(lesson[0].lesson)}</i>` : "");
+  const sent = await notify(db, s.telegram_enabled, html);
+  return sent ? "dagoverzicht verstuurd" : "dagoverzicht niet verstuurd (Telegram nog niet ingesteld)";
+}
+
 // ---------------------------------------------------------------- SERVER
 
 Deno.serve(async (req) => {
@@ -564,6 +643,7 @@ Deno.serve(async (req) => {
 
   const LABEL: Record<string, string> = {
     sync: "Markten bijwerken", news: "Nieuws checken", learn: "Leren van resultaten", backfill: "Terugblik op afgelopen dagen",
+    fast: "Snelle ronde", daily: "Dagoverzicht",
   };
   for (const j of job === "all" ? ["sync", "news", "learn"] : [job]) {
     const agent = new Agent(db, j);
@@ -575,6 +655,10 @@ Deno.serve(async (req) => {
         out[j] = s.learning_enabled
           ? await jobLearn(db, budget, Number(s.min_edge), s.deep_model, (id) => refreshMarket(db, id), agent)
           : "leren staat uit";
+      } else if (j === "fast") {
+        out[j] = await jobFast(db, s, budget, agent);
+      } else if (j === "daily") {
+        out[j] = await jobDaily(db, s);
       } else if (j === "backfill") {
         out[j] = s.learning_enabled ? await jobBackfill(db, s.ai_model, budget, agent) : "leren staat uit";
       } else out[j] = "onbekende taak";

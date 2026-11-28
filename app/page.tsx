@@ -1,4 +1,4 @@
-import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson } from "@/lib/db";
+import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson, type Arb } from "@/lib/db";
 import AgentPanel, { type Today } from "./AgentPanel";
 import AutoRefresh from "./AutoRefresh";
 
@@ -18,6 +18,13 @@ const cls = (v: number | null | undefined) => (v === null || v === undefined || 
 const when = (s: string | null) =>
   s ? new Date(s).toLocaleString("nl-NL", { timeZone: "America/New_York", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "–";
 const pmUrl = (m?: Market) => (m?.event_slug ? `https://polymarket.com/event/${m.event_slug}` : m?.slug ? `https://polymarket.com/market/${m.slug}` : "#");
+
+/** Kant van een trade in gewone taal: YES/NO, of de teamnaam bij markten met namen als uitkomst. */
+function sideOf(t: Trade, m?: Market): string {
+  const yesNo = (m?.outcome_yes ?? "Yes").toLowerCase() === "yes" && (m?.outcome_no ?? "No").toLowerCase() === "no";
+  if (yesNo || !m) return t.side.toUpperCase();
+  return String(t.side === "yes" ? m.outcome_yes : m.outcome_no);
+}
 
 function sellPrice(t: Trade, m?: Market): number | null {
   if (!m || m.yes_price === null) return null;
@@ -75,7 +82,7 @@ function Equity({ start, closed }: { start: number; closed: Trade[] }) {
 }
 
 export default async function Page() {
-  const [settingsRows, watchedRows, trades, evals, runs, calib, lessons, aiRows, funnelRows, sparks, statRows] = await Promise.all([
+  const [settingsRows, watchedRows, trades, evals, runs, calib, lessons, aiRows, funnelRows, sparks, statRows, arbs] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<Market>("pm_markets", "select=*&watching=eq.true&order=liquidity.desc"),
     q<Trade>("pm_trades", "select=*&order=opened_at.desc&limit=300"),
@@ -86,7 +93,8 @@ export default async function Page() {
     q<AiToday>("pm_ai_today", "select=*"),
     q<Funnel>("pm_funnel_today", "select=*"),
     q<Spark>("pm_spark", "select=*"),
-    q<{ realized: number; closed: number; wins: number; open: number }>("pm_trade_stats", "select=*"),
+    q<{ realized: number; closed: number; wins: number; open: number; realized_arb: number; realized_news: number }>("pm_trade_stats", "select=*"),
+    q<Arb>("pm_arb", "select=*&order=last_seen.desc&limit=12"),
   ]);
   // markten die we niet meer volgen maar wel in trades/inschattingen voorkomen, los ophalen
   const known = new Set(watchedRows.map((m) => m.id));
@@ -167,7 +175,7 @@ export default async function Page() {
           {/* ---- kerncijfers */}
           <section className="kpis">
             <div className="kpi"><div className="label">Kapitaal (nep)</div><div className="value">{usd(start + realized)}</div><div className="sub">start {usd(start)}</div></div>
-            <div className="kpi"><div className="label">Gerealiseerd</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">{closedCount} gesloten trades</div></div>
+            <div className="kpi"><div className="label">Gerealiseerd</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">{closedCount} gesloten{stats && Number(stats.realized_arb) ? ` · arb ${usd(Number(stats.realized_arb), true)}` : ""}</div></div>
             <div className="kpi"><div className="label">Open W/V</div><div className={`value ${cls(unrealized)}`}>{usd(unrealized, true)}</div><div className="sub">{open.length} open trades</div></div>
             <div className="kpi"><div className="label">Winrate</div><div className="value">{closedCount ? `${Math.round((wins / closedCount) * 100)}%` : "–"}</div><div className="sub">{wins}/{closedCount}</div></div>
             <div className="kpi"><div className="label">Markten</div><div className="value">{watching.length}</div><div className="sub">gevolgd</div></div>
@@ -258,7 +266,7 @@ export default async function Page() {
                   const pnl = now === null ? null : Number(t.shares) * now - Number(t.stake_usd);
                   return (<tr key={t.id}>
                     <td className="q"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
-                    <td className={t.side === "yes" ? "side-yes" : "side-no"}>{t.side.toUpperCase()}</td>
+                    <td className={t.side === "yes" ? "side-yes" : "side-no"}>{sideOf(t, m)}{t.strategy === "arb" ? <span className="tag arb" style={{ marginLeft: 6 }}>arb</span> : null}</td>
                     <td className="num">{pct(t.entry_price)}</td><td className="num">{pct(t.target_price)}</td>
                     <td className="num">{pct(now)}</td><td className="num">{usd(t.stake_usd)}</td>
                     <td className={`num ${cls(pnl)}`}>{usd(pnl, true)}</td><td className="num small dim">{when(t.opened_at)}</td>
@@ -266,6 +274,26 @@ export default async function Page() {
                 })}</tbody>
               </table></div>
             ) : <div className="empty">Geen open trades. De bot opent er pas een als nieuws de kans duidelijk verschuift.</div>}
+          </section>
+
+          {/* ---- rekenfouten */}
+          <section className="panel">
+            <div className="panel-head"><span>Rekenfouten tussen markten</span><span className="hint">gegarandeerde winst als prijzen niet kloppen</span></div>
+            {arbs.length ? (
+              <div className="wrap"><table className="table">
+                <thead><tr><th>Wat klopt er niet</th><th>Winst</th><th>Laatst gezien</th><th></th></tr></thead>
+                <tbody>{arbs.map((a) => (<tr key={a.key}>
+                  <td className="q">
+                    <div className="chips"><span className="tag arb">{a.kind === "sum" ? "som ≠ 100%" : "drempel-ladder"}</span></div>
+                    <a href={`https://polymarket.com/event/${a.event_slug}`} target="_blank">{a.description}</a>
+                    <div className="reason">{a.legs.map((l) => `${l.side.toUpperCase()} ${l.q} @ ${(l.price * 100).toFixed(1)}¢`).join(" · ")}</div>
+                  </td>
+                  <td className="num pos">+{(Number(a.edge) * 100).toFixed(1)}%</td>
+                  <td className="num small dim">{when(a.last_seen)}</td>
+                  <td className="small">{a.acted ? <span className="tag ok">benut</span> : null}</td>
+                </tr>))}</tbody>
+              </table></div>
+            ) : <div className="empty">Nog geen rekenfouten gevonden. De bot controleert elke 5 minuten of gekoppelde markten samen kloppen.</div>}
           </section>
 
           {/* ---- signalen */}
@@ -317,7 +345,7 @@ export default async function Page() {
                     const m = byId.get(t.market_id);
                     return (<tr key={t.id}>
                       <td className="q small"><a href={pmUrl(m)} target="_blank">{m?.question ?? t.market_id}</a></td>
-                      <td className={t.side === "yes" ? "side-yes" : "side-no"}>{t.side.toUpperCase()}</td>
+                      <td className={t.side === "yes" ? "side-yes" : "side-no"}>{sideOf(t, m)}{t.strategy === "arb" ? <span className="tag arb" style={{ marginLeft: 6 }}>arb</span> : null}</td>
                       <td className={`num ${cls(t.pnl_usd)}`}>{usd(t.pnl_usd, true)}</td>
                       <td className="small dim">{t.exit_reason}</td>
                     </tr>);
@@ -332,11 +360,11 @@ export default async function Page() {
             <div className="panel-head"><span>Gevolgde markten</span><span className="hint">{watching.length} markten</span></div>
             {watching.length ? (
               <div className="wrap"><table className="table">
-                <thead><tr><th>Markt</th><th>Categorie</th><th>Kans (Yes)</th><th>24 uur</th><th>Liquiditeit</th><th>Sluit (NY)</th></tr></thead>
+                <thead><tr><th>Markt</th><th>Categorie</th><th>Kans</th><th>24 uur</th><th>Liquiditeit</th><th>Sluit (NY)</th></tr></thead>
                 <tbody>{watching.map((m) => (<tr key={m.id}>
                   <td className="q"><a href={pmUrl(m)} target="_blank">{m.question}</a></td>
                   <td><span className="tag">{cat(m.category)}</span></td>
-                  <td className="num">{pct(m.yes_price)}</td>
+                  <td className="num">{pct(m.yes_price)}{m.outcome_yes && m.outcome_yes.toLowerCase() !== "yes" ? <span className="small dim"> {m.outcome_yes}</span> : null}{m.jump_at && Date.now() - Date.parse(m.jump_at) < 3600_000 ? <span className="tag arb" style={{ marginLeft: 6 }}>sprong</span> : null}</td>
                   <td><Sparkline data={sparkBy.get(m.id) ?? []} /></td>
                   <td className="num dim">{m.liquidity ? `$${Math.round(Number(m.liquidity)).toLocaleString("en-US")}` : "–"}</td>
                   <td className="num small dim">{when(m.end_date)}</td>

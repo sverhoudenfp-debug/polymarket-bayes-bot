@@ -78,3 +78,11 @@ Alles staat in de tabel `pm_settings` (één rij), aan te passen in de Supabase 
 - **Terugblik** (`?job=backfill`, elke 10 min): voor elke nieuwe markt haalt de bot het nieuws van de afgelopen 3 dagen op plus de echte prijsgeschiedenis (Polymarket CLOB). Per bericht rekent hij na wat hij toen voorspeld zou hebben en wat de prijs 1 en 6 uur later echt deed. Zo heeft hij binnen een uur honderden leervoorbeelden.
 - **Leren** draait elk kwartier, gebruikt ook de prijs na 1 uur als (lichter wegend) signaal, en heeft per categorie al genoeg aan 6 voorbeelden (bij weinig data getrokken richting het algemene beeld).
 - **Agent-paneel** op het dashboard: `pm_status` (wat hij nu doet) en `pm_activity` (logboek van elke stap), ververst elke 3 seconden.
+
+## Nieuw (v10)
+
+- **Teamnamen**: ook markten met uitkomsten zoals "Ajax / PSV" worden gevolgd (eerste uitkomst = intern YES).
+- **Rekenfouten (arbitrage)**: elke sync controleert gekoppelde markten. Kloppen de kansen samen niet (`sum`) of is een strengere drempel duurder dan een ruimere (`ladder`), dan opent hij nep-posities die gegarandeerd winst geven bij de uitslag. Instellingen: `arb_enabled`, `arb_margin` (3%), `arb_stake_usd` ($20), `arb_max_open` (5).
+- **Koerssprongen**: beweegt een prijs ≥ `jump_threshold` (5 punten) tussen twee metingen, dan zoekt de snelle ronde direct naar de oorzaak.
+- **Snelle ronde** (`?job=fast`, elke 2 min): verse prijzen + nieuws voor markten die binnen `fast_hours` (24u) sluiten of net sprongen.
+- **Telegram** (`?job=daily`, 14:07 UTC): melding bij elke trade en rekenfout, plus dagoverzicht. Zet secret `TELEGRAM_BOT_TOKEN` en stuur je bot één bericht; de chat wordt automatisch gevonden.

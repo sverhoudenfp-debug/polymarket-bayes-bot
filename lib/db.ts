@@ -17,11 +17,17 @@ export type Market = {
   end_date: string | null; liquidity: number | null; yes_price: number | null;
   best_bid: number | null; best_ask: number | null; watching: boolean; closed: boolean;
   resolved_outcome: string | null; category: string | null;
+  outcome_yes: string | null; outcome_no: string | null; jump_at: string | null; prev_price: number | null;
 };
 export type Trade = {
   id: number; market_id: string; side: "yes" | "no"; entry_price: number; target_price: number;
   stake_usd: number; shares: number; status: string; exit_price: number | null; pnl_usd: number | null;
   exit_reason: string | null; opened_at: string; closed_at: string | null; mode: string;
+  strategy: "news" | "arb"; group_id: string | null;
+};
+export type Arb = {
+  key: string; event_slug: string; kind: "sum" | "ladder"; description: string; edge: number;
+  legs: { id: string; q: string; side: "yes" | "no"; price: number }[]; acted: boolean; first_seen: string; last_seen: string;
 };
 export type Evaluation = {
   id: number; market_id: string; relevant: boolean; priced_in: boolean; prior: number;

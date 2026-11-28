@@ -1,7 +1,7 @@
 // Houdt bij wat de agent op dit moment doet, zodat je het live kunt volgen op het dashboard
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 
-export type Kind = "info" | "search" | "news" | "check" | "deep" | "trade" | "learn" | "backtest" | "error";
+export type Kind = "info" | "search" | "news" | "check" | "deep" | "trade" | "learn" | "backtest" | "error" | "arb" | "jump";
 
 export class Agent {
   constructor(private db: SupabaseClient, public job: string) {}
