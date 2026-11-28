@@ -4,11 +4,13 @@ import Link from "next/link";
 import { q, type CrossExec, type CrossMarket, type CrossOpp, type CrossStats, type Run, type Settings } from "@/lib/db";
 import AgentPanel from "./AgentPanel";
 import AutoRefresh from "./AutoRefresh";
-import { ago, cents, cls, Empty, HistoryTable, OpenTable, OppTable, PairsTable, Panel, pc, usd, when } from "./cross";
+import {
+  ago, cents, CAT_NL, cls, type Discovery, Empty, HistoryTable, type MatchAi, type MatchStat, OpenTable, OppTable, PairsTable, Panel, pc, ReasonBars, usd, when,
+} from "./cross";
 
 export const dynamic = "force-dynamic";
 
-type Tab = "overzicht" | "kansen" | "posities" | "koppelingen" | "systeem";
+type Tab = "overzicht" | "kansen" | "posities" | "matching" | "systeem";
 type Api = { platform: "polymarket" | "kalshi"; ok: boolean; error: string | null; checked_at: string; last_ok_at: string | null };
 type AiToday = { spent: number; deep_spent: number; calls: number; deep_calls: number };
 const X_JOBS = "xsync,xscan,xsettle,xdaily";
@@ -63,22 +65,40 @@ function ApiCard({ a, name }: { a?: Api; name: string }) {
   );
 }
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ tab?: string; cat?: string }> }) {
   const sp = await searchParams;
-  const tab: Tab = (["overzicht", "kansen", "posities", "koppelingen", "systeem"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "overzicht";
+  const tab: Tab = (["overzicht", "kansen", "posities", "matching", "systeem"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "overzicht";
+  const cat = sp.cat && /^[a-z_]+$/.test(sp.cat) ? sp.cat : undefined;
   const since = new Date(Date.now() - 30 * 60_000).toISOString();
 
-  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows] = await Promise.all([
+  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<CrossStats>("pm_cross_stats", "select=*"),
     q<Api>("pm_api_status", "select=*"),
     q<CrossOpp>("pm_cross_opportunities", `select=*,pm_cross_markets(pm_question,kalshi_title,matching_status,relation,contract_validation)&last_seen=gte.${since}&order=decision.asc,combined_price.asc.nullslast&limit=40`),
     q<CrossExec>("pm_cross_execution", "select=*,pm_cross_trades(*),pm_cross_markets(pm_question,kalshi_title)&order=created_at.desc&limit=200"),
     q<CrossMarket>("pm_cross_markets", "select=*&matching_status=in.(ai_checked,approved)&order=updated_at.desc&limit=50"),
-    q<CrossMarket>("pm_cross_markets", "select=*&matching_status=eq.rejected&order=checked_at.desc.nullslast&limit=30"),
+    q<CrossMarket>("pm_cross_markets", `select=*&matching_status=eq.rejected${cat ? `&reject_category=eq.${cat}` : ""}&order=checked_at.desc.nullslast&limit=${tab === "matching" ? 60 : 30}`),
     q<Run>("pm_runs", `select=*&job=in.(${X_JOBS})&order=created_at.desc&limit=${tab === "systeem" ? 300 : 20}`),
     q<AiToday>("pm_ai_today", "select=*"),
+    q<Discovery>("pm_xa_discovery", "select=*"),
+    q<MatchStat>("pm_cross_match_stats", "select=*"),
+    q<MatchAi>("pm_match_ai", "select=*"),
+    q<{ category: string; n: number }>("pm_cross_reject_stats", "select=*"),
   ]);
+  const s0 = () => settingsRows[0] ?? {};
+  const disc = discRows[0];
+  const ms = (status?: string, stage?: string) => matchStats.filter((x) => (!status || x.status === status) && (!stage || x.stage === stage)).reduce((a, x) => a + x.n, 0);
+  const aiScreen = matchAi.find((a) => a.purpose === "match_screen"), aiVal = matchAi.find((a) => a.purpose === "match");
+  const avgScreen = aiScreen && aiScreen.n ? Number(aiScreen.cost) / aiScreen.n : 0.0006;
+  const avgVal = aiVal && aiVal.n ? Number(aiVal.cost) / aiVal.n : 0.01;
+  const qNew = ms("candidate", "new"), qGated = ms("candidate", "gated"), qScreened = ms("candidate", "screened");
+  const tot = disc?.total ?? {};
+  const gatePass = (tot.gate_ok ?? 0) + (tot.gate_rej ?? 0) > 0 ? (tot.gate_ok ?? 0) / ((tot.gate_ok ?? 0) + (tot.gate_rej ?? 0)) : 0.3;
+  const screenPass = (tot.screen_ok ?? 0) + (tot.screen_rej ?? 0) > 0 ? (tot.screen_ok ?? 0) / ((tot.screen_ok ?? 0) + (tot.screen_rej ?? 0)) : 0.3;
+  const costLeft = (qNew * gatePass + qGated) * avgScreen + ((qNew * gatePass + qGated) * screenPass + qScreened) * avgVal;
+  const aiCap = Number(s0().xa_ai_daily_usd ?? 0.5);
+  const aiToday = Number(aiScreen?.cost_today ?? 0) + Number(aiVal?.cost_today ?? 0);
   const s = settingsRows[0] ?? {};
   const st = statRows[0];
   const ai = aiRows[0] ?? { spent: 0, deep_spent: 0, calls: 0, deep_calls: 0 };
@@ -103,19 +123,20 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
     { id: "overzicht", label: "Overzicht" },
     { id: "kansen", label: "Live kansen", badge: approvedNow.length || opps.length || undefined },
     { id: "posities", label: "Posities", badge: open.length || undefined, warn: unhedged.length > 0 },
-    { id: "koppelingen", label: "Koppelingen", badge: matched.length || undefined },
+    { id: "matching", label: "Matching", badge: (qNew + qGated + qScreened) || undefined },
     { id: "systeem", label: "Systeem", badge: recentFails || (apiDown ? "!" : undefined), warn: recentFails > 0 || !!apiDown },
   ];
 
-  // trechter: van alle markten naar een uitgevoerde combinatie
+  // trechter: waar verliest de bot kansen?
   const funnel = [
-    { label: "Kalshi-markten met handel", n: Number(st?.kalshi_markets ?? 0), c: "var(--blue)" },
-    { label: "Mogelijke koppelingen", n: Number(st?.candidates ?? 0) + Number(st?.matched ?? 0) + rejected.length, c: "var(--text-2)" },
-    { label: "Gekoppeld (gecontroleerd)", n: Number(st?.matched ?? 0), c: "var(--cyan)" },
-    { label: "Kansen gezien", n: Number(st?.opportunities ?? 0), c: "var(--violet)" },
-    { label: "Goedgekeurd", n: Number(st?.approved ?? 0), c: "var(--green)" },
-    { label: "Uitgevoerd", n: Number(st?.groups ?? 0), c: "var(--amber)" },
+    { label: "Markten gevonden", n: Number(disc?.last?.now_kalshi_total ?? st?.kalshi_markets ?? 0) + Number(disc?.last?.pm_scanned ?? 0), c: "var(--blue)", sub: `${disc?.last?.now_kalshi_total ?? st?.kalshi_markets ?? 0} Kalshi + ${disc?.last?.pm_scanned ?? 0} Polymarket/ronde` },
+    { label: "Kandidaten", n: ms(), c: "var(--text-2)", sub: `${tot.combos ?? 0} combinaties bekeken` },
+    { label: "Gecontroleerd", n: ms("rejected") + ms("ai_checked") + ms("approved"), c: "var(--cyan)", sub: `${qNew + qGated + qScreened} wachten` },
+    { label: "Goedgekeurd", n: ms("ai_checked") + ms("approved"), c: "var(--green)", sub: `${ms("approved")} door jou` },
+    { label: "Arbitragekans", n: Number(st?.approved ?? 0), c: "var(--violet)", sub: `${st?.opportunities ?? 0} combinaties doorgerekend` },
+    { label: "Paper trade", n: Number(st?.groups ?? 0), c: "var(--amber)", sub: `${st?.success ?? 0} gelukt` },
   ];
+
 
   let content: React.ReactNode;
   if (tab === "overzicht") {
@@ -135,7 +156,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
         </div>
       </section>
 
-      <Panel title="Van markt naar trade" accent="var(--blue)" hint="hoe ver kansen komen in de controle">
+      <Panel title="Van markt naar trade" accent="var(--blue)" hint={<Link href="/?tab=matching">details per stap →</Link>}>
         <div className="funnel f6">
           {funnel.map((f, i, arr) => (
             <div className="funnel-step" key={f.label}>
@@ -190,13 +211,53 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
       ) : null}
       <Panel title="Historie" accent="var(--text-2)" count={done.length} className={done.length ? "" : "quiet"}><HistoryTable list={done} /></Panel>
     </>);
-  } else if (tab === "koppelingen") {
+  } else if (tab === "matching") {
+    const L = disc?.last ?? {};
+    const steps = [
+      { k: "Voorselectie (geen AI)", d: `${tot.combos ?? 0} combinaties bekeken`, ok: tot.candidates_new ?? 0,
+        rej: (tot.pre_type ?? 0) + (tot.pre_date ?? 0) + (tot.pre_words ?? 0) + (tot.pre_number ?? 0),
+        note: `afgevallen: ${tot.pre_type ?? 0} andere soort · ${tot.pre_date ?? 0} andere dag · ${(tot.pre_words ?? 0) + (tot.pre_number ?? 0)} woorden/bedragen` },
+      { k: "Poort (geen AI)", d: "volledige Kalshi-regels: ploegen, stad, bedrag, datum", ok: tot.gate_ok ?? 0, rej: tot.gate_rej ?? 0, note: `${qNew} wachten` },
+      { k: "Snelle AI-check (Haiku)", d: `± $${avgScreen.toFixed(4)} per check`, ok: tot.screen_ok ?? 0, rej: tot.screen_rej ?? 0, note: `${qGated} wachten` },
+      { k: "Contractcontrole (Sonnet)", d: `± $${avgVal.toFixed(3)} per check`, ok: tot.validate_ok ?? 0, rej: tot.validate_rej ?? 0, note: `${qScreened} wachten` },
+    ];
     content = (<>
-      <Panel title="Gekoppelde markten" accent="var(--cyan)" count={matched.length}
-        hint={<>AI stelt voor · alleen jij keurt goed via <Link href="/instellingen">instellingen</Link></>}>
-        <PairsTable list={matched} showChecks />
+      <Panel title="Market discovery & matching" accent="var(--cyan)" hint={disc?.updated_at ? `laatste ronde ${ago(disc.updated_at)} geleden` : "nog geen ronde"}>
+        <section className="kpis flat">
+          <div className="kpi"><div className="label">Polymarket per ronde</div><div className="value">{L.pm_scanned ?? 0}</div><div className="sub">roulerend venster · positie {L.now_pm_offset ?? "–"}</div></div>
+          <div className="kpi"><div className="label">Kalshi-markten</div><div className="value">{L.now_kalshi_total ?? st?.kalshi_markets ?? 0}</div><div className="sub">met prijzen aan beide kanten</div></div>
+          <div className="kpi"><div className="label">Combinaties bekeken</div><div className="value">{tot.combos ?? 0}</div><div className="sub">{L.combos ?? 0} in de laatste ronde</div></div>
+          <div className="kpi"><div className="label">AI-controles</div><div className="value">{(aiScreen?.n ?? 0) + (aiVal?.n ?? 0)}</div><div className="sub">vandaag {(aiScreen?.n_today ?? 0) + (aiVal?.n_today ?? 0)} ({aiScreen?.n_today ?? 0} snel · {aiVal?.n_today ?? 0} contract)</div></div>
+          <div className="kpi"><div className="label">AI-budget vandaag</div><div className="value">${aiToday.toFixed(2)}</div><div className="sub">van ${aiCap.toFixed(2)} voor koppelen</div>
+            <div className={`bar ${aiToday / aiCap > 0.8 ? "warn" : ""}`}><span style={{ width: `${Math.min(100, (aiToday / Math.max(0.01, aiCap)) * 100)}%` }} /></div></div>
+          <div className="kpi"><div className="label">Wachtrij</div><div className="value">{qNew + qGated + qScreened}</div>
+            <div className="sub">nog ± ${costLeft.toFixed(2)} AI · ± {costLeft <= 0 ? "0" : Math.max(1, Math.ceil(costLeft / Math.max(0.01, aiCap)))} dag(en)</div></div>
+        </section>
+        <div className="wrap"><table className="table">
+          <thead><tr><th>Stap</th><th>Wat</th><th>Door</th><th>Afgewezen</th><th>Stand</th></tr></thead>
+          <tbody>{steps.map((x) => (<tr key={x.k}>
+            <td className="mono small">{x.k}</td><td className="small dim">{x.d}</td>
+            <td className="num pos">{x.ok}</td><td className="num neg">{x.rej}</td><td className="small dim">{x.note}</td>
+          </tr>))}
+            <tr><td className="mono small">Eindstand</td><td className="small dim">gekoppeld (AI) · door jou goedgekeurd · afgekeurd</td>
+              <td className="num pos">{ms("ai_checked")} · {ms("approved")}</td><td className="num neg">{ms("rejected")}</td><td className="small dim">{ms("expired")} verlopen</td></tr>
+          </tbody>
+        </table></div>
       </Panel>
-      <Panel title="Afgekeurde combinaties" accent="var(--red)" count={rejected.length} hint="met de reden waarom">
+
+      <section className="two">
+        <Panel title="Waarom worden koppelingen afgewezen?" accent="var(--red)" hint="klik voor de voorbeelden">
+          <ReasonBars rows={reasons} active={cat} />
+        </Panel>
+        <Panel title="Gekoppelde markten" accent="var(--green)" count={matched.length}
+          hint={<>alleen jij keurt goed via <Link href="/instellingen">instellingen</Link></>}>
+          <PairsTable list={matched} showChecks />
+        </Panel>
+      </section>
+
+      <div id="afgewezen" />
+      <Panel title={cat ? `Afgewezen: ${CAT_NL[cat] ?? cat}` : "Afgewezen kandidaten"} accent="var(--red)" count={rejected.length}
+        hint={cat ? <Link href="/?tab=matching#afgewezen">alle categorieën →</Link> : "controleer of de matching fouten maakt"}>
         <PairsTable list={rejected} showChecks />
       </Panel>
     </>);

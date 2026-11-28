@@ -42,6 +42,8 @@ export const FIELDS: Record<string, Field> = {
   xa_sim_delay_ms: { type: "int", min: 0, max: 10000 },
   xa_ai_checks_per_run: { type: "int", min: 0, max: 30 },
   xa_ai_daily_usd: { type: "num", min: 0, max: 10 },
+  xa_screens_per_run: { type: "int", min: 0, max: 60 },
+  xa_pm_window: { type: "int", min: 100, max: 1000 },
 };
 
 const CORS = {

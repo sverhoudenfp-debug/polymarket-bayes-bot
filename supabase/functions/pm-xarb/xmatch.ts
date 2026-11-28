@@ -1,61 +1,113 @@
-// Markten koppelen tussen Polymarket en Kalshi.
-// Stap 1 (geen AI): tekst normaliseren, zeldzame woorden vergelijken, drempelbedragen en datums moeten kloppen.
-// Stap 2 (AI): de contractvoorwaarden naast elkaar leggen. De AI stelt alleen voor; een koppeling wordt
-//              pas 'ai_checked' als ALLE punten kloppen, en 'approved' alleen door de eigenaar zelf.
+// Markten koppelen tussen Polymarket en Kalshi — pijplijn in vier stappen, van goedkoop naar duur:
+//
+//   0. VOORSELECTIE (geen AI, duizenden markten): database-zoekindex + marktsoort + datum + woorden + bedragen.
+//   1. POORT (geen AI): volledige Kalshi-regels ophalen; ploegen/steden/bedragen moeten erin voorkomen.
+//   2. SNELLE AI-CHECK (Haiku, ± $0,0005): is het überhaupt dezelfde gebeurtenis?
+//   3. CONTRACTCONTROLE (Sonnet, ± $0,01): meetmoment, bron, deadline, uitkomst, uitzonderingen.
+//
+// Elke stap bewaart zijn resultaat (kolom `stage`), dus niets wordt dubbel betaald en een volle AI-dagpot
+// betekent alleen dat de wachtrij later verder gaat. Afwijzingen krijgen een vaste categorie (`reject_category`).
+// De AI stelt alleen voor: 'ai_checked' is nooit 'gegarandeerd'; alleen de eigenaar kan 'approved' geven.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { askJson, Budget, hasKey } from "./ai.ts";
 import type { Agent } from "./agent.ts";
 import { short } from "./agent.ts";
 import { gammaGet, normalizeMarket, NormMarket, parseArr } from "./polymarket.ts";
 import { kalshiMarket, kalshiSeries, seriesOf } from "./kalshi.ts";
-import { numbersOf, sameNum, tokensOf } from "./text.ts";
+import {
+  dayDiff, kalshiEventDate, kalshiType, mentions, MType, numbersOf, pmEventDate, pmTeams, pmType, sameNum, tokensOf,
+} from "./text.ts";
 
-/** Haalt Polymarket-markten op die binnen `days` dagen sluiten (top 500 op volume). */
-async function pmCandidates(days: number): Promise<NormMarket[]> {
-  const now = Date.now();
-  const endMax = new Date(now + days * 86400_000).toISOString();
-  const endMin = new Date(now + 3600_000).toISOString();
-  const out: NormMarket[] = [];
-  for (let offset = 0; offset < 500; offset += 100) { // Gamma geeft max 100 per verzoek
-    const raw = await gammaGet(`/markets?active=true&closed=false&limit=100&offset=${offset}&order=volume24hr&ascending=false` +
-      `&end_date_min=${endMin}&end_date_max=${endMax}`);
-    out.push(...raw.map(normalizeMarket).filter((m): m is NormMarket => !!m && !m.closed && !!m.yes_token_id && !!m.end_date));
-    if (raw.length < 100) break;
-  }
-  return out;
+type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const iso = () => new Date().toISOString();
+
+export const CATS = [
+  "different_event", "different_type", "different_threshold", "different_deadline", "different_timezone", "different_source",
+  "different_measurement", "different_rules", "no_complementary", "insufficient_info", "low_confidence", "not_equivalent",
+] as const;
+type Cat = typeof CATS[number];
+const SPORTS: MType[] = ["winner", "spread", "total", "score", "draw", "half", "advance", "props"];
+
+// ---------------------------------------------------------------- statistieken (dashboard)
+
+type Counts = Record<string, number>;
+async function saveStats(db: SupabaseClient, last: Counts) {
+  const { data } = await db.from("pm_xa_discovery").select("total").eq("id", 1).maybeSingle();
+  const total: Counts = { ...(data?.total ?? {}) };
+  for (const [k, v] of Object.entries(last)) if (!k.startsWith("now_")) total[k] = (total[k] ?? 0) + v;
+  await db.from("pm_xa_discovery").upsert({ id: 1, last: { ...last, at: iso() }, total, updated_at: iso() });
 }
 
-/**
- * Stap 1: kandidaat-koppelingen zoeken zonder AI. Het zware zoekwerk doet de database (zoekindex op Kalshi-markten);
- * hier wordt alleen nagerekend: genoeg gedeelde woorden aan BEIDE kanten, en drempelbedragen moeten gelijk zijn.
- */
-export async function findCandidates(db: SupabaseClient, days: number, agent: Agent): Promise<string> {
-  const pm = await pmCandidates(days);
+// ---------------------------------------------------------------- 0. VOORSELECTIE
+
+/** Polymarket-markten: altijd de top 100 op volume + een roulerend venster dieper in de lijst (alle categorieën en looptijden). */
+async function pmUniverse(db: SupabaseClient, days: number, window: number) {
+  const now = Date.now();
+  const q = `active=true&closed=false&order=volume24hr&ascending=false` +
+    `&end_date_min=${new Date(now + 3600_000).toISOString()}&end_date_max=${new Date(now + days * 86400_000).toISOString()}`;
+  const { data: cur } = await db.from("pm_private").select("value").eq("key", "pm_offset").maybeSingle();
+  let offset = Math.max(100, Number(cur?.value ?? 100) || 100);
+  const out = new Map<string, NormMarket>();
+  const add = (raw: Record<string, unknown>[]) => {
+    for (const m of raw.map(normalizeMarket)) if (m && !m.closed && m.yes_token_id && m.end_date) out.set(m.id, m);
+  };
+  add(await gammaGet(`/markets?${q}&limit=100&offset=0`));
+  let wrapped = false;
+  for (let got = 0; got < window; got += 100) {
+    const raw = await gammaGet(`/markets?${q}&limit=100&offset=${offset}`);
+    add(raw);
+    offset += 100;
+    if (raw.length < 100) { offset = 100; wrapped = true; break; }
+  }
+  await db.from("pm_private").upsert({ key: "pm_offset", value: String(offset) });
+  return { markets: [...out.values()], offset, wrapped };
+}
+
+export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st: Counts): Promise<string> {
+  const days = Number(s.xa_max_days ?? 30);
+  const { markets: pm, offset, wrapped } = await pmUniverse(db, days, Number(s.xa_pm_window ?? 300));
   const { count } = await db.from("pm_kalshi_markets").select("ticker", { count: "exact", head: true });
-  if (!pm.length || !count) return `koppelen: ${pm.length} Polymarket, ${count ?? 0} Kalshi (te weinig data)`;
-  await agent.step(`Zoekt dezelfde markten: ${pm.length} Polymarket × ${count} Kalshi`);
+  st.now_pm_offset = offset; st.pm_scanned = pm.length; st.now_kalshi_total = count ?? 0;
+  if (wrapped) st.pm_full_passes = 1;
+  if (!pm.length || !count) return `voorselectie: ${pm.length} Polymarket, ${count ?? 0} Kalshi (te weinig data)`;
+  await agent.step(`Voorselectie: ${pm.length} Polymarket-markten tegen ${count} Kalshi-markten`);
 
   const items = pm.map((m) => {
-    const pt = tokensOf(`${m.question} ${m.outcome_yes !== "Yes" ? `${m.outcome_yes} ${m.outcome_no}` : ""}`);
-    return { m, pt, pn: numbersOf(m.question) };
-  }).filter((x) => x.pt.length >= 2);
+    const teams = pmTeams(m.question, m.outcome_yes, m.outcome_no);
+    const pt = tokensOf(`${m.question} ${teams.join(" ")}`);
+    return { m, pt, pn: numbersOf(m.question), type: pmType(m.question), date: pmEventDate(m.question, m.end_date), teams };
+  }).filter((x) => x.pt.length >= 1 && x.type !== "crypto_updown15");
   const byId = new Map(items.map((x) => [x.m.id, x]));
 
+  let combos = 0, typeRej = 0, dateRej = 0, wordRej = 0, numRej = 0;
   const best = new Map<string, { ticker: string; score: number; title: string; end: string }[]>();
   for (let i = 0; i < items.length; i += 100) {
     const chunk = items.slice(i, i + 100).map((x) => ({ id: x.m.id, q: x.pt.join(" | "), end: x.m.end_date }));
-    const { data, error } = await db.rpc("pm_kalshi_match", { items: chunk, max_hours: 72, per: 5 });
+    const { data, error } = await db.rpc("pm_kalshi_match", { items: chunk, max_hours: 96, per: 30 });
     if (error) throw new Error(`zoekindex: ${error.message}`);
     for (const r of (data ?? []) as { pm_id: string; ticker: string; title: string | null; yes_sub_title: string | null; search_text: string | null; end_ts: string }[]) {
+      combos++;
       const x = byId.get(r.pm_id);
       if (!x) continue;
-      const kt = (r.search_text ?? "").split(" ").filter(Boolean);
-      const shared = x.pt.filter((t) => kt.includes(t));
-      if (shared.length < 2 || !kt.length) continue;
-      const score = (shared.length / x.pt.length + shared.length / kt.length) / 2;
-      if (score < 0.45) continue;
-      const kn = numbersOf(`${r.title ?? ""} ${r.yes_sub_title ?? ""}`);
-      if (x.pn.length && kn.length && !x.pn.some((a) => kn.some((b) => sameNum(a, b)))) continue; // ander drempelbedrag
+      const kTitle = `${r.title ?? ""} ${r.yes_sub_title ?? ""}`;
+      const kt = kalshiType(r.ticker, r.title ?? "", r.yes_sub_title ?? "");
+      // 1. zelfde soort markt (wie wint ≠ exacte score ≠ handicap …)
+      if (kt === "crypto_updown15" || (x.type !== "other" && kt !== "other" && x.type !== kt)) { typeRej++; continue; }
+      // 2. zelfde dag (datum uit de vraag en uit de Kalshi-ticker, 1 dag speling voor tijdzones)
+      const kd = kalshiEventDate(r.ticker);
+      if (x.date && kd && dayDiff(x.date, kd) > 1) { dateRej++; continue; }
+      // 3. woorden: Kalshi-titels zijn kort ("Barcelona wins"), dus vooral: komen de Kalshi-woorden in de vraag voor?
+      const kw = (r.search_text ?? "").split(" ").filter(Boolean);
+      const shared = x.pt.filter((t) => kw.includes(t));
+      const covK = kw.length ? shared.length / kw.length : 0, covP = shared.length / x.pt.length;
+      const sameType = x.type !== "other" && x.type === kt;
+      if (!shared.length || (covK < 0.6 && shared.length < 2) || (!sameType && shared.length < 2)) { wordRej++; continue; }
+      if (SPORTS.includes(x.type) && x.teams.length && !x.teams.some((t) => mentions(kTitle, t))) { wordRej++; continue; }
+      // 4. drempelbedragen moeten gelijk zijn als beide er een noemen
+      const kn = numbersOf(kTitle);
+      if (x.pn.length && kn.length && !x.pn.some((a) => kn.some((b) => sameNum(a, b)))) { numRej++; continue; }
+      const score = 0.55 * covK + 0.25 * covP + (sameType ? 0.15 : 0) + (x.date && kd ? 0.05 : 0);
+      if (score < 0.5) { wordRej++; continue; }
       const l = best.get(r.pm_id) ?? [];
       l.push({ ticker: r.ticker, score, title: `${r.title ?? ""}${r.yes_sub_title ? ` — ${r.yes_sub_title}` : ""}`, end: r.end_ts });
       best.set(r.pm_id, l);
@@ -64,161 +116,302 @@ export async function findCandidates(db: SupabaseClient, days: number, agent: Ag
   const rows: Record<string, unknown>[] = [];
   for (const [id, list] of best) {
     const x = byId.get(id)!;
-    for (const c of list.sort((a, b) => b.score - a.score).slice(0, 3)) {
+    for (const c of list.sort((a, b) => b.score - a.score).slice(0, 2)) {
       rows.push({
         polymarket_market_id: id, kalshi_market_id: c.ticker, matching_score: Math.round(c.score * 1000) / 1000,
         pm_question: x.m.question, kalshi_title: c.title.slice(0, 300), pm_end: x.m.end_date, kalshi_close: c.end,
+        market_type: x.type,
       });
     }
   }
   let added = 0;
   for (let i = 0; i < rows.length; i += 300) {
     const { data } = await db.from("pm_cross_markets")
-      .upsert(rows.slice(i, i + 300), { onConflict: "polymarket_market_id,kalshi_market_id", ignoreDuplicates: true })
-      .select("id");
+      .upsert(rows.slice(i, i + 300), { onConflict: "polymarket_market_id,kalshi_market_id", ignoreDuplicates: true }).select("id");
     added += data?.length ?? 0;
   }
-  if (added) await agent.log("xarb", `${added} nieuwe mogelijke koppelingen gevonden tussen Polymarket en Kalshi (nog te controleren)`);
-  return `koppelen: ${pm.length} Polymarket × ${count} Kalshi → ${rows.length} kandidaten (${added} nieuw)`;
+  Object.assign(st, { combos, pre_type: typeRej, pre_date: dateRej, pre_words: wordRej, pre_number: numRej, candidates_new: added });
+  if (added) await agent.log("xarb", `Voorselectie: ${combos} combinaties bekeken, ${added} nieuwe kandidaten (afgevallen: ${typeRej} andere marktsoort, ${dateRej} andere dag, ${wordRej + numRej} andere woorden/bedragen)`);
+  return `voorselectie: ${pm.length} PM × ${count} Kalshi, ${combos} combinaties → ${added} nieuwe kandidaten`;
 }
+
+// ---------------------------------------------------------------- hulpjes voor de wachtrij
+
+async function reject(db: SupabaseClient, id: number, cat: Cat, reason: string, extra: Record<string, unknown> = {}) {
+  await db.from("pm_cross_markets").update({
+    matching_status: "rejected", reject_category: cat, matching_reason: reason.slice(0, 900),
+    checked_at: iso(), updated_at: iso(), ...extra,
+  }).eq("id", id);
+}
+
+async function matchSpentToday(db: SupabaseClient) {
+  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+  const { data } = await db.from("pm_ai_usage").select("cost_usd").in("purpose", ["match", "match_screen"]).gte("created_at", today.toISOString());
+  return (data ?? []).reduce((a, u) => a + Number(u.cost_usd), 0);
+}
+
+const queue = (db: SupabaseClient, stage: string | null, limit: number) => {
+  const q = db.from("pm_cross_markets").select("*").eq("matching_status", "candidate").gt("pm_end", iso());
+  return (stage === null ? q.is("stage", null) : q.eq("stage", stage))
+    .order("matching_score", { ascending: false }).order("pm_end", { ascending: true }).limit(limit);
+};
+
+// ---------------------------------------------------------------- 1. POORT (geen AI)
+
+async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts, deadline: () => number) {
+  const { data: cands } = await queue(db, null, limit);
+  if (!cands?.length) return;
+  await agent.step(`Poort: ${cands.length} kandidaten nalopen met de volledige Kalshi-regels`);
+  let ok = 0, rej = 0;
+  for (let i = 0; i < cands.length && deadline() > 45_000; i += 8) {
+    const batch = cands.slice(i, i + 8);
+    const ks = await Promise.all(batch.map((c) => kalshiMarket(c.kalshi_market_id).catch(() => null)));
+    for (let j = 0; j < batch.length; j++) {
+      const c = batch[j], k = ks[j];
+      if (!k || !["active", "open", "initialized"].includes(String(k.status))) {
+        await db.from("pm_cross_markets").update({ matching_status: "expired", updated_at: iso() }).eq("id", c.id); continue;
+      }
+      const kText = `${k.title ?? ""} ${k.yes_sub_title ?? ""} ${k.rules_primary ?? ""}`;
+      const type = (c.market_type ?? pmType(c.pm_question)) as MType;
+      const teams = pmTeams(c.pm_question ?? "");
+      const pn = numbersOf(c.pm_question ?? ""), kn = numbersOf(kText);
+      const end = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
+      let why: [Cat, string] | null = null;
+      const kt = kalshiType(String(k.ticker ?? c.kalshi_market_id), String(k.title ?? ""), String(k.yes_sub_title ?? ""));
+      const kd = kalshiEventDate(String(k.ticker ?? c.kalshi_market_id)), pd = pmEventDate(c.pm_question ?? "", c.pm_end);
+      if (kt === "crypto_updown15" || (type !== "other" && kt !== "other" && type !== kt)) {
+        why = ["different_type", `Andere soort markt (Polymarket: ${type}, Kalshi: ${kt})`];
+      } else if (pd && kd && dayDiff(pd, kd) > 1) {
+        why = ["different_deadline", `Andere dag (Polymarket ${pd}, Kalshi ${kd})`];
+      } else if (SPORTS.includes(type) && teams.length >= 2) {
+        const missing = teams.filter((t) => !mentions(kText, t));
+        if (missing.length) why = ["different_event", `Kalshi-markt gaat over een ander duel (${missing.join(", ")} komt niet voor in de regels)`];
+      } else if (teams.length === 1 && !mentions(kText, teams[0])) {
+        why = ["different_event", `${teams[0]} komt niet voor in de Kalshi-regels`];
+      }
+      if (!why && type === "weather") {
+        const city = (c.pm_question ?? "").match(/ in ([A-Z][\w .'-]+?) (be|on|reach|exceed)\b/)?.[1];
+        if (city && !mentions(kText, city)) why = ["different_event", `Andere stad (${city} komt niet voor in de Kalshi-regels)`];
+      }
+      if (!why && pn.length && kn.length && !pn.some((a) => kn.some((b) => sameNum(a, b)))) {
+        why = ["different_threshold", `Ander drempelbedrag (Polymarket ${pn.join(", ")}; Kalshi ${kn.slice(0, 4).join(", ")})`];
+      }
+      if (!why && Number.isFinite(end) && Math.abs(end - Date.parse(c.pm_end)) > 7 * 86400_000) {
+        why = ["different_deadline", "Einddatums liggen meer dan een week uit elkaar"];
+      }
+      if (why) { rej++; await reject(db, c.id, why[0], why[1], { stage: "gate" }); continue; }
+      ok++;
+      await db.from("pm_cross_markets").update({
+        stage: "gated", updated_at: iso(), kalshi_close: k.expected_expiration_time ?? k.close_time ?? c.kalshi_close,
+        contract_validation: {
+          kalshi: {
+            title: k.title, yes_sub_title: k.yes_sub_title, no_sub_title: k.no_sub_title,
+            rules_primary: String(k.rules_primary ?? "").slice(0, 2500), rules_secondary: String(k.rules_secondary ?? "").slice(0, 1500),
+            close_time: k.close_time, expected_expiration_time: k.expected_expiration_time, event_ticker: k.event_ticker,
+          },
+        },
+      }).eq("id", c.id);
+    }
+  }
+  Object.assign(st, { gate_ok: ok, gate_rej: rej });
+  if (ok + rej) await agent.log("xarb", `Poort (zonder AI): ${ok} door, ${rej} afgewezen (ander duel/stad/bedrag/datum)`);
+}
+
+// ---------------------------------------------------------------- 2. SNELLE AI-CHECK (Haiku)
+
+type PmInfo = { question: string; outcomes: string[]; endDate: string; description: string; resolutionSource: string };
+async function pmInfo(ids: string[]): Promise<Map<string, PmInfo>> {
+  const out = new Map<string, PmInfo>();
+  for (let i = 0; i < ids.length; i += 20) {
+    const raw = await gammaGet(`/markets?${ids.slice(i, i + 20).map((id) => `id=${id}`).join("&")}`);
+    for (const m of raw as Record<string, any>[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
+      out.set(String(m.id), {
+        question: String(m.question ?? ""), outcomes: parseArr(m.outcomes), endDate: String(m.endDate ?? ""),
+        description: String(m.description ?? ""), resolutionSource: String(m.resolutionSource ?? ""),
+      });
+    }
+  }
+  return out;
+}
+
+const SCREEN_SYSTEM =
+  "You quickly decide whether two prediction-market contracts on different exchanges are about the SAME real-world event and outcome " +
+  "(same match/teams, same date, same threshold, same measurement window). Ignore differences in cancellation/postponement handling " +
+  "and wording — those are checked later. Reply with ONLY a JSON object.";
+
+async function screenStep(db: SupabaseClient, s: S, budget: Budget, agent: Agent, st: Counts, cap: number, spent: { v: number }, deadline: () => number) {
+  const { data: cands } = await queue(db, "gated", Number(s.xa_screens_per_run ?? 15));
+  if (!cands?.length) return;
+  const info = await pmInfo([...new Set(cands.map((c) => c.polymarket_market_id as string))]);
+  let ok = 0, rej = 0;
+  await agent.step(`Snelle AI-check: ${cands.length} kandidaten`);
+  for (const c of cands) {
+    if (deadline() < 35_000) break;
+    if (spent.v + 0.002 > cap || !budget.canSpend(0.002)) { st.paused_budget = 1; break; }
+    const p = info.get(c.polymarket_market_id), k = c.contract_validation?.kalshi;
+    if (!p || !k) continue;
+    const prompt = `POLYMARKET: ${p.question}
+Outcome 1: "${p.outcomes[0]}" / Outcome 2: "${p.outcomes[1]}" · ends ${p.endDate}
+Rules (start): ${p.description.slice(0, 700)}
+
+KALSHI: ${k.title}${k.yes_sub_title ? ` — YES = ${k.yes_sub_title}` : ""} · expected expiration ${k.expected_expiration_time ?? k.close_time}
+Rules (start): ${String(k.rules_primary ?? "").slice(0, 700)}
+
+Return {"same_event": bool, "relation": "same" (Polymarket outcome 1 ⇔ Kalshi YES) | "opposite" (outcome 1 ⇔ Kalshi NO) | "none",
+"category": one of ${CATS.join("|")} (only if not the same), "reason": "max 20 words"}`;
+    try {
+      const { data, cost } = await askJson<{ same_event: boolean; relation: string; category: string; reason: string }>(db, budget, {
+        model: s.ai_model ?? "claude-haiku-5-5", purpose: "match_screen", system: SCREEN_SYSTEM, prompt, maxTokens: 160,
+      });
+      spent.v += cost;
+      await db.from("pm_cross_markets").update({ ai_cost: Number(c.ai_cost ?? 0) + cost }).eq("id", c.id);
+      if (!data) continue; // later opnieuw
+      if (data.same_event && (data.relation === "same" || data.relation === "opposite")) {
+        ok++;
+        await db.from("pm_cross_markets").update({ stage: "screened", relation: data.relation, updated_at: iso() }).eq("id", c.id);
+      } else {
+        rej++;
+        const cat = (CATS as readonly string[]).includes(data.category) ? data.category as Cat : "different_event";
+        await reject(db, c.id, cat, `Snelle AI-check: ${data.reason ?? "niet dezelfde gebeurtenis"}`, { stage: "screen" });
+      }
+    } catch (e) {
+      await agent.log("error", `Snelle AI-check mislukt: ${String(e).slice(0, 120)}`);
+      break;
+    }
+  }
+  Object.assign(st, { screen_ok: ok, screen_rej: rej });
+  if (ok + rej) await agent.log("xarb", `Snelle AI-check: ${ok} mogelijk dezelfde gebeurtenis, ${rej} afgewezen`);
+}
+
+// ---------------------------------------------------------------- 3. CONTRACTCONTROLE (Sonnet)
 
 type Check = { ok: boolean; note: string };
 type MatchVerdict = {
-  same_event: boolean; relation: "same" | "opposite" | "none"; confidence: number;
+  same_event: boolean; relation: "same" | "opposite" | "none"; confidence: number; insufficient_info?: boolean;
   checks: { event: Check; outcome: Check; deadline: Check; measurement: Check; source: Check; edge_cases: Check };
-  differences: string[]; summary: string;
+  edge_case_differences?: string[]; category?: string; summary: string;
+};
+const CORE = ["event", "outcome", "deadline", "measurement", "source"] as const;
+const CORE_CAT: Record<string, Cat> = {
+  event: "different_event", outcome: "no_complementary", deadline: "different_deadline", measurement: "different_measurement", source: "different_source",
 };
 
-const MATCH_SYSTEM =
-  "You are a strict contract analyst comparing two prediction-market contracts on different exchanges for ARBITRAGE. " +
-  "A pair is only valid if, in EVERY possible world, the payouts are exactly complementary or exactly identical. " +
-  "Any difference in measurement time, price source/index, averaging, rounding, deadline, time zone, tie/draw/overtime/cancellation " +
-  "handling, or the precise question makes the pair INVALID. When in doubt, it is invalid. Reply with ONLY a JSON object.";
+const VALIDATE_SYSTEM =
+  "You are a strict contract analyst checking two prediction-market contracts on different exchanges for ARBITRAGE. " +
+  "Judge each aspect SEPARATELY and honestly: event, outcome mapping, deadline/time zone, measurement method/window, resolution source, " +
+  "and edge cases (postponement, cancellation, forfeit, ties, voids). Do NOT mark the core aspects as failing just because edge-case " +
+  "handling differs — report edge-case differences ONLY under edge_cases. When information is missing, say so via insufficient_info. " +
+  "Reply with ONLY a JSON object.";
 
-/** Stap 2: AI legt de contractvoorwaarden naast elkaar (alleen voor de beste kandidaten, binnen budget). */
-export async function aiCheckCandidates(
-  db: SupabaseClient, s: Record<string, any>, budget: Budget, agent: Agent, deadline: () => number, // eslint-disable-line @typescript-eslint/no-explicit-any
-): Promise<string> {
-  if (!hasKey()) return "AI-sleutel ontbreekt";
-  const limit = Number(s.xa_ai_checks_per_run ?? 6);
-  // apart dagplafond voor deze controles, zodat de nieuwsbot altijd AI-budget overhoudt
-  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
-  const { data: used } = await db.from("pm_ai_usage").select("cost_usd").eq("purpose", "match").gte("created_at", today.toISOString());
-  let matchSpent = (used ?? []).reduce((a, u) => a + Number(u.cost_usd), 0);
-  const matchCap = Number(s.xa_ai_daily_usd ?? 0.5);
-  if (matchSpent >= matchCap) return `AI-controle: dagplafond $${matchCap.toFixed(2)} bereikt`;
-  const { data: cands } = await db.from("pm_cross_markets").select("*")
-    .eq("matching_status", "candidate").is("checked_at", null).gt("pm_end", new Date().toISOString())
-    .order("matching_score", { ascending: false }).limit(limit * 3);
-  if (!cands?.length) return "geen kandidaten om te controleren";
-
-  // eerst zonder AI: einddatums te ver uit elkaar = meteen afwijzen
-  const maxDiff = Number(s.xa_max_deadline_diff_hours ?? 24);
-  const todo: typeof cands = [];
-  for (const c of cands) {
-    const diffH = Math.abs(Date.parse(c.pm_end) - Date.parse(c.kalshi_close)) / 3600_000;
-    if (!Number.isFinite(diffH) || diffH > maxDiff) {
-      await db.from("pm_cross_markets").update({
-        matching_status: "rejected", checked_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-        matching_reason: `Einddatums verschillen ${Number.isFinite(diffH) ? diffH.toFixed(1) : "?"} uur (max ${maxDiff})`,
-        contract_validation: { deadline_diff_hours: Number.isFinite(diffH) ? diffH : null },
-      }).eq("id", c.id);
-    } else if (todo.length < limit) todo.push(c);
-  }
-  if (!todo.length) return "kandidaten afgewezen op einddatum";
-
-  const ids = [...new Set(todo.map((c) => c.polymarket_market_id))];
-  const pmRaw = (await gammaGet(`/markets?${ids.map((id) => `id=${id}`).join("&")}`)) as Record<string, any>[]; // eslint-disable-line @typescript-eslint/no-explicit-any
-  const pmById = new Map(pmRaw.map((m) => [String(m.id), m]));
-  // volledige Kalshi-regels live ophalen (worden niet in de database bewaard)
-  const ks = (await Promise.all(todo.map((c) => kalshiMarket(c.kalshi_market_id).catch(() => null))))
-    .filter(Boolean).map((m) => ({ ...m, series_ticker: seriesOf(m.event_ticker) }));
-  const kBy = new Map(ks.map((k) => [String(k.ticker), k]));
-  const serTickers = [...new Set(ks.map((k) => k.series_ticker).filter(Boolean))] as string[];
-  const { data: serKnown } = await db.from("pm_kalshi_series").select("ticker, settlement_sources").in("ticker", serTickers);
-  const serBy = new Map((serKnown ?? []).map((x) => [x.ticker as string, x]));
-  for (const t of serTickers.filter((t) => !serBy.has(t))) {
-    const row = await kalshiSeries(t).catch(() => null);
-    if (row) { await db.from("pm_kalshi_series").upsert(row, { onConflict: "ticker" }); serBy.set(t, row); }
-  }
-
+async function validateStep(db: SupabaseClient, s: S, budget: Budget, agent: Agent, st: Counts, cap: number, spent: { v: number }, deadline: () => number) {
+  const { data: cands } = await queue(db, "screened", Number(s.xa_ai_checks_per_run ?? 6));
+  if (!cands?.length) return;
+  const info = await pmInfo([...new Set(cands.map((c) => c.polymarket_market_id as string))]);
   let ok = 0, rej = 0;
-  for (const c of todo) {
-    if (deadline() < 20_000) break;
-    if (!budget.canDeep(0.03) || matchSpent + 0.02 > matchCap) { await agent.log("info", "Koppelingen controleren gepauzeerd: AI-budget voor vandaag bijna op"); break; }
-    const p = pmById.get(c.polymarket_market_id), k = kBy.get(c.kalshi_market_id);
+  for (const c of cands) {
+    if (deadline() < 25_000) break;
+    if (spent.v + 0.02 > cap || !budget.canDeep(0.03)) { st.paused_budget = 1; break; }
+    const p = info.get(c.polymarket_market_id), k = c.contract_validation?.kalshi;
     if (!p || !k) continue;
-    const outcomes = parseArr(p.outcomes);
-    await agent.step(`Controleert contractvoorwaarden: ${short(String(p.question), 50)}`);
+    const series = seriesOf(k.event_ticker ?? c.kalshi_market_id) ?? "";
+    let { data: ser } = await db.from("pm_kalshi_series").select("settlement_sources").eq("ticker", series).maybeSingle();
+    if (!ser && series) { const row = await kalshiSeries(series).catch(() => null); if (row) { await db.from("pm_kalshi_series").upsert(row, { onConflict: "ticker" }); ser = row; } }
+    await agent.step(`Contractcontrole: ${short(p.question, 55)}`);
     const prompt = `POLYMARKET contract
 Question: ${p.question}
-Outcome 1 (call it PM-A): "${outcomes[0]}"   Outcome 2 (PM-B): "${outcomes[1]}"
+Outcome 1 (PM-A): "${p.outcomes[0]}"   Outcome 2 (PM-B): "${p.outcomes[1]}"
 End date: ${p.endDate}
 Resolution source: ${p.resolutionSource || "(not given)"}
-Rules: ${String(p.description ?? "").slice(0, 2500)}
+Rules: ${p.description.slice(0, 2500)}
 
 KALSHI contract
-Market: ${k.title ?? ""}${k.yes_sub_title ? ` — YES means: ${k.yes_sub_title}` : ""}
+Market: ${k.title}${k.yes_sub_title ? ` — YES means: ${k.yes_sub_title}` : ""}
 Close time: ${k.close_time}   Expected expiration: ${k.expected_expiration_time ?? "?"}
-Settlement sources: ${JSON.stringify(serBy.get(k.series_ticker)?.settlement_sources ?? null)}
-Rules (primary): ${k.rules_primary ?? ""}
-Rules (secondary): ${String(k.rules_secondary ?? "").slice(0, 1500)}
+Settlement sources: ${JSON.stringify(ser?.settlement_sources ?? null)}
+Rules (primary): ${k.rules_primary}
+Rules (secondary): ${k.rules_secondary}
 
-Decide whether these two contracts settle on EXACTLY the same event so that an arbitrage is risk-free.
-relation = "same" if PM-A happens exactly when Kalshi YES happens (in every world);
-relation = "opposite" if PM-A happens exactly when Kalshi NO happens (in every world — e.g. no draw possible);
-otherwise "none".
-Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confidence": 0..1,
+relation = "same" if PM-A happens exactly when Kalshi YES happens; "opposite" if PM-A happens exactly when Kalshi NO happens
+(only valid if no third result like a draw is possible); otherwise "none".
+Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confidence": 0..1, "insufficient_info": bool,
 "checks": {"event": {"ok": bool, "note": str}, "outcome": {...}, "deadline": {...}, "measurement": {...}, "source": {...}, "edge_cases": {...}},
-"differences": [short strings], "summary": "one sentence"}`;
+"edge_case_differences": [short strings], "category": one of ${CATS.join("|")} (main reason if not fully equivalent), "summary": "one sentence"}`;
     try {
-      const { data, cost } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: MATCH_SYSTEM, prompt, maxTokens: 1400 });
-      matchSpent += cost;
-      const v = data;
+      const { data: v, cost } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: VALIDATE_SYSTEM, prompt, maxTokens: 1400 });
+      spent.v += cost;
+      const aiCost = Number(c.ai_cost ?? 0) + cost;
       if (!v || !v.checks) {
-        // onleesbaar antwoord: één keer opnieuw proberen in een volgende ronde, daarna afwijzen
-        const tries = Number((c.contract_validation as { attempts?: number } | null)?.attempts ?? 0) + 1;
-        await db.from("pm_cross_markets").update({
-          matching_status: tries >= 2 ? "rejected" : "candidate", checked_at: tries >= 2 ? new Date().toISOString() : null,
-          matching_reason: tries >= 2 ? "AI gaf twee keer geen bruikbaar antwoord" : "AI-antwoord onleesbaar, volgende ronde opnieuw",
-          contract_validation: { attempts: tries }, updated_at: new Date().toISOString(),
-        }).eq("id", c.id);
+        await db.from("pm_cross_markets").update({ ai_cost: aiCost, matching_reason: "AI-antwoord onleesbaar, volgende ronde opnieuw" }).eq("id", c.id);
         continue;
       }
-      const checks = v?.checks ?? null;
-      const allOk = !!checks && ["event", "outcome", "deadline", "measurement", "source", "edge_cases"]
-        .every((key) => (checks as Record<string, Check>)[key]?.ok === true);
-      const conf = Number(v?.confidence ?? 0);
-      const coreOk = !!checks && ["event", "outcome", "deadline", "measurement", "source"]
-        .every((key) => (checks as Record<string, Check>)[key]?.ok === true);
-      const strict = v.same_event === true && (v.relation === "same" || v.relation === "opposite") &&
-        allOk && conf >= Number(s.xa_match_min_confidence ?? 0.9) && !(v.differences ?? []).length;
-      // optioneel (standaard uit): alleen de uitzonderingsregels (uitstel/afgelasting) verschillen
-      const lenient = !strict && !!s.xa_allow_edge_case_diff && (v.relation === "same" || v.relation === "opposite") &&
-        coreOk && checks?.edge_cases?.ok === false && conf >= Number(s.xa_match_min_confidence ?? 0.9) - 0.15;
+      const conf = Number(v.confidence ?? 0);
+      const failedCore = CORE.filter((key) => v.checks?.[key]?.ok !== true);
+      const edgeOk = v.checks?.edge_cases?.ok === true;
+      const relOk = v.relation === "same" || v.relation === "opposite";
+      const minConf = Number(s.xa_match_min_confidence ?? 0.9);
+      const strict = v.same_event === true && relOk && !failedCore.length && edgeOk && conf >= minConf && !v.insufficient_info;
+      // optioneel (standaard UIT): alleen uitzonderingsregels verschillen
+      const lenient = !strict && !!s.xa_allow_edge_case_diff && v.same_event === true && relOk && !failedCore.length && !edgeOk &&
+        conf >= minConf && !v.insufficient_info;
       const pass = strict || lenient;
+      const cat: Cat = v.insufficient_info ? "insufficient_info"
+        : failedCore.length ? CORE_CAT[failedCore[0]]
+        : !relOk ? "no_complementary"
+        : !edgeOk ? "different_rules"
+        : conf < minConf ? "low_confidence"
+        : ((CATS as readonly string[]).includes(v.category ?? "") ? v.category as Cat : "not_equivalent");
       await db.from("pm_cross_markets").update({
-        matching_status: pass ? "ai_checked" : "rejected",
-        relation: v && v.relation !== "none" ? v.relation : null,
-        matching_confidence: Number.isFinite(conf) ? conf : null,
-        matching_reason: (lenient ? "⚠ RISICO: uitzonderingsregels verschillen (uitstel/afgelasting). " : "") +
-          String(v?.summary ?? "").slice(0, 500) +
-          (v?.differences?.length ? ` Verschillen: ${v.differences.join("; ").slice(0, 400)}` : ""),
-        contract_validation: { checks, differences: v?.differences ?? [], ai_model: s.deep_model, lenient,
-          deadline_diff_hours: Math.abs(Date.parse(c.pm_end) - Date.parse(c.kalshi_close)) / 3600_000 },
-        checked_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        matching_status: pass ? "ai_checked" : "rejected", stage: "validate", reject_category: pass ? null : cat,
+        relation: relOk ? v.relation : null, matching_confidence: Number.isFinite(conf) ? conf : null, ai_cost: aiCost,
+        matching_reason: ((lenient ? "⚠ RISICO: uitzonderingsregels verschillen. " : "") + String(v.summary ?? "") +
+          (v.edge_case_differences?.length ? ` Uitzonderingen: ${v.edge_case_differences.join("; ")}` : "")).slice(0, 900),
+        contract_validation: { ...c.contract_validation, checks: v.checks, edge_case_differences: v.edge_case_differences ?? [], lenient, ai_model: s.deep_model },
+        checked_at: iso(), updated_at: iso(),
       }).eq("id", c.id);
       if (pass) {
         ok++;
-        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%${lenient ? ", ⚠ uitzonderingsregels verschillen" : ""}): "${short(String(p.question), 60)}" ↔ ` +
-          `Kalshi "${short(`${k.title ?? ""} ${k.yes_sub_title ?? ""}`, 50)}". Wacht op jouw goedkeuring voor 'gegarandeerd'.`);
+        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%${lenient ? ", ⚠ uitzonderingsregels verschillen" : ""}): "${short(p.question, 60)}" ↔ Kalshi "${short(`${k.title}`, 50)}". Wacht op jouw goedkeuring voor 'gegarandeerd'.`);
       } else {
         rej++;
-        await agent.log("xarb", `Koppeling afgekeurd: "${short(String(p.question), 50)}" — ${short(String(v?.differences?.[0] ?? v?.summary ?? "onzeker"), 90)}`);
+        await agent.log("xarb", `Koppeling afgekeurd (${cat}): "${short(p.question, 50)}" — ${short(String(v.summary ?? ""), 90)}`);
       }
     } catch (e) {
-      await agent.log("error", `Koppeling controleren mislukt: ${String(e).slice(0, 120)}`);
+      await agent.log("error", `Contractcontrole mislukt: ${String(e).slice(0, 120)}`);
+      break;
     }
   }
-  return `AI-controle: ${ok} goedgekeurd, ${rej} afgekeurd`;
+  Object.assign(st, { validate_ok: ok, validate_rej: rej });
+}
+
+// ---------------------------------------------------------------- alles samen
+
+export async function runMatching(db: SupabaseClient, s: S, budget: Budget, agent: Agent, deadline: () => number): Promise<string> {
+  const st: Counts = {};
+  const msgs: string[] = [];
+  if (deadline() > 70_000) {
+    try { msgs.push(await findCandidates(db, s, agent, st)); }
+    catch (e) { msgs.push(`voorselectie mislukt: ${String(e).slice(0, 120)}`); throw e; }
+  }
+  if (deadline() > 50_000) await gate(db, agent, 40, st, deadline);
+  if (hasKey()) {
+    const cap = Number(s.xa_ai_daily_usd ?? 0.5);
+    const spent = { v: await matchSpentToday(db) };
+    if (spent.v < cap) {
+      if (deadline() > 40_000) await screenStep(db, s, budget, agent, st, cap, spent, deadline);
+      if (deadline() > 30_000) await validateStep(db, s, budget, agent, st, cap, spent, deadline);
+    } else {
+      st.paused_budget = 1;
+    }
+    if (st.paused_budget) await agent.log("info", `AI-dagpot koppelcontroles ($${cap.toFixed(2)}) is op; de wachtrij blijft bewaard en gaat morgen verder. Voorselectie en poort draaien gewoon door.`);
+  }
+  // wachtrij-stand voor het dashboard
+  const counts = await Promise.all(["new", "gated", "screened"].map((stage) => {
+    const q = db.from("pm_cross_markets").select("id", { count: "exact", head: true }).eq("matching_status", "candidate").gt("pm_end", iso());
+    return (stage === "new" ? q.is("stage", null) : q.eq("stage", stage)).then((r) => r.count ?? 0);
+  }));
+  Object.assign(st, { now_queue_new: counts[0], now_queue_gated: counts[1], now_queue_screened: counts[2] });
+  await saveStats(db, st);
+  msgs.push(`poort ${st.gate_ok ?? 0}/${(st.gate_ok ?? 0) + (st.gate_rej ?? 0)} door, snelle AI ${st.screen_ok ?? 0}/${(st.screen_ok ?? 0) + (st.screen_rej ?? 0)}, ` +
+    `contract ${st.validate_ok ?? 0}/${(st.validate_ok ?? 0) + (st.validate_rej ?? 0)} goedgekeurd; wachtrij ${counts.join("/")}${st.paused_budget ? " (AI-pot op)" : ""}`);
+  return msgs.join(". ");
 }

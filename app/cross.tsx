@@ -174,3 +174,33 @@ export function PairsTable({ list, showChecks = false }: { list: CrossMarket[]; 
     })}</tbody></table></div>
   );
 }
+
+// ---------------------------------------------------------------- market discovery & matching
+
+export const CAT_NL: Record<string, string> = {
+  different_event: "Andere gebeurtenis", different_type: "Andere soort markt", different_threshold: "Ander drempelbedrag",
+  different_deadline: "Andere deadline/dag", different_timezone: "Andere tijdzone", different_source: "Andere prijs-/resultaatbron",
+  different_measurement: "Andere meetmethode/-moment", different_rules: "Uitzonderingsregels verschillen (uitstel, afgelasting)",
+  no_complementary: "Geen complementaire uitkomsten", insufficient_info: "Onvoldoende informatie", low_confidence: "AI-zekerheid te laag",
+  not_equivalent: "Contractvoorwaarden niet gelijk", onbekend: "Onbekend",
+};
+
+export type Discovery = { last: Record<string, number | string>; total: Record<string, number>; updated_at: string };
+export type MatchStat = { status: string; stage: string; n: number; ai_cost: number };
+export type MatchAi = { purpose: string; n: number; cost: number; n_today: number; cost_today: number };
+
+export function ReasonBars({ rows, active }: { rows: { category: string; n: number }[]; active?: string }) {
+  if (!rows.length) return <Empty>Nog geen afwijzingen.</Empty>;
+  const max = Math.max(...rows.map((r) => r.n));
+  return (
+    <div className="reasons">
+      {rows.sort((a, b) => b.n - a.n).map((r) => (
+        <a key={r.category} className={`reason-row ${active === r.category ? "on" : ""}`} href={`/?tab=matching&cat=${r.category}#afgewezen`}>
+          <span>{CAT_NL[r.category] ?? r.category}</span>
+          <span className="rbar"><i style={{ width: `${(r.n / max) * 100}%` }} /></span>
+          <b className="num">{r.n}</b>
+        </a>
+      ))}
+    </div>
+  );
+}

@@ -44,8 +44,10 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       xa_daily_loss_limit_usd: { label: "Max dagverlies", help: "", unit: "usd" },
       xa_sim_delay_ms: { label: "Gesimuleerde vertraging tussen kant A en B", help: "Daarna wordt kant B tegen een vers orderboek gekocht.", unit: "ms" },
       xa_max_days: { label: "Markten die binnen X dagen sluiten", help: "", unit: "days" },
-      xa_ai_checks_per_run: { label: "AI-controles van koppelingen per ronde", help: "Kost AI-budget (Sonnet, ± $0,01 per controle).", unit: "int" },
-      xa_ai_daily_usd: { label: "Max AI-kosten per dag voor koppelcontroles", help: "Valt binnen het totale AI-budget; de nieuwsbot houdt de rest.", unit: "usd" },
+      xa_pm_window: { label: "Polymarket-markten per ronde", help: "Top 100 op volume + een roulerend venster; zo komen na een paar rondes alle markten langs.", unit: "int" },
+      xa_screens_per_run: { label: "Snelle AI-checks per ronde (Haiku)", help: "Goedkope voorcontrole (± $0,0006 per check). Alleen wat hier slaagt gaat naar de dure controle.", unit: "int" },
+      xa_ai_checks_per_run: { label: "Contractcontroles per ronde (Sonnet)", help: "Volledige vergelijking van de regels (± $0,01 per controle).", unit: "int" },
+      xa_ai_daily_usd: { label: "Max AI-kosten per dag voor koppelcontroles", help: "Valt binnen het totale AI-budget. Is het op, dan blijft de wachtrij bewaard en gaat de voorselectie (zonder AI) gewoon door.", unit: "usd" },
     },
   },
   {

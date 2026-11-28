@@ -43,3 +43,94 @@ export function numbersOf(s: string): number[] {
 }
 export const sameNum = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.011, Math.abs(a) * 0.001);
 
+
+// ---------------------------------------------------------------- gebeurtenisherkenning (geen AI)
+// Elke markt krijgt een SOORT (wie wint, handicap, totaal, exacte score, toernooi, crypto-drempel, …) en een DATUM.
+// Alleen markten van dezelfde soort op (ongeveer) dezelfde dag kunnen dezelfde gebeurtenis zijn.
+
+export type MType =
+  | "winner" | "spread" | "total" | "score" | "draw" | "half" | "tournament" | "advance" | "props"
+  | "crypto_above" | "crypto_range" | "crypto_updown" | "crypto_updown15" | "weather" | "econ" | "politics" | "other";
+
+const CRYPTO = /\b(bitcoin|btc|ethereum|eth|ether|solana|sol|xrp|ripple|doge|dogecoin|bnb|cardano|ada)\b/i;
+
+/** Soort van een Polymarket-markt op basis van de vraag. */
+export function pmType(question: string): MType {
+  const q = question.toLowerCase();
+  if (/^spread:|\bspread\b|\(\s*[-+]\d+(\.\d+)?\s*\)/.test(q)) return "spread";
+  if (/\bo\/u\b|over\/under|\btotal (goals|points|runs|kills|maps|games|rounds)\b/.test(q)) return "total";
+  if (/exact score|correct score/.test(q)) return "score";
+  if (/end in a draw|\bdraw\b|\btie\b/.test(q)) return "draw";
+  if (/1st half|first half|half[- ]?time|1h\b/.test(q)) return "half";
+  if (/up or down/.test(q)) return "crypto_updown";
+  if (/(highest|lowest|max|min)\w* temperature|°[cf]/.test(q)) return "weather";
+  if (CRYPTO.test(q)) return /between|range|\bto\b \$?\d/.test(q) ? "crypto_range" : "crypto_above";
+  if (/\b(reach|advance|qualify|make|progress)\b.*\b(stage|round|final|playoffs?|semi|quarter|knockout)/.test(q)) return "advance";
+  if (/\bwin (on|game|match)\b|\bvs\.?\b|\bv\.\s/.test(q)) return "winner";
+  if (/\bwin\b.*\b(major|cup|championship|tournament|league|title|series|open|world|trophy|masters|grand prix|bowl|award)\b|\bwinner of\b/.test(q)) return "tournament";
+  if (/\b(fed|fomc|interest rates?|cpi|inflation|unemployment|gdp|payrolls?|jobs report|recession|rate (cut|hike))\b/.test(q)) return "econ";
+  if (/\b(election|elected|president|nominee|nomination|senate|governor|mayor|prime minister|parliament|chancellor|primary|seats?)\b/.test(q)) return "politics";
+  if (/\b(kills|aces|assists|rebounds|touchdowns|yards|strikeouts|home runs?|first (to|blood))\b/.test(q)) return "props";
+  return "other";
+}
+
+/** Soort van een Kalshi-markt op basis van de series-ticker en titel (bv. KXLALIGAGAME = wie wint). */
+export function kalshiType(ticker: string, title: string, sub: string): MType {
+  const series = (ticker.split("-")[0] ?? "").toUpperCase();
+  const t = `${title} ${sub}`.toLowerCase();
+  if (/SPREAD$/.test(series) || /wins? by (over|more than)/.test(t)) return /1H|1ST|HALF/.test(series) || /1st half|the 1h/.test(t) ? "half" : "spread";
+  if (/^KX(HIGH|LOW|TEMP)/.test(series) || /temperature|°/.test(t)) return "weather";
+  if (/TOTAL$/.test(series) || /\btotal\b|over \d+(\.\d+)? (goals|points|runs|maps)/.test(t)) return "total";
+  if (/SCORE$/.test(series) || /final score|wins \d+-\d+/.test(t)) return "score";
+  if (/1H$|1H[A-Z]*$/.test(series) || /1st half/.test(t)) return "half";
+  if (/TIE$|DRAW$/.test(series) || /\b(tie|draw)\b/.test(t)) return "draw";
+  if (/15 ?min|next \d+ ?min/.test(t)) return "crypto_updown15";
+  if (/up in next|price up|price down|up or down/.test(t)) return "crypto_updown";
+  if (CRYPTO.test(t) || /^KX(BTC|ETH|SOL|XRP|DOGE)/.test(series)) return /\bto\b|range|between/.test(t) && !/above|below|or (above|below)/.test(t) ? "crypto_range" : "crypto_above";
+  if (/\b(reach|advance|qualify|make)\b.*\b(stage|round|final|playoffs?|semi|quarter)/.test(t)) return "advance";
+  if (/GAME$|MATCH$/.test(series) || /^\s*[^?]+ wins\s*$/.test(title.toLowerCase())) return "winner";
+  if (/\bwin\b.*\?/.test(t) || /\bwinner\b|\bchampion/.test(t)) return "tournament";
+  if (/^KX(FED|CPI|GDP|PAYROLL|U3|JOBS|INFL|RATE)/.test(series) || /\b(fed|fomc|cpi|inflation|unemployment|gdp|payrolls?)\b/.test(t)) return "econ";
+  if (/election|president|nominee|senate|governor|mayor|prime minister|parliament|seats?/.test(t)) return "politics";
+  return "other";
+}
+
+const MONTHS: Record<string, number> = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+
+/** Datum van de gebeurtenis uit een Kalshi-ticker (bv. KXLALIGAGAME-26NOV29DEPBAR → 2026-11-29). */
+export function kalshiEventDate(ticker: string): string | null {
+  const m = ticker.toUpperCase().match(/-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})/);
+  if (!m) return null;
+  return `20${m[1]}-${String(MONTHS[m[2]]).padStart(2, "0")}-${m[3]}`;
+}
+
+/** Datum van de gebeurtenis uit een Polymarket-vraag ("on 2026-11-29", "on November 29"), anders null. */
+export function pmEventDate(question: string, endDate: string | null): string | null {
+  const iso = question.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const m = question.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i);
+  if (m && endDate) {
+    const y = new Date(endDate).getUTCFullYear();
+    return `${y}-${String(MONTHS[m[1].toUpperCase()]).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  }
+  return null;
+}
+export const dayDiff = (a: string, b: string) => Math.abs(Date.parse(`${a}T12:00:00Z`) - Date.parse(`${b}T12:00:00Z`)) / 86400_000;
+
+/** Ploegen/spelers uit een Polymarket-vraag: "A vs. B", "Will A win on …", of de uitkomsten bij teamnamen-markten. */
+export function pmTeams(question: string, outcomeYes?: string | null, outcomeNo?: string | null): string[] {
+  if (outcomeYes && outcomeNo && outcomeYes.toLowerCase() !== "yes") return [outcomeYes, outcomeNo];
+  const body = question.replace(/^(?![^:]*\bvs\b)[^:]{0,40}:\s*/i, "").replace(/\(BO\d\).*$/i, "").replace(/\?$/, "");
+  const vs = body.split(/\s+(?:vs\.?|v\.)\s+/i);
+  if (vs.length === 2) return vs.map((x) => x.replace(/:\s*O\/U.*$/i, "").replace(/\s*-\s*.*$/, "").trim());
+  const w = body.match(/^Will (.+?) win\b/i);
+  return w ? [w[1]] : [];
+}
+
+/** Komt een ploeg/speler voor in een tekst? Minstens één onderscheidend woord moet overeenkomen. */
+export function mentions(text: string, name: string): boolean {
+  const generic = new Set(["fc", "cf", "sc", "ac", "afc", "cd", "fk", "sk", "club", "team", "united", "city", "the", "esports", "gaming", "academy", "de", "real"]);
+  const tt = new Set(tokensOf(text));
+  const nt = tokensOf(name).filter((t) => !generic.has(t));
+  return nt.length > 0 && nt.some((t) => tt.has(t));
+}

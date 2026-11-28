@@ -9,7 +9,7 @@ import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
-import { aiCheckCandidates, findCandidates } from "./xmatch.ts";
+import { runMatching } from "./xmatch.ts";
 
 type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const CLOB = "https://clob.polymarket.com";
@@ -99,9 +99,9 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
     pages++;
     const rows = markets.map(kalshiRow).filter((r) => {
       const end = Date.parse(r.expected_expiration_time ?? r.close_time ?? "");
-      // alleen markten met een echte prijs aan beide kanten én handel in de laatste 24 uur
+      // alleen markten met een echte prijs aan beide kanten (liquiditeit wordt later per orderboek beoordeeld)
       const quoted = r.yes_bid !== null && r.yes_bid > 0 && r.yes_ask !== null && r.yes_ask < 1;
-      return Number.isFinite(end) && end > now() && end < horizon && quoted && (r.volume_24h ?? 0) > 0;
+      return Number.isFinite(end) && end > now() && end < horizon && quoted;
     });
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from("pm_kalshi_markets").upsert(rows.slice(i, i + 500), { onConflict: "ticker" });
@@ -132,12 +132,9 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
   }
   if (missing.length) msgs.push(`kosten opgehaald voor ${missing.length} Kalshi-series`);
 
-  // 3. kandidaten zoeken (geen AI) en 4. AI-contractcontrole
-  if (deadline() > 40_000) {
-    try { msgs.push(await findCandidates(db, days, agent)); await setApi(db, "polymarket", true); }
-    catch (e) { await setApi(db, "polymarket", false, String(e)); msgs.push(`koppelen mislukt: ${String(e).slice(0, 120)}`); }
-  }
-  if (deadline() > 25_000) msgs.push(await aiCheckCandidates(db, s, budget, agent, deadline));
+  // 3. koppelen: voorselectie → poort → snelle AI-check → contractcontrole (zie xmatch.ts)
+  try { msgs.push(await runMatching(db, s, budget, agent, deadline)); await setApi(db, "polymarket", true); }
+  catch (e) { await setApi(db, "polymarket", false, String(e)); msgs.push(`koppelen mislukt: ${String(e).slice(0, 120)}`); }
   return msgs.join(". ");
 }
 
@@ -225,7 +222,10 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
       fee: kFee, minOrder: 1,
     });
     const ageSec = (now() - Math.min(pyes?.ts ?? 0, kb?.fetchedAt ?? 0)) / 1000;
-    const diffH = (() => {
+    // als de AI de deadlines in de contractregels heeft vergeleken en goedgekeurd, geldt dat oordeel
+    // (de administratieve sluitingstijden verschillen bij toernooien/wedstrijden vaak een dag of meer)
+    const aiDeadlineOk = (p.contract_validation as { checks?: { deadline?: { ok?: boolean } } } | null)?.checks?.deadline?.ok === true;
+    const diffH = aiDeadlineOk ? 0 : (() => {
       const a = Date.parse(gm.endDate ?? ""), b = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
       return Number.isFinite(a) && Number.isFinite(b) ? Math.abs(a - b) / 3600_000 : null;
     })();
