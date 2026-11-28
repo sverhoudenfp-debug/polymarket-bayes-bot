@@ -57,8 +57,17 @@ async function pmUniverse(db: SupabaseClient, days: number, window: number) {
   };
   add(await gammaGet(`/markets?${q}&limit=100&offset=0`));
   let wrapped = false;
+  // Gamma staat met offset maximaal 2000 toe (daarna 422 "offset too large"). Voorheen bleef de bot dan
+  // vastzitten op offset 1900 en faalde de hele voorselectie elke ronde. Nu: netjes terug naar het begin.
+  const MAX_OFFSET = 2000;
   for (let got = 0; got < window; got += 100) {
-    const raw = await gammaGet(`/markets?${q}&limit=100&offset=${offset}`);
+    if (offset > MAX_OFFSET) { offset = 100; wrapped = true; break; }
+    let raw: Record<string, unknown>[];
+    try { raw = await gammaGet(`/markets?${q}&limit=100&offset=${offset}`); }
+    catch (e) {
+      if (/offset too large|422/.test(String(e))) { offset = 100; wrapped = true; break; }
+      throw e;
+    }
     add(raw);
     offset += 100;
     if (raw.length < 100) { offset = 100; wrapped = true; break; }
