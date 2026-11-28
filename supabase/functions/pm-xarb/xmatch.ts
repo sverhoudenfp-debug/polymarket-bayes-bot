@@ -275,6 +275,14 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
           why = ["no_complementary", `Polymarket-ploeg lijkt de tegenstander (${opp}) i.p.v. ${yesTeam}`];
         }
       }
+      // over/onder-lijn: Polymarket "O/U 17.5" ⇔ Kalshi "18+" (N+ betekent ≥ N, dus lijn N − 0,5)
+      if (!why && (type === "props" || type === "total")) {
+        const pl = (c.pm_question ?? "").match(/O\/U\s*(\d+(?:\.\d+)?)/i)?.[1];
+        const kp = `${k.title ?? ""} ${k.yes_sub_title ?? ""}`.match(/(\d+(?:\.\d+)?)\+/)?.[1];
+        const ko = `${k.title ?? ""} ${k.yes_sub_title ?? ""}`.match(/\bover\s*(\d+(?:\.\d+)?)/i)?.[1];
+        const kLine = kp ? Number(kp) - 0.5 : ko ? Number(ko) : null;
+        if (pl && kLine !== null && Math.abs(Number(pl) - kLine) > 1e-9) why = ["different_threshold", `Andere lijn (Polymarket O/U ${pl}; Kalshi ${kp ? `${kp}+` : `over ${ko}`})`];
+      }
       // tijdgebonden markten: zelfde dag én (bijna) hetzelfde meetmoment
       if (!why && TIMED.includes(type) && pd && kd && pd !== kd) {
         why = ["different_measurement", `Ander meetmoment (Polymarket ${pd}, Kalshi ${kd})`];
