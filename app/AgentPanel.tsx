@@ -8,22 +8,22 @@ const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 type Activity = { id: number; job: string; kind: string; text: string; url: string | null; created_at: string };
 type Status = { busy: boolean; job: string | null; step: string | null; started_at: string | null; updated_at: string };
-export type Today = { news: number; checked: number; relevant: number; deep: number; trades: number };
+export type Today = { kalshi: number; matched: number; opps: number; approved: number; groups: number };
+// alleen activiteit van de cross-platform strategie tonen (oude nieuwsbot staat uit)
+const JOBS = "xsync,xscan,xsettle,xdaily,settings";
 
 const KIND_NL: Record<string, string> = {
-  search: "zoeken", news: "nieuws", check: "check", deep: "diep", trade: "trade",
+  search: "scannen", news: "nieuws", check: "check", deep: "controle", trade: "trade",
   learn: "leren", backtest: "terugblik", error: "fout", info: "info", arb: "rekenfout", jump: "sprong", xarb: "cross",
 };
 const JOB_NL: Record<string, string> = {
-  sync: "Markten bijwerken", news: "Nieuws checken", learn: "Leren", backfill: "Terugblik",
-  fast: "Snelle ronde", daily: "Dagoverzicht",
-  xsync: "Kalshi koppelen", xscan: "Cross-platform scan", xsettle: "Cross-platform afwikkelen",
+  xsync: "Markten scannen & koppelen", xscan: "Orderboeken vergelijken", xsettle: "Posities controleren", xdaily: "Resultaten rapporteren",
 };
 const IDLE_LINES = [
   "Even opladen. Volgende ronde komt eraan.",
-  "Alle markten in de gaten aan het houden…",
-  "Geen nieuws is ook nieuws. Ik wacht af.",
-  "Kansen herberekenen kost energie. Kort pauze.",
+  "Polymarket en Kalshi in de gaten aan het houden…",
+  "Geen gratis geld gezien. Ik blijf kijken.",
+  "Bij twijfel geen trade. Even pauze.",
 ];
 
 async function get<T>(path: string): Promise<T | null> {
@@ -53,16 +53,9 @@ function moodOf(busy: boolean, st: Status | null, latest: Activity | undefined, 
   if (latest?.kind === "error" && age < 45) return "error";
   if (!busy || !st) return "idle";
   const step = st.step ?? "";
-  if (st.job === "learn") return "learn";
-  if (st.job === "backfill") return "backtest";
   if (st.job === "xsync") return /Controleert/.test(step) ? "deep" : "search";
   if (st.job === "xscan") return "check";
   if (st.job === "xsettle") return "learn";
-  if (st.job === "news" || st.job === "fast") {
-    if (/^(Leest|Diepe)/.test(step)) return "deep";
-    if (/^Snelle check/.test(step)) return "check";
-    return "search";
-  }
   return "search";
 }
 
@@ -95,11 +88,12 @@ export default function AgentPanel({ today }: { today: Today }) {
       const [st, acts] = await Promise.all([
         get<Status[]>("pm_status?select=*&id=eq.1"),
         lastId.current
-          ? get<Activity[]>(`pm_activity?select=*&id=gt.${lastId.current}&order=id.desc&limit=100`)
-          : get<Activity[]>("pm_activity?select=*&order=id.desc&limit=150"),
+          ? get<Activity[]>(`pm_activity?select=*&job=in.(${JOBS})&id=gt.${lastId.current}&order=id.desc&limit=100`)
+          : get<Activity[]>(`pm_activity?select=*&job=in.(${JOBS})&order=id.desc&limit=150`),
       ]);
       if (!alive) return;
-      if (st?.[0]) setStatus(st[0]);
+      // status alleen tonen als hij van een cross-platform taak komt
+      if (st?.[0]) setStatus(JOBS.split(",").includes(st[0].job ?? "") ? st[0] : { ...st[0], busy: false });
       if (acts?.length) {
         lastId.current = Math.max(lastId.current, ...acts.map((a) => a.id));
         setItems((prev) => [...acts, ...prev].slice(0, 300));
@@ -139,19 +133,16 @@ export default function AgentPanel({ today }: { today: Today }) {
           </div>
         </div>
         <div className="hero-stats">
-          <div><b>{today.news}</b><span>berichten</span></div>
-          <div><b>{today.checked}</b><span>gecheckt</span></div>
-          <div><b>{today.relevant}</b><span>relevant</span></div>
-          <div><b>{today.deep}</b><span>diep</span></div>
-          <div><b>{today.trades}</b><span>trades</span></div>
+          <div><b>{today.kalshi}</b><span>kalshi</span></div>
+          <div><b>{today.matched}</b><span>gekoppeld</span></div>
+          <div><b>{today.opps}</b><span>kansen</span></div>
+          <div><b>{today.approved}</b><span>goed</span></div>
+          <div><b>{today.groups}</b><span>trades</span></div>
         </div>
         <div className="agent-next">
-          <span>cross <b>{fmt(nextIn(now, (m) => m % 2 === 0))}</b></span>
-          <span>snel <b>{fmt(nextIn(now, (m) => m % 2 === 1))}</b></span>
-          <span>nieuws <b>{fmt(nextIn(now, (m) => m % 5 === 2))}</b></span>
-          <span>prijzen <b>{fmt(nextIn(now, (m) => m % 5 === 0))}</b></span>
-          <span>terugblik <b>{fmt(nextIn(now, (m) => m % 5 === 4))}</b></span>
-          <span>leren <b>{fmt(nextIn(now, (m) => m % 15 === 0))}</b></span>
+          <span>prijzen <b>{fmt(nextIn(now, (m) => m % 2 === 0))}</b></span>
+          <span>posities <b>{fmt(nextIn(now, (m) => m % 2 === 1))}</b></span>
+          <span>koppelen <b>{fmt(nextIn(now, (m) => m % 10 === 3))}</b></span>
         </div>
       </div>
 
@@ -168,7 +159,7 @@ export default function AgentPanel({ today }: { today: Today }) {
         ))}
       </div>
       <div className="agent-foot">
-        <span>vandaag (UTC)</span>
+        <span>alleen cross-platform</span>
         <span>live · elke 3 sec</span>
       </div>
     </div>

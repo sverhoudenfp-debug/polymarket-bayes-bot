@@ -49,18 +49,12 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
-    title: "Nieuwsbot en algemeen",
+    title: "Algemeen",
+    note: "De oude nieuwsbot en de interne Polymarket-arbitrage staan uit; alleen cross-platform arbitrage draait.",
     fields: {
-      kill_switch: { label: "Algemene noodstop", help: "Stopt nieuwe trades van ALLE strategieën.", unit: "bool" },
-      telegram_enabled: { label: "Telegram-meldingen", help: "", unit: "bool" },
-      learning_enabled: { label: "Zelf leren", help: "", unit: "bool" },
-      arb_enabled: { label: "Interne arbitrage (binnen Polymarket)", help: "", unit: "bool" },
-      min_edge: { label: "Drempel nieuwsbot", help: "Verschil tussen onze kans en de markt.", unit: "pct" },
-      max_stake_usd: { label: "Max inzet per nieuws-trade", help: "", unit: "usd" },
-      max_open_trades: { label: "Max open nieuws-trades", help: "", unit: "int" },
-      daily_loss_limit_usd: { label: "Max dagverlies nieuwsbot", help: "", unit: "usd" },
-      markets_to_watch: { label: "Aantal markten volgen", help: "", unit: "int" },
-      daily_ai_budget_usd: { label: "AI-budget per dag", help: "Harde limiet voor alle AI-kosten samen.", unit: "usd" },
+      kill_switch: { label: "Algemene noodstop", help: "Stopt ALLE nieuwe posities.", unit: "bool" },
+      telegram_enabled: { label: "Telegram-meldingen", help: "Bij elke nep-arbitrage, afwikkeling en een dagoverzicht.", unit: "bool" },
+      daily_ai_budget_usd: { label: "AI-budget per dag (totaal)", help: "Harde limiet voor alle AI-kosten samen.", unit: "usd" },
     },
   },
 ];

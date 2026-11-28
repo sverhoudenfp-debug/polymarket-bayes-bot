@@ -1,17 +1,19 @@
 // pm-xarb: cross-platform arbitrage (Polymarket ↔ Kalshi), apart van de nieuwsbot (pm-bot).
 //   ?job=xsync    -> Kalshi-markten, koppelingen zoeken + AI-contractcontrole   (elke 10 min)
 //   ?job=xscan    -> orderboeken, kansen, beslissen, nep-uitvoering             (elke 2 min)
-//   ?job=xsettle  -> afwikkelen na de uitslag, opruimen                         (elk kwartier)
+//   ?job=xsettle  -> open posities controleren, afwikkelen na de uitslag          (elke 2 min)
+//   ?job=xdaily   -> dagoverzicht via Telegram                                  (dagelijks 14:07 UTC)
 //   ?job=settings -> (POST, met wachtwoord) instellingen aanpassen vanaf het dashboard
 // agent.ts, ai.ts, notify.ts en polymarket.ts zijn kopieën uit pm-bot (elke functie wordt los uitgerold).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { Budget } from "./ai.ts";
 import { Agent } from "./agent.ts";
-import { jobXScan, jobXSettle, jobXSync } from "./cross_arb.ts";
+import { jobXDaily, jobXScan, jobXSettle, jobXSync } from "./cross_arb.ts";
 import { handleSettings } from "./settings.ts";
 
 const LABEL: Record<string, string> = {
-  xsync: "Kalshi scannen en markten koppelen", xscan: "Cross-platform prijzen vergelijken", xsettle: "Cross-platform afwikkelen",
+  xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
+  xdaily: "Dagoverzicht maken",
 };
 
 Deno.serve(async (req) => {
@@ -45,6 +47,7 @@ Deno.serve(async (req) => {
     await agent.start(LABEL[job]);
     if (job === "xsync") msg = await jobXSync(db, s, budget, agent, deadline);
     else if (job === "xscan") msg = await jobXScan(db, s, agent);
+    else if (job === "xdaily") msg = await jobXDaily(db, s, agent);
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
     ok = false;

@@ -70,6 +70,13 @@ export function pmFeeModel(m: Record<string, any>): FeeModel { // eslint-disable
   return { kind: "polymarket", rate, exponent };
 }
 
+/** API-status per platform bijhouden (voor het dashboard). */
+export async function setApi(db: SupabaseClient, platform: "polymarket" | "kalshi", ok: boolean, error?: string) {
+  await db.from("pm_api_status").upsert({
+    platform, ok, error: ok ? null : (error ?? "onbekende fout").slice(0, 300), checked_at: iso(), ...(ok ? { last_ok_at: iso() } : {}),
+  }, { onConflict: "platform" });
+}
+
 // ---------------------------------------------------------------- SYNC
 
 export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: Agent, deadline: () => number): Promise<string> {
@@ -86,7 +93,9 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
   let pages = 0, kept = 0, done = false;
   // weinig pagina's per ronde: een edge function heeft maar ~2 s rekentijd (JSON verwerken kost rekentijd)
   while (deadline() > 60_000 && pages < 4) {
-    const { markets, cursor: next } = await kalshiMarketsPage(cursor);
+    let page;
+    try { page = await kalshiMarketsPage(cursor); } catch (e) { await setApi(db, "kalshi", false, String(e)); throw e; }
+    const { markets, cursor: next } = page;
     pages++;
     const rows = markets.map(kalshiRow).filter((r) => {
       const end = Date.parse(r.expected_expiration_time ?? r.close_time ?? "");
@@ -103,6 +112,7 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
     if (!cursor) { done = true; break; }
   }
   await db.from("pm_private").upsert({ key: "kalshi_cursor", value: cursor ?? "" });
+  if (pages) await setApi(db, "kalshi", true);
   if (done && passStart) {
     // volledige ronde klaar: markten die we niet meer zagen zijn niet meer open
     await db.from("pm_kalshi_markets").delete().lt("updated_at", passStart);
@@ -123,7 +133,10 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
   if (missing.length) msgs.push(`kosten opgehaald voor ${missing.length} Kalshi-series`);
 
   // 3. kandidaten zoeken (geen AI) en 4. AI-contractcontrole
-  if (deadline() > 40_000) msgs.push(await findCandidates(db, days, agent));
+  if (deadline() > 40_000) {
+    try { msgs.push(await findCandidates(db, days, agent)); await setApi(db, "polymarket", true); }
+    catch (e) { await setApi(db, "polymarket", false, String(e)); msgs.push(`koppelen mislukt: ${String(e).slice(0, 120)}`); }
+  }
   if (deadline() > 25_000) msgs.push(await aiCheckCandidates(db, s, budget, agent, deadline));
   return msgs.join(". ");
 }
@@ -168,6 +181,8 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   const tickers = [...new Set(pairs.map((p) => p.kalshi_market_id as string))];
   let kBooks = new Map<string, KBook>();
   try { kBooks = await kalshiBooks(tickers); } catch { apiOk.kalshi = false; }
+  await setApi(db, "polymarket", apiOk.polymarket, "orderboeken of marktgegevens niet bereikbaar");
+  await setApi(db, "kalshi", apiOk.kalshi, "orderboeken niet bereikbaar");
   const { data: krows } = await db.from("pm_kalshi_markets").select("ticker, series_ticker, status, close_time, expected_expiration_time").in("ticker", tickers);
   const kBy = new Map((krows ?? []).map((k) => [k.ticker as string, k]));
   const { data: kser } = await db.from("pm_kalshi_series").select("ticker, fee_type, fee_multiplier")
@@ -519,4 +534,37 @@ export async function jobXSettle(db: SupabaseClient, s: S, agent: Agent): Promis
       (mismatch ? "\n⚠️ Uitslagen kwamen niet overeen: koppeling afgekeurd." : ""));
   }
   return `afwikkeling: ${settled} van ${(groups ?? []).length} open groepen afgewikkeld`;
+}
+
+// ---------------------------------------------------------------- DAGOVERZICHT (Telegram)
+
+export async function jobXDaily(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
+  const since = new Date(now() - 86400_000).toISOString();
+  const [{ data: st }, { data: pairs }, { data: opps }, { data: groups }, { data: settled }, { data: api }, { data: ai }] = await Promise.all([
+    db.from("pm_cross_stats").select("*").single(),
+    db.from("pm_cross_markets").select("matching_status").gte("checked_at", since),
+    db.from("pm_cross_opportunities").select("decision").gte("last_seen", since),
+    db.from("pm_cross_execution").select("execution_status, total_cost, total_fees, expected_payout").gte("created_at", since),
+    db.from("pm_cross_execution").select("pnl").eq("execution_status", "settled").gte("settled_at", since),
+    db.from("pm_api_status").select("platform, ok"),
+    db.from("pm_ai_usage").select("cost_usd").eq("purpose", "match").gte("created_at", since),
+  ]);
+  const cnt = (arr: { [k: string]: unknown }[] | null, key: string, val: string) => (arr ?? []).filter((x) => x[key] === val).length;
+  const pnl24 = (settled ?? []).reduce((a, g) => a + Number(g.pnl ?? 0), 0);
+  const problems = (groups ?? []).filter((g) => ["failed", "partially_filled", "unhedged"].includes(String(g.execution_status))).length;
+  const aiCost = (ai ?? []).reduce((a, u) => a + Number(u.cost_usd), 0);
+  const apiLine = (api ?? []).map((a) => `${a.platform === "polymarket" ? "Polymarket" : "Kalshi"} ${a.ok ? "✅" : "❌"}`).join(" · ") || "onbekend";
+  const html =
+    `📊 <b>BYTE dagoverzicht · Polymarket ↔ Kalshi</b> (24 uur, nep-geld)\n\n` +
+    `🔎 Kalshi-markten bekeken: <b>${st?.kalshi_markets ?? 0}</b>\n` +
+    `🔗 Koppelingen gecontroleerd: ${(pairs ?? []).length} (${cnt(pairs, "matching_status", "ai_checked") + cnt(pairs, "matching_status", "approved")} goed, ${cnt(pairs, "matching_status", "rejected")} afgekeurd)\n` +
+    `📈 Kansen bekeken: ${(opps ?? []).length} · goedgekeurd: <b>${cnt(opps, "decision", "approved")}</b>\n` +
+    `🔀 Nep-arbitrages geopend: <b>${(groups ?? []).length}</b>${problems ? ` (⚠️ ${problems} met uitvoeringsprobleem)` : ""}\n` +
+    `✅ Afgewikkeld: ${(settled ?? []).length} · resultaat <b>${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}</b>\n\n` +
+    `💰 Totaal gerealiseerd: <b>${Number(st?.net_realized ?? 0) >= 0 ? "+" : "−"}$${Math.abs(Number(st?.net_realized ?? 0)).toFixed(2)}</b> · ` +
+    `open groepen: ${st?.open_groups ?? 0}\n` +
+    `🌐 API's: ${apiLine}\n🤖 AI-kosten koppelcontroles: $${aiCost.toFixed(2)}`;
+  const sent = await notify(db, !!s.telegram_enabled, html);
+  await agent.log("xarb", `Dagoverzicht: ${(groups ?? []).length} nep-arbitrages, ${cnt(opps, "decision", "approved")} goedgekeurde kansen, resultaat ${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}`);
+  return sent ? "dagoverzicht verstuurd" : "dagoverzicht niet verstuurd (Telegram uit of niet ingesteld)";
 }
