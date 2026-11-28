@@ -311,6 +311,9 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   }
   // markten met een recente koerssprong eerst
   const jumpedRecently = (m: Market) => m.jump_at && Date.now() - Date.parse(m.jump_at) < 30 * 60_000;
+  // roulerend beginpunt, zodat bij veel markten niet steeds dezelfde voorop staan; koerssprongen altijd eerst
+  const shift = list.length ? Math.floor(Date.now() / 300_000) * 12 % list.length : 0;
+  list = [...list.slice(shift), ...list.slice(0, shift)];
   list.sort((a, b) => Number(jumpedRecently(b)) - Number(jumpedRecently(a)));
   const maxAge = Date.now() - s.news_max_age_hours * 3600_000;
 
@@ -320,9 +323,10 @@ async function jobNews(db: SupabaseClient, s: Settings, budget: Budget, agent: A
   await agent.log("search", only
     ? `Snelle ronde: ${list.length} markt${list.length === 1 ? "" : "en"} die bijna sluiten of net sprongen`
     : `Zoekt nieuws voor ${list.length} markten via Google News, Bing News en Hacker News`);
-  for (let i = 0; i < list.length; i += 6) {
-    const batch = list.slice(i, i + 6);
-    await agent.step(`Nieuws zoeken (${Math.min(i + 6, list.length)}/${list.length}): ${short(batch[0].question, 50)}`);
+  for (let i = 0; i < list.length; i += 10) {
+    if (timeLeft() < 70_000) break; // rest volgende ronde; er moet tijd over blijven om te checken
+    const batch = list.slice(i, i + 10);
+    await agent.step(`Nieuws zoeken (${Math.min(i + 10, list.length)}/${list.length}): ${short(batch[0].question, 50)}`);
     const results = await Promise.all(batch.map(fetchAllNews));
     for (let j = 0; j < batch.length; j++) {
       const seen = new Set<string>();

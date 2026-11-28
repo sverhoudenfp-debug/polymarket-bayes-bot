@@ -120,7 +120,7 @@ export async function jobLearn(
     if (tr.length >= 8 && roi !== null) {
       if (tr.length >= 15 && roi < -0.15) minEdge = 1; // categorie uitgezet
       else if (roi < -0.05) minEdge = Math.min(0.25, baseMinEdge * 1.5);
-      else if (roi > 0.05) minEdge = Math.max(0.05, baseMinEdge * 0.85);
+      else if (roi > 0.05) minEdge = Math.max(0.015, baseMinEdge * 0.85);
     }
 
     await db.from("pm_calibration").upsert({
