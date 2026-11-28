@@ -41,6 +41,7 @@ export const FIELDS: Record<string, Field> = {
   xa_allow_edge_case_diff: { type: "bool" },
   xa_sim_delay_ms: { type: "int", min: 0, max: 10000 },
   xa_ai_checks_per_run: { type: "int", min: 0, max: 30 },
+  xa_ai_daily_usd: { type: "num", min: 0, max: 10 },
 };
 
 const CORS = {

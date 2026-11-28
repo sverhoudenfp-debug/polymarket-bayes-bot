@@ -32,3 +32,6 @@ grant execute on function public.pm_kalshi_match(jsonb, numeric, int) to service
 -- Optioneel (standaard UIT): in paper-modus koppelingen toestaan die alleen verschillen in uitzonderingsregels
 -- (uitstel, afgelasting, forfait). Zulke koppelingen krijgen een duidelijk risicolabel.
 alter table public.pm_settings add column if not exists xa_allow_edge_case_diff boolean not null default false;
+
+-- Apart dagplafond voor AI-controles van koppelingen (binnen het totale AI-budget), zodat de nieuwsbot altijd budget houdt.
+alter table public.pm_settings add column if not exists xa_ai_daily_usd numeric not null default 0.5;

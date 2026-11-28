@@ -44,7 +44,8 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       xa_daily_loss_limit_usd: { label: "Max dagverlies", help: "", unit: "usd" },
       xa_sim_delay_ms: { label: "Gesimuleerde vertraging tussen kant A en B", help: "Daarna wordt kant B tegen een vers orderboek gekocht.", unit: "ms" },
       xa_max_days: { label: "Markten die binnen X dagen sluiten", help: "", unit: "days" },
-      xa_ai_checks_per_run: { label: "AI-controles van koppelingen per ronde", help: "Kost AI-budget (Sonnet).", unit: "int" },
+      xa_ai_checks_per_run: { label: "AI-controles van koppelingen per ronde", help: "Kost AI-budget (Sonnet, ± $0,01 per controle).", unit: "int" },
+      xa_ai_daily_usd: { label: "Max AI-kosten per dag voor koppelcontroles", help: "Valt binnen het totale AI-budget; de nieuwsbot houdt de rest.", unit: "usd" },
     },
   },
   {

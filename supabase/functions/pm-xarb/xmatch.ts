@@ -101,6 +101,12 @@ export async function aiCheckCandidates(
 ): Promise<string> {
   if (!hasKey()) return "AI-sleutel ontbreekt";
   const limit = Number(s.xa_ai_checks_per_run ?? 6);
+  // apart dagplafond voor deze controles, zodat de nieuwsbot altijd AI-budget overhoudt
+  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+  const { data: used } = await db.from("pm_ai_usage").select("cost_usd").eq("purpose", "match").gte("created_at", today.toISOString());
+  let matchSpent = (used ?? []).reduce((a, u) => a + Number(u.cost_usd), 0);
+  const matchCap = Number(s.xa_ai_daily_usd ?? 0.5);
+  if (matchSpent >= matchCap) return `AI-controle: dagplafond $${matchCap.toFixed(2)} bereikt`;
   const { data: cands } = await db.from("pm_cross_markets").select("*")
     .eq("matching_status", "candidate").is("checked_at", null).gt("pm_end", new Date().toISOString())
     .order("matching_score", { ascending: false }).limit(limit * 3);
@@ -139,7 +145,7 @@ export async function aiCheckCandidates(
   let ok = 0, rej = 0;
   for (const c of todo) {
     if (deadline() < 20_000) break;
-    if (!budget.canDeep(0.03)) { await agent.log("info", "Koppelingen controleren gepauzeerd: AI-budget bijna op"); break; }
+    if (!budget.canDeep(0.03) || matchSpent + 0.02 > matchCap) { await agent.log("info", "Koppelingen controleren gepauzeerd: AI-budget voor vandaag bijna op"); break; }
     const p = pmById.get(c.polymarket_market_id), k = kBy.get(c.kalshi_market_id);
     if (!p || !k) continue;
     const outcomes = parseArr(p.outcomes);
@@ -166,7 +172,8 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
 "checks": {"event": {"ok": bool, "note": str}, "outcome": {...}, "deadline": {...}, "measurement": {...}, "source": {...}, "edge_cases": {...}},
 "differences": [short strings], "summary": "one sentence"}`;
     try {
-      const { data } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: MATCH_SYSTEM, prompt, maxTokens: 1400 });
+      const { data, cost } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: MATCH_SYSTEM, prompt, maxTokens: 1400 });
+      matchSpent += cost;
       const v = data;
       if (!v || !v.checks) {
         // onleesbaar antwoord: één keer opnieuw proberen in een volgende ronde, daarna afwijzen
