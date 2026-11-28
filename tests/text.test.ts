@@ -1,6 +1,6 @@
 // Tests voor marktsoort-, datum- en ploegherkenning met ECHTE markten uit de database. Uitvoeren: npx tsx tests/text.test.ts
 import assert from "node:assert/strict";
-import { dayDiff, kalshiEventDate, kalshiSport, kalshiType, mentions, numbersOf, pmEventDate, pmSport, pmTeams, pmType, sameNum } from "../supabase/functions/pm-xarb/text.ts";
+import { dayDiff, kalshiEventDate, kalshiMatchTeams, kalshiSport, pmMatchTeams, tokenShare, kalshiType, mentions, numbersOf, pmEventDate, pmSport, pmTeams, pmType, sameNum } from "../supabase/functions/pm-xarb/text.ts";
 
 let passed = 0; const out: string[] = [];
 const t = (name: string, fn: () => void) => { try { fn(); passed++; out.push(`✓ ${name}`); } catch (e) { out.push(`✗ ${name}\n    ${(e as Error).message}`); } };
@@ -91,6 +91,23 @@ t("Bandbreedte $60–$70 ≠ $69–69.9999", () => {
 });
 t("PGL Major: esports aan beide kanten", () => {
   assert.equal(pmSport("Will FUT Win the PGL Major Singapore 2026?"), "esports");
+});
+t("Wedstrijdploegen uit Polymarket-beschrijving", () => {
+  assert.deepEqual(pmMatchTeams("In the upcoming Netherlands Eerste Divisie game between FC Volendam and FC Eindhoven, originally scheduled for Sunday"), ["FC Volendam", "FC Eindhoven"]);
+  assert.ok(mentions("If FC Eindhoven wins the Volendam vs FC Eindhoven professional Eerste Divisie soccer game", "FC Volendam"));
+});
+t("Espanyol-wedstrijd ≠ Kalshi-markt van een andere Barcelona-wedstrijd", () => {
+  const [a, b] = pmMatchTeams("In the upcoming La Liga game between RCD Espanyol de Barcelona and Real Oviedo, originally scheduled for Monday");
+  const k = "Barcelona wins If Barcelona wins the Barcelona vs Girona professional La Liga soccer game";
+  assert.ok(!(mentions(k, a) && mentions(k, b)));
+});
+t("Derby: 'Espanyol de Barcelona' ≠ Kalshi JA 'Barcelona' (tegenstander Espanyol)", () => {
+  const opp = kalshiMatchTeams("If Barcelona wins the Espanyol vs Barcelona professional La Liga soccer game").find((t) => tokenShare("Barcelona", t) < 1)!;
+  assert.equal(opp, "Espanyol");
+  assert.ok(tokenShare("RCD Espanyol de Barcelona", opp) >= tokenShare("RCD Espanyol de Barcelona", "Barcelona"));
+});
+t("Manchester City FC = Kalshi JA 'Manchester City' (tegenstander Man United telt niet)", () => {
+  assert.ok(tokenShare("Manchester City FC", "Manchester United") < tokenShare("Manchester City FC", "Manchester City"));
 });
 console.log(out.join("\n")); console.log(`\n${passed}/${out.length} geslaagd`);
 if (passed !== out.length) process.exit(1);

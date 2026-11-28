@@ -15,7 +15,7 @@ import { short } from "./agent.ts";
 import { gammaGet, normalizeMarket, NormMarket, parseArr } from "./polymarket.ts";
 import { kalshiMarket, kalshiMarketsByTicker, kalshiSeries, seriesOf } from "./kalshi.ts";
 import {
-  dayDiff, kalshiEventDate, kalshiSport, pmSport, kalshiType, mentions, MType, numbersOf, pmEventDate, pmTeams, pmType, sameNum, tokensOf,
+  dayDiff, kalshiEventDate, kalshiMatchTeams, tokenShare, kalshiSport, pmMatchTeams, pmSport, kalshiType, mentions, MType, numbersOf, pmEventDate, pmTeams, pmType, sameNum, tokensOf,
 } from "./text.ts";
 
 type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -258,6 +258,22 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
         const pinfo = pmi.get(String(c.polymarket_market_id));
         const ps = pmSport(`${c.pm_question ?? ""} ${pinfo?.description.slice(0, 400) ?? ""}`), ks = kalshiSport(`${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`);
         if (ps && ks && ps !== ks) why = ["different_event", `Andere sport (Polymarket: ${ps}, Kalshi: ${ks})`];
+      }
+      // dezelfde wedstrijd: BEIDE ploegen uit de Polymarket-beschrijving moeten in de Kalshi-regels staan
+      // (anders koppelt "Espanyol de Barcelona wint" aan "Barcelona wint", of "Técnico Universitario" aan "Universitario")
+      if (!why && (SPORTS.includes(type) || type === "other")) {
+        const mt = pmMatchTeams(pmi.get(String(c.polymarket_market_id))?.description ?? "");
+        const missing = mt.filter((t) => !mentions(kText, t));
+        if (mt.length === 2 && missing.length) why = ["different_event", `Andere wedstrijd (${missing.join(", ")} komt niet voor in de Kalshi-regels)`];
+      }
+      // winnaarsmarkt: de Polymarket-ploeg moet de JA-ploeg van Kalshi zijn, niet de tegenstander (derby's!)
+      if (!why && type === "winner" && teams.length === 1) {
+        const yesTeam = String(k.yes_sub_title ?? "");
+        const opp = kalshiMatchTeams(String(k.rules_primary ?? "")).find((t) => tokenShare(yesTeam, t) < 1);
+        if (yesTeam && !mentions(teams[0], yesTeam)) why = ["no_complementary", `Kalshi JA = ${yesTeam}, Polymarket = ${teams[0]}`];
+        else if (opp && tokenShare(teams[0], opp) > 0 && tokenShare(teams[0], opp) >= tokenShare(teams[0], yesTeam)) {
+          why = ["no_complementary", `Polymarket-ploeg lijkt de tegenstander (${opp}) i.p.v. ${yesTeam}`];
+        }
       }
       // tijdgebonden markten: zelfde dag én (bijna) hetzelfde meetmoment
       if (!why && TIMED.includes(type) && pd && kd && pd !== kd) {

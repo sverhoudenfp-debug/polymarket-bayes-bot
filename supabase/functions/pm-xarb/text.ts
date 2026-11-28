@@ -158,3 +158,21 @@ export function pmSport(text: string): string | null {
   if (/counter-strike|\bcs2\b|\bpgl\b|\biem\b|blast|league of legends|dota|valorant/.test(t)) return "esports";
   return null;
 }
+
+/** Beide ploegen van de wedstrijd uit de Polymarket-beschrijving ("… game between FC Volendam and FC Eindhoven, originally …"). */
+export function pmMatchTeams(description: string): string[] {
+  const m = description.match(/\b(?:game|match) between (.+?) and (.+?)(?:,|\s+originally|\s+scheduled|\s+on\s)/i);
+  return m ? [m[1].trim(), m[2].trim()] : [];
+}
+/** Beide ploegen uit de Kalshi-regels ("If X wins the A vs B professional … game"). */
+export function kalshiMatchTeams(rules: string): string[] {
+  const m = rules.match(/\bwins the (.+?) vs\.? (.+?) (?:professional|men's|women's|college|game|match)\b/i);
+  return m ? [m[1].trim(), m[2].trim()] : [];
+}
+/** Deel van de woorden van `name` (zonder lidwoorden) dat in `text` voorkomt (0–1). */
+export function tokenShare(text: string, name: string): number {
+  const stop = new Set(["fc", "cf", "sc", "ac", "afc", "cd", "fk", "sk", "club", "the", "de"]);
+  const tt = new Set(tokensOf(text));
+  const nt = tokensOf(name).filter((t) => !stop.has(t));
+  return nt.length ? nt.filter((t) => tt.has(t)).length / nt.length : 0;
+}
