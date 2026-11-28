@@ -53,6 +53,7 @@ export type CrossMarket = {
   contract_validation: { checks?: Record<string, { ok: boolean; note: string }>; differences?: string[]; lenient?: boolean } | null;
   pm_question: string | null; kalshi_title: string | null; pm_end: string | null; kalshi_close: string | null;
   checked_at: string | null; updated_at: string;
+  stage?: string | null; best_combined?: number | null; price_at?: string | null; reject_category?: string | null;
 };
 export type CrossOpp = {
   id: number; key: string; cross_market_id: number | null; strategy: string; track: "strict" | "experimental";

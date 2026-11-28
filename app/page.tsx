@@ -71,7 +71,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
   const cat = sp.cat && /^[a-z_]+$/.test(sp.cat) ? sp.cat : undefined;
   const since = new Date(Date.now() - 30 * 60_000).toISOString();
 
-  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons, tracks, expPairs] = await Promise.all([
+  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons, tracks, expPairs, queueTop] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<CrossStats>("pm_cross_stats", "select=*"),
     q<Api>("pm_api_status", "select=*"),
@@ -87,6 +87,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
     q<{ category: string; n: number }>("pm_cross_reject_stats", "select=*"),
     q<TrackStat>("pm_cross_track_stats", "select=*"),
     q<CrossMarket>("pm_cross_markets", "select=*&matching_status=eq.experimental&order=updated_at.desc&limit=50"),
+    q<CrossMarket>("pm_cross_markets", "select=id,pm_question,kalshi_title,stage,best_combined,price_at,pm_end&matching_status=eq.candidate&stage=in.(gated,screened)&order=best_combined.asc.nullslast&limit=15"),
   ]);
   const s0 = () => settingsRows[0] ?? {};
   const disc = discRows[0];
@@ -250,6 +251,19 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
               <td className="num pos">{ms("ai_checked")} · {ms("approved")}</td><td className="num neg">{ms("rejected")}</td><td className="small dim">{ms("expired")} verlopen</td></tr>
           </tbody>
         </table></div>
+      </Panel>
+
+      <Panel title="Wachtrij voor de AI-controle" accent="var(--amber)" count={qGated + qScreened}
+        hint="laagste gecombineerde prijs eerst · alleen de volgorde, de regels blijven gelijk">
+        {queueTop.length ? (<div className="wrap"><table className="table">
+          <thead><tr><th>Polymarket ↔ Kalshi</th><th>Stap</th><th>Beste combinatie nu</th><th>Prijs gecheckt</th></tr></thead>
+          <tbody>{queueTop.map((m) => (<tr key={m.id}>
+            <td className="q small"><div>{m.pm_question}</div><div className="reason">Kalshi: {m.kalshi_title}</div></td>
+            <td className="small">{m.stage === "screened" ? "wacht op contractcontrole" : "wacht op snelle AI-check"}</td>
+            <td className={`num ${m.best_combined !== null && m.best_combined !== undefined && Number(m.best_combined) <= 0.97 ? "pos" : ""}`}>{m.best_combined === null || m.best_combined === undefined ? "–" : cents(Number(m.best_combined))}</td>
+            <td className="small dim">{m.price_at ? `${ago(m.price_at)} geleden` : "–"}</td>
+          </tr>))}</tbody>
+        </table></div>) : <Empty>Wachtrij is leeg.</Empty>}
       </Panel>
 
       <section className="two">
