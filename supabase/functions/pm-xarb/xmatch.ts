@@ -27,6 +27,8 @@ export const CATS = [
 ] as const;
 type Cat = typeof CATS[number];
 const SPORTS: MType[] = ["winner", "spread", "total", "score", "draw", "half", "advance", "props"];
+// soorten zonder drempelbedrag: getallen in de vraag zijn dan meestal deel van een naam (Como 1907, 100 Thieves)
+const NO_THRESHOLD: MType[] = ["winner", "tournament", "advance", "draw", "half", "score"];
 
 // ---------------------------------------------------------------- statistieken (dashboard)
 
@@ -102,10 +104,10 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
       const covK = kw.length ? shared.length / kw.length : 0, covP = shared.length / x.pt.length;
       const sameType = x.type !== "other" && x.type === kt;
       if (!shared.length || (covK < 0.6 && shared.length < 2) || (!sameType && shared.length < 2)) { wordRej++; continue; }
-      if (SPORTS.includes(x.type) && x.teams.length && !x.teams.some((t) => mentions(kTitle, t))) { wordRej++; continue; }
+      if ((SPORTS.includes(x.type) || x.type === "tournament") && x.teams.length && !x.teams.some((t) => mentions(kTitle, t))) { wordRej++; continue; }
       // 4. drempelbedragen moeten gelijk zijn als beide er een noemen
       const kn = numbersOf(kTitle);
-      if (x.pn.length && kn.length && !x.pn.some((a) => kn.some((b) => sameNum(a, b)))) { numRej++; continue; }
+      if (!NO_THRESHOLD.includes(x.type) && x.pn.length && kn.length && !x.pn.some((a) => kn.some((b) => sameNum(a, b)))) { numRej++; continue; }
       const score = 0.55 * covK + 0.25 * covP + (sameType ? 0.15 : 0) + (x.date && kd ? 0.05 : 0);
       if (score < 0.5) { wordRej++; continue; }
       const l = best.get(r.pm_id) ?? [];
@@ -193,7 +195,7 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
         const city = (c.pm_question ?? "").match(/ in ([A-Z][\w .'-]+?) (be|on|reach|exceed)\b/)?.[1];
         if (city && !mentions(kText, city)) why = ["different_event", `Andere stad (${city} komt niet voor in de Kalshi-regels)`];
       }
-      if (!why && pn.length && kn.length && !pn.some((a) => kn.some((b) => sameNum(a, b)))) {
+      if (!why && !NO_THRESHOLD.includes(type) && pn.length && kn.length && !pn.some((a) => kn.some((b) => sameNum(a, b)))) {
         why = ["different_threshold", `Ander drempelbedrag (Polymarket ${pn.join(", ")}; Kalshi ${kn.slice(0, 4).join(", ")})`];
       }
       if (!why && Number.isFinite(end) && Math.abs(end - Date.parse(c.pm_end)) > 7 * 86400_000) {
