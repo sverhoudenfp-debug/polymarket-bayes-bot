@@ -261,10 +261,13 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
       }
       // dezelfde wedstrijd: BEIDE ploegen uit de Polymarket-beschrijving moeten in de Kalshi-regels staan
       // (anders koppelt "Espanyol de Barcelona wint" aan "Barcelona wint", of "Técnico Universitario" aan "Universitario")
-      if (!why && (SPORTS.includes(type) || type === "other")) {
+      // Kalshi gebruikt soms stadsnamen (AZ = "Alkmaar", Thunder = "Oklahoma City"): daarom geen harde afwijzing,
+      // maar een notitie voor de snelle AI-check, die zulke aliassen wel kent.
+      let gateNote: string | null = null;
+      if (!why && type !== "props" && (SPORTS.includes(type) || type === "other")) {
         const mt = pmMatchTeams(pmi.get(String(c.polymarket_market_id))?.description ?? "");
         const missing = mt.filter((t) => !mentions(kText, t));
-        if (mt.length === 2 && missing.length) why = ["different_event", `Andere wedstrijd (${missing.join(", ")} komt niet voor in de Kalshi-regels)`];
+        if (mt.length === 2 && missing.length) gateNote = `Let op: ${missing.join(", ")} staat niet letterlijk in de Kalshi-regels (alias of andere wedstrijd?)`;
       }
       // winnaarsmarkt: de Polymarket-ploeg moet de JA-ploeg van Kalshi zijn, niet de tegenstander (derby's!)
       if (!why && type === "winner" && teams.length === 1) {
@@ -311,6 +314,7 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
       await db.from("pm_cross_markets").update({
         stage: "gated", updated_at: iso(), kalshi_close: k.expected_expiration_time ?? k.close_time ?? c.kalshi_close,
         contract_validation: {
+          ...(gateNote ? { gate_note: gateNote } : {}),
           kalshi: {
             title: k.title, yes_sub_title: k.yes_sub_title, no_sub_title: k.no_sub_title,
             rules_primary: String(k.rules_primary ?? "").slice(0, 2500), rules_secondary: String(k.rules_secondary ?? "").slice(0, 1500),
