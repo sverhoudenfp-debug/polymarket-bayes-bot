@@ -134,7 +134,7 @@ a:hover { text-decoration: underline; }
 .line .x a:hover { color: var(--blue); }
 .k-search { color: var(--blue); } .k-news { color: var(--cyan); } .k-check { color: var(--text-2); }
 .k-deep { color: var(--violet); } .k-trade { color: var(--amber); } .k-learn { color: var(--green); }
-.k-arb { color: var(--amber); } .k-jump { color: #ff9f43; } .k-backtest { color: #7fd1ff; } .k-error { color: var(--red); } .k-info { color: var(--muted); }
+.k-arb { color: var(--amber); } .k-xarb { color: #ff7ad9; } .k-jump { color: #ff9f43; } .k-backtest { color: #7fd1ff; } .k-error { color: var(--red); } .k-info { color: var(--muted); }
 @keyframes fadein { from { opacity: 0; transform: translateY(-3px); background: #0e1a14; } to { opacity: 1; transform: none; } }
 .agent-foot { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
 
@@ -272,3 +272,24 @@ body::after {
 @media (prefers-reduced-motion: reduce) {
   .robot *, .ticker-track { animation: none !important; }
 }
+
+/* ---- cross-platform arbitrage */
+.xarb .subhead { padding: 10px 14px 6px; font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); border-top: 1px solid var(--line); }
+.xarb .subhead .muted { text-transform: none; letter-spacing: 0; }
+.kpis.flat { border: none; border-radius: 0; border-bottom: 1px solid var(--line); }
+.panel-head .hint a { color: var(--blue); }
+a.tag { text-decoration: none; }
+a.tag:hover { color: var(--text); border-color: var(--text-2); }
+/* ---- instellingen */
+.settings { max-width: 980px; margin: 24px auto; padding: 0 16px; display: grid; gap: 16px; }
+.settings .row { display: grid; grid-template-columns: 1fr 160px; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); align-items: center; }
+.settings .row:last-child { border-bottom: none; }
+.settings .row .help { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.settings input[type=number], .settings input[type=password] { background: var(--bg-2); border: 1px solid var(--line-2); color: var(--text); padding: 7px 9px; border-radius: 4px; font-family: var(--mono); width: 100%; }
+.settings input.changed { border-color: var(--amber); }
+.settings .btn { background: var(--green-dim); border: 1px solid #1d4d36; color: var(--green); padding: 8px 14px; border-radius: 4px; font-family: var(--mono); cursor: pointer; }
+.settings .btn.red { background: var(--red-dim); border-color: #5c2a28; color: var(--red); }
+.settings .btn:disabled { opacity: .5; cursor: default; }
+.settings .msg { font-family: var(--mono); font-size: 12px; padding: 8px 14px; }
+.toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-family: var(--mono); font-size: 12px; }
+.toggle input { width: 16px; height: 16px; accent-color: var(--green); }

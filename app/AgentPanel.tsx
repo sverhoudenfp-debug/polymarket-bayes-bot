@@ -12,11 +12,12 @@ export type Today = { news: number; checked: number; relevant: number; deep: num
 
 const KIND_NL: Record<string, string> = {
   search: "zoeken", news: "nieuws", check: "check", deep: "diep", trade: "trade",
-  learn: "leren", backtest: "terugblik", error: "fout", info: "info", arb: "rekenfout", jump: "sprong",
+  learn: "leren", backtest: "terugblik", error: "fout", info: "info", arb: "rekenfout", jump: "sprong", xarb: "cross",
 };
 const JOB_NL: Record<string, string> = {
   sync: "Markten bijwerken", news: "Nieuws checken", learn: "Leren", backfill: "Terugblik",
   fast: "Snelle ronde", daily: "Dagoverzicht",
+  xsync: "Kalshi koppelen", xscan: "Cross-platform scan", xsettle: "Cross-platform afwikkelen",
 };
 const IDLE_LINES = [
   "Even opladen. Volgende ronde komt eraan.",
@@ -54,6 +55,9 @@ function moodOf(busy: boolean, st: Status | null, latest: Activity | undefined, 
   const step = st.step ?? "";
   if (st.job === "learn") return "learn";
   if (st.job === "backfill") return "backtest";
+  if (st.job === "xsync") return /Controleert/.test(step) ? "deep" : "search";
+  if (st.job === "xscan") return "check";
+  if (st.job === "xsettle") return "learn";
   if (st.job === "news" || st.job === "fast") {
     if (/^(Leest|Diepe)/.test(step)) return "deep";
     if (/^Snelle check/.test(step)) return "check";
@@ -142,6 +146,7 @@ export default function AgentPanel({ today }: { today: Today }) {
           <div><b>{today.trades}</b><span>trades</span></div>
         </div>
         <div className="agent-next">
+          <span>cross <b>{fmt(nextIn(now, (m) => m % 2 === 0))}</b></span>
           <span>snel <b>{fmt(nextIn(now, (m) => m % 2 === 1))}</b></span>
           <span>nieuws <b>{fmt(nextIn(now, (m) => m % 5 === 2))}</b></span>
           <span>prijzen <b>{fmt(nextIn(now, (m) => m % 5 === 0))}</b></span>

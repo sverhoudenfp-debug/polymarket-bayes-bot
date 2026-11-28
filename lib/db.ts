@@ -44,3 +44,42 @@ export type Lesson = { id: number; category: string; lesson: string; created_at:
 export type Usage = { model: string; purpose: string; cost_usd: number };
 export type Run ={ id: number; job: string; ok: boolean; message: string | null; created_at: string };
 export type Settings = Record<string, string | number | boolean>;
+
+// ---- cross-platform arbitrage
+export type CrossMarket = {
+  id: number; polymarket_market_id: string; kalshi_market_id: string; relation: "same" | "opposite" | null;
+  matching_status: "candidate" | "ai_checked" | "approved" | "rejected" | "expired";
+  matching_confidence: number | null; matching_score: number | null; matching_reason: string | null;
+  contract_validation: { checks?: Record<string, { ok: boolean; note: string }>; differences?: string[]; lenient?: boolean } | null;
+  pm_question: string | null; kalshi_title: string | null; pm_end: string | null; kalshi_close: string | null;
+  checked_at: string | null; updated_at: string;
+};
+export type CrossOpp = {
+  id: number; key: string; cross_market_id: number | null; strategy: string;
+  polymarket_side: string | null; kalshi_side: string | null; polymarket_price: number | null; kalshi_price: number | null;
+  best_polymarket_price: number | null; best_kalshi_price: number | null; combined_price: number | null; max_combined: number | null;
+  executable_quantity: number | null; total_cost: number | null; estimated_fees: number | null; fees_polymarket: number | null;
+  fees_kalshi: number | null; slippage: number | null; safety_margin: number | null; gross_profit: number | null;
+  net_profit: number | null; net_profit_per_pair: number | null; net_roi: number | null;
+  liquidity_polymarket: number | null; liquidity_kalshi: number | null; decision: "approved" | "rejected"; reasons: string[];
+  status: string; price_age_sec: number | null; times_seen: number; first_seen: string; last_seen: string;
+  pm_cross_markets: Pick<CrossMarket, "pm_question" | "kalshi_title" | "matching_status" | "relation" | "contract_validation"> | null;
+};
+export type CrossTrade = {
+  id: number; group_id: string; leg: "a" | "b" | "unwind"; platform: "polymarket" | "kalshi"; market_id: string;
+  side: "yes" | "no"; action: "buy" | "sell"; entry_price: number | null; shares: number; stake: number; fees: number;
+  fill_status: string; payout: number | null; pnl: number | null; status: string;
+};
+export type CrossExec = {
+  group_id: string; opportunity_id: number | null; cross_market_id: number | null; execution_status: string;
+  leg_a_platform: string | null; leg_b_platform: string | null; planned_pairs: number | null; hedged_pairs: number | null;
+  unhedged_shares: number; unhedged_platform: string | null; total_cost: number | null; total_fees: number | null;
+  expected_payout: number | null; pnl: number | null; error_message: string | null; created_at: string; settled_at: string | null;
+  pm_cross_trades: CrossTrade[];
+  pm_cross_markets: Pick<CrossMarket, "pm_question" | "kalshi_title"> | null;
+};
+export type CrossStats = {
+  opportunities: number; approved: number; missed: number; groups: number; success: number; failed: number; open_groups: number;
+  gross_expected: number; net_expected: number; net_realized: number; invested_settled: number;
+  matched: number; candidates: number; kalshi_markets: number;
+};

@@ -1,6 +1,7 @@
 import { q, type Market, type Trade, type Evaluation, type Run, type Settings, type Calibration, type Lesson, type Arb } from "@/lib/db";
 import AgentPanel, { type Today } from "./AgentPanel";
 import AutoRefresh from "./AutoRefresh";
+import CrossSection from "./CrossSection";
 
 export const dynamic = "force-dynamic";
 
@@ -144,6 +145,7 @@ export default async function Page() {
           {s.kill_switch ? <span className="tag bad">NOODSTOP</span> : null}
           <span className="tag">AI ${aiToday.toFixed(2)} / ${budget.toFixed(2)}</span>
           {lastRun ? <span className={`tag ${lastRun.ok ? "ok" : "bad"}`}>laatste run {when(lastRun.created_at)} NY</span> : null}
+          <a className="tag" href="/instellingen">⚙ instellingen</a>
         </div>
       </header>
 
@@ -295,6 +297,9 @@ export default async function Page() {
               </table></div>
             ) : <div className="empty">Nog geen rekenfouten gevonden. De bot controleert elke 5 minuten of gekoppelde markten samen kloppen.</div>}
           </section>
+
+          {/* ---- cross-platform arbitrage */}
+          <CrossSection />
 
           {/* ---- signalen */}
           <section className="panel">
