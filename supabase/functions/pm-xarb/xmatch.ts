@@ -249,7 +249,7 @@ async function screenStep(db: SupabaseClient, s: S, budget: Budget, agent: Agent
   await agent.step(`Snelle AI-check: ${cands.length} kandidaten`);
   for (const c of cands) {
     if (deadline() < 35_000) break;
-    if (spent.v + 0.002 > cap || !budget.canSpend(0.002)) { st.paused_budget = 1; break; }
+    if (spent.v + 0.003 > cap || !budget.canSpend(0.003)) { st.paused_budget = 1; break; }
     const p = info.get(c.polymarket_market_id), k = c.contract_validation?.kalshi;
     if (!p || !k) continue;
     const prompt = `POLYMARKET: ${p.question}
@@ -263,11 +263,11 @@ Return {"same_event": bool, "relation": "same" (Polymarket outcome 1 ⇔ Kalshi 
 "category": one of ${CATS.join("|")} (only if not the same), "reason": "max 20 words"}`;
     try {
       const { data, cost } = await askJson<{ same_event: boolean; relation: string; category: string; reason: string }>(db, budget, {
-        model: s.ai_model ?? "claude-haiku-5-5", purpose: "match_screen", system: SCREEN_SYSTEM, prompt, maxTokens: 160,
+        model: s.ai_model ?? "claude-haiku-5-5", purpose: "match_screen", system: SCREEN_SYSTEM, prompt, maxTokens: 450,
       });
       spent.v += cost;
       await db.from("pm_cross_markets").update({ ai_cost: Number(c.ai_cost ?? 0) + cost }).eq("id", c.id);
-      if (!data) continue; // later opnieuw
+      if (!data) { await agent.log("error", "Snelle AI-check: antwoord was geen geldige JSON; kandidaat blijft in de wachtrij"); continue; }
       if (data.same_event && (data.relation === "same" || data.relation === "opposite")) {
         ok++;
         await db.from("pm_cross_markets").update({ stage: "screened", relation: data.relation, updated_at: iso() }).eq("id", c.id);
