@@ -72,6 +72,7 @@ export type PlanInput = {
   minRoi: number;                      // bv. 0.015
   maxUsd: number;                      // max investering voor deze groep
   minOrderA?: number; minOrderB?: number; // minimale ordergrootte (aandelen)
+  maxSlippage?: number;                // stop met dieper kopen zodra een niveau meer dan dit boven de beste prijs ligt
 };
 
 export type Plan = {
@@ -113,6 +114,9 @@ export function planPairs(inp: PlanInput): Plan {
       const ok = pa + pb <= inp.maxCombined + 1e-12 && unitNet >= inp.minProfitPerPair - 1e-12 &&
         unitNet / unitCost >= inp.minRoi - 1e-12;
       if (!ok) break; // prijzen worden alleen maar duurder: verder zoeken heeft geen zin
+      // Niet zo diep in het boek dat de slippage-regel het hele plan zou afkeuren: dan liever minder paren.
+      // (Voorheen kocht het plan tot het budget op was en keurde de slippage-regel daarna ALLES af.)
+      if (inp.maxSlippage !== undefined && (pa - a[0].price) + (pb - b[0].price) > inp.maxSlippage + 1e-12) break;
       let q = Math.min(ra, rb);
       const budgetLeft = inp.maxUsd - spent;
       if (budgetLeft <= 0) break;

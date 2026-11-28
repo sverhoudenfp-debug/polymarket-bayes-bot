@@ -134,3 +134,27 @@ export function mentions(text: string, name: string): boolean {
   const nt = tokensOf(name).filter((t) => !generic.has(t));
   return nt.length > 0 && nt.some((t) => tt.has(t));
 }
+
+/** Sport volgens de Kalshi-regels ("… soccer game", "… cricket match"). */
+export function kalshiSport(rules: string): string | null {
+  const r = rules.toLowerCase();
+  for (const [k, re] of [["soccer", /\bsoccer\b/], ["cricket", /\bcricket\b/], ["basketball", /\bbasketball\b/], ["hockey", /\bhockey\b/],
+    ["baseball", /\bbaseball\b/], ["tennis", /\btennis\b/], ["american_football", /\bfootball (game|match)\b|\bnfl\b/], ["esports", /counter-strike|\bcs2\b|league of legends|dota|valorant/]] as const) {
+    if (re.test(r)) return k;
+  }
+  return null;
+}
+/** Sport volgens de Polymarket-vraag + beschrijving (alleen als het duidelijk is). */
+export function pmSport(text: string): string | null {
+  const t = text.toLowerCase();
+  if (/\b(premier league|la liga|serie a|bundesliga|ligue 1|eredivisie|eerste divisie|champions league|europa league|mls|super ?lig|superliga|first league|primeira liga|soccer)\b/.test(t) ||
+    /\b(fc|cf|afc|ssc|sc|bc|calcio|1907|1945|1923)\b/.test(t)) return "soccer";
+  if (/\b(cricket|t20|ipl|odi|test match)\b/.test(t)) return "cricket";
+  if (/\b(nba|wnba|ncaab|basketball)\b/.test(t)) return "basketball";
+  if (/\b(nhl|hockey)\b/.test(t)) return "hockey";
+  if (/\b(mlb|baseball)\b/.test(t)) return "baseball";
+  if (/\b(nfl|ncaaf|college football)\b/.test(t)) return "american_football";
+  if (/\b(atp|wta|tennis|davis cup)\b/.test(t)) return "tennis";
+  if (/counter-strike|\bcs2\b|\bpgl\b|\biem\b|blast|league of legends|dota|valorant/.test(t)) return "esports";
+  return null;
+}

@@ -13,9 +13,9 @@ import { askJson, Budget, hasKey } from "./ai.ts";
 import type { Agent } from "./agent.ts";
 import { short } from "./agent.ts";
 import { gammaGet, normalizeMarket, NormMarket, parseArr } from "./polymarket.ts";
-import { kalshiMarket, kalshiSeries, seriesOf } from "./kalshi.ts";
+import { kalshiMarket, kalshiMarketsByTicker, kalshiSeries, seriesOf } from "./kalshi.ts";
 import {
-  dayDiff, kalshiEventDate, kalshiType, mentions, MType, numbersOf, pmEventDate, pmTeams, pmType, sameNum, tokensOf,
+  dayDiff, kalshiEventDate, kalshiSport, pmSport, kalshiType, mentions, MType, numbersOf, pmEventDate, pmTeams, pmType, sameNum, tokensOf,
 } from "./text.ts";
 
 type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -29,6 +29,8 @@ type Cat = typeof CATS[number];
 const SPORTS: MType[] = ["winner", "spread", "total", "score", "draw", "half", "advance", "props"];
 // soorten zonder drempelbedrag: getallen in de vraag zijn dan meestal deel van een naam (Como 1907, 100 Thieves)
 const NO_THRESHOLD: MType[] = ["winner", "tournament", "advance", "draw", "half", "score"];
+// soorten waarbij het exacte meetmoment telt (prijs om 17:00, temperatuur op dag X, cijfer van maand Y)
+const TIMED: MType[] = ["crypto_above", "crypto_range", "crypto_updown", "weather", "econ"];
 
 // ---------------------------------------------------------------- statistieken (dashboard)
 
@@ -154,9 +156,58 @@ async function matchSpentToday(db: SupabaseClient) {
 
 const queue = (db: SupabaseClient, stage: string | null, limit: number) => {
   const q = db.from("pm_cross_markets").select("*").eq("matching_status", "candidate").gt("pm_end", iso());
-  return (stage === null ? q.is("stage", null) : q.eq("stage", stage))
+  // AI-stappen: eerst de paren waar het prijsverschil nu het grootst is (laagste gecombineerde prijs),
+  // zodat het beperkte AI-budget naar de kandidaten gaat die het dichtst bij een echte kans zitten.
+  // Dit verandert niets aan de regels: elk paar moet nog steeds volledig gevalideerd worden.
+  const base = stage === null ? q.is("stage", null) : q.eq("stage", stage);
+  return (stage === null ? base : base.order("best_combined", { ascending: true, nullsFirst: false }))
     .order("matching_score", { ascending: false }).order("pm_end", { ascending: true }).limit(limit);
 };
+
+// ---------------------------------------------------------------- 0. PRIJS-PRIORITEIT (geen AI)
+
+/** Haalt voor wachtende paren de beste prijzen op en bewaart de laagste gecombineerde prijs (alleen voor de volgorde). */
+async function pricePass(db: SupabaseClient, st: Counts, deadline: () => number) {
+  const { data: rows } = await db.from("pm_cross_markets").select("id, polymarket_market_id, kalshi_market_id, relation")
+    .eq("matching_status", "candidate").in("stage", ["gated", "screened"]).gt("pm_end", iso())
+    .order("price_at", { ascending: true, nullsFirst: true }).limit(120);
+  if (!rows?.length) return;
+  const pm = new Map<string, { ya: number; na: number; closed: boolean }>();
+  const ids = [...new Set(rows.map((r) => String(r.polymarket_market_id)))];
+  for (let i = 0; i < ids.length && deadline() > 20_000; i += 20) {
+    try {
+      for (const m of await gammaGet(`/markets?${ids.slice(i, i + 20).map((id) => `id=${id}`).join("&")}`) as Record<string, any>[]) { // eslint-disable-line @typescript-eslint/no-explicit-any
+        const ask = Number(m.bestAsk), bid = Number(m.bestBid);
+        pm.set(String(m.id), { ya: ask > 0 ? ask : NaN, na: bid > 0 ? 1 - bid : NaN, closed: !!m.closed || m.active === false });
+      }
+    } catch { /* volgende ronde */ }
+  }
+  const km = new Map<string, { ya: number; na: number; open: boolean; exp: number }>();
+  const tks = [...new Set(rows.map((r) => String(r.kalshi_market_id)))];
+  for (let i = 0; i < tks.length && deadline() > 20_000; i += 40) {
+    try {
+      for (const m of await kalshiMarketsByTicker(tks.slice(i, i + 40))) {
+        km.set(String(m.ticker), { ya: Number(m.yes_ask_dollars), na: Number(m.no_ask_dollars), open: ["active", "open"].includes(String(m.status)),
+          exp: Date.parse(m.expected_expiration_time ?? m.close_time ?? "") });
+      }
+    } catch { /* volgende ronde */ }
+  }
+  let n = 0, expired = 0;
+  for (const r of rows) {
+    const p = pm.get(String(r.polymarket_market_id)), k = km.get(String(r.kalshi_market_id));
+    if (!p || !k) continue;
+    if (p.closed || !k.open || (Number.isFinite(k.exp) && k.exp < Date.now())) {
+      expired++;
+      await db.from("pm_cross_markets").update({ matching_status: "expired", updated_at: iso() }).eq("id", r.id);
+      continue;
+    }
+    const combos = r.relation === "opposite" ? [p.ya + k.ya, p.na + k.na] : [p.ya + k.na, p.na + k.ya];
+    const best = Math.min(...combos.filter(Number.isFinite));
+    await db.from("pm_cross_markets").update({ best_combined: Number.isFinite(best) ? Math.round(best * 1e4) / 1e4 : null, price_at: iso() }).eq("id", r.id);
+    n++;
+  }
+  Object.assign(st, { price_checked: n, price_expired: expired });
+}
 
 // ---------------------------------------------------------------- 1. POORT (geen AI)
 
@@ -165,6 +216,8 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
   if (!cands?.length) return;
   await agent.step(`Poort: ${cands.length} kandidaten nalopen met de volledige Kalshi-regels`);
   let ok = 0, rej = 0;
+  let pmi = new Map<string, PmInfo>();
+  try { pmi = await pmInfo([...new Set(cands.map((c) => String(c.polymarket_market_id)))]); } catch { /* sportcheck dan overslaan */ }
   for (let i = 0; i < cands.length && deadline() > 12_000; i += 8) {
     const batch = cands.slice(i, i + 8);
     const ks = await Promise.all(batch.map((c) => kalshiMarket(c.kalshi_market_id).catch(() => null)));
@@ -190,6 +243,25 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
         if (missing.length) why = ["different_event", `Kalshi-markt gaat over een ander duel (${missing.join(", ")} komt niet voor in de regels)`];
       } else if (teams.length === 1 && !mentions(kText, teams[0])) {
         why = ["different_event", `${teams[0]} komt niet voor in de Kalshi-regels`];
+      }
+      // andere sport (bijv. Mumbai City FC voetbal ↔ Mumbai cricket)
+      if (!why) {
+        const pinfo = pmi.get(String(c.polymarket_market_id));
+        const ps = pmSport(`${c.pm_question ?? ""} ${pinfo?.description.slice(0, 400) ?? ""}`), ks = kalshiSport(`${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`);
+        if (ps && ks && ps !== ks) why = ["different_event", `Andere sport (Polymarket: ${ps}, Kalshi: ${ks})`];
+      }
+      // tijdgebonden markten: zelfde dag én (bijna) hetzelfde meetmoment
+      if (!why && TIMED.includes(type) && pd && kd && pd !== kd) {
+        why = ["different_measurement", `Ander meetmoment (Polymarket ${pd}, Kalshi ${kd})`];
+      }
+      if (!why && type.startsWith("crypto") && Number.isFinite(end) && Math.abs(end - Date.parse(c.pm_end)) > 3 * 3600_000) {
+        why = ["different_measurement", `Meetmoment verschilt ${Math.round(Math.abs(end - Date.parse(c.pm_end)) / 3600_000)} uur`];
+      }
+      // bandbreedte (tussen $60 en $70) moet aan beide kanten exact gelijk zijn
+      if (!why && type === "crypto_range") {
+        const kTitleNums = numbersOf(`${k.title ?? ""} ${k.yes_sub_title ?? ""}`);
+        const unmatched = pn.filter((a) => !kTitleNums.some((b) => sameNum(a, b) || Math.abs(a - b) <= 0.0002));
+        if (unmatched.length) why = ["different_threshold", `Andere bandbreedte (Polymarket ${pn.join("–")}; Kalshi ${kTitleNums.join("–")})`];
       }
       if (!why && type === "weather") {
         const city = (c.pm_question ?? "").match(/ in ([A-Z][\w .'-]+?) (be|on|reach|exceed)\b/)?.[1];
@@ -397,6 +469,7 @@ export async function runMatching(db: SupabaseClient, s: S, budget: Budget, agen
   const msgs: string[] = [];
   // Eerst de AI-stappen op wat er al klaarstaat (anders eet de voorselectie de tijd op),
   // daarna nieuwe kandidaten zoeken en door de poort halen.
+  if (deadline() > 60_000) { try { await pricePass(db, st, deadline); } catch (e) { msgs.push(`prijscontrole mislukt: ${String(e).slice(0, 80)}`); } }
   if (hasKey()) {
     const cap = Number(s.xa_ai_daily_usd ?? 0.5);
     const spent = { v: await matchSpentToday(db) };

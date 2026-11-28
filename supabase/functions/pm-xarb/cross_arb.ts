@@ -7,7 +7,7 @@ import type { Budget } from "./ai.ts";
 import { Agent, short } from "./agent.ts";
 import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
-import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook } from "./kalshi.ts";
+import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsByTicker, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook, seriesOf } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
 import { runMatching } from "./xmatch.ts";
 
@@ -121,12 +121,12 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
   if (pages) await agent.log("xarb", `Kalshi gescand: ${kept} markten met prijzen die binnen ${days} dagen sluiten${done ? "" : " (ga volgende ronde verder)"}`);
 
   // 2. kostenstructuur per series (alleen nieuwe)
-  const { data: known } = await db.from("pm_kalshi_series").select("ticker");
-  const knownSet = new Set((known ?? []).map((k) => k.ticker as string));
-  const { data: ser } = await db.from("pm_kalshi_markets").select("series_ticker").not("series_ticker", "is", null).limit(5000);
-  const missing = [...new Set((ser ?? []).map((x) => x.series_ticker as string))].filter((t) => !knownSet.has(t)).slice(0, 40);
-  for (let i = 0; i < missing.length && deadline() > 45_000; i += 8) {
-    const res = await Promise.all(missing.slice(i, i + 8).map((t) => kalshiSeries(t).catch(() => null)));
+  // eerst de series van gekoppelde/wachtende paren, daarna de rest (zonder kosten = nooit een trade)
+  const { data: ms } = await db.from("pm_kalshi_missing_series").select("series_ticker, needed_by_pair")
+    .order("needed_by_pair", { ascending: false }).order("markets", { ascending: false }).limit(60);
+  const missing = (ms ?? []).map((x) => x.series_ticker as string);
+  for (let i = 0; i < missing.length && deadline() > 45_000; i += 10) {
+    const res = await Promise.all(missing.slice(i, i + 10).map((t) => kalshiSeries(t).catch(() => null)));
     const rows = res.filter(Boolean) as Record<string, unknown>[];
     if (rows.length) await db.from("pm_kalshi_series").upsert(rows, { onConflict: "ticker" });
   }
@@ -182,9 +182,28 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   await setApi(db, "polymarket", apiOk.polymarket, "orderboeken of marktgegevens niet bereikbaar");
   await setApi(db, "kalshi", apiOk.kalshi, "orderboeken niet bereikbaar");
   const { data: krows } = await db.from("pm_kalshi_markets").select("ticker, series_ticker, status, close_time, expected_expiration_time").in("ticker", tickers);
-  const kBy = new Map((krows ?? []).map((k) => [k.ticker as string, k]));
+  const kBy = new Map((krows ?? []).map((k) => [k.ticker as string, k as Record<string, any>])); // eslint-disable-line @typescript-eslint/no-explicit-any
+  // niet in de lokale lijst (bijv. tijdelijk zonder prijzen)? Dan live opvragen i.p.v. de koppeling te laten vervallen.
+  const notLocal = tickers.filter((t) => !kBy.has(t));
+  if (notLocal.length) {
+    try {
+      for (const m of await kalshiMarketsByTicker(notLocal.slice(0, 40))) {
+        if (["active", "open"].includes(String(m.status))) {
+          kBy.set(String(m.ticker), { ticker: m.ticker, series_ticker: seriesOf(m.event_ticker), status: m.status, close_time: m.close_time, expected_expiration_time: m.expected_expiration_time });
+        }
+      }
+    } catch { apiOk.kalshi = false; }
+  }
+  // kosten van de series die we nu nodig hebben direct ophalen (anders: "onbekende kosten" → geen trade)
+  const { data: kserKnown } = await db.from("pm_kalshi_series").select("ticker").in("ticker", [...new Set([...kBy.values()].map((k) => k.series_ticker).filter(Boolean))]);
+  const needSer = [...new Set([...kBy.values()].map((k) => k.series_ticker as string).filter(Boolean))].filter((t) => !(kserKnown ?? []).some((x) => x.ticker === t));
+  if (needSer.length) {
+    const res = await Promise.all(needSer.slice(0, 10).map((t) => kalshiSeries(t).catch(() => null)));
+    const rows = res.filter(Boolean) as Record<string, unknown>[];
+    if (rows.length) await db.from("pm_kalshi_series").upsert(rows, { onConflict: "ticker" });
+  }
   const { data: kser } = await db.from("pm_kalshi_series").select("ticker, fee_type, fee_multiplier")
-    .in("ticker", [...new Set((krows ?? []).map((k) => k.series_ticker).filter(Boolean))]);
+    .in("ticker", [...new Set([...kBy.values()].map((k) => k.series_ticker).filter(Boolean))]);
   const serBy = new Map((kser ?? []).map((x) => [x.ticker as string, x]));
 
   const rules = rulesOf(s);
@@ -273,7 +292,7 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     const plan = planPairs({
       a: st.a.asks, b: st.b.asks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined,
       safety: Number(s.xa_safety_margin), minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi,
-      maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder,
+      maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
     });
     const lenientPair = !!(pair.contract_validation as { lenient?: boolean } | null)?.lenient;
     // Strict: volledig gelijke contracten, nooit met verschillende uitzonderingsregels.
@@ -508,6 +527,9 @@ export async function jobXSettle(db: SupabaseClient, s: S, agent: Agent): Promis
     .lt("last_seen", new Date(now() - 10 * 60_000).toISOString());
   await db.from("pm_cross_markets").update({ matching_status: "expired", updated_at: iso() })
     .in("matching_status", ["candidate", "ai_checked", "approved", "experimental"]).lt("pm_end", new Date(now() - 3600_000).toISOString());
+  // ook verlopen als de Kalshi-kant al voorbij is (wedstrijd gespeeld), zodat de wachtrij niet volloopt met dode paren
+  await db.from("pm_cross_markets").update({ matching_status: "expired", updated_at: iso() })
+    .in("matching_status", ["candidate", "ai_checked", "approved", "experimental"]).lt("kalshi_close", new Date(now() - 3600_000).toISOString());
   await db.from("pm_cross_prices").delete().lt("observed_at", new Date(now() - 6 * 3600_000).toISOString()); // 6 uur bewaren (databasegrootte)
 
   const { data: groups } = await db.from("pm_cross_execution").select("*").in("execution_status", ["hedged", "partially_filled", "unhedged"]).limit(30);

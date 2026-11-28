@@ -77,6 +77,13 @@ export async function kalshiMarket(ticker: string) {
   return j?.market ?? null;
 }
 
+/** Meerdere markten in één verzoek (max ±50 tickers), voor snelle prijscontroles. */
+export async function kalshiMarketsByTicker(tickers: string[]): Promise<Record<string, any>[]> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (!tickers.length) return [];
+  const j = await kGet(`/markets?tickers=${tickers.map(encodeURIComponent).join(",")}&limit=${tickers.length}`);
+  return j?.markets ?? [];
+}
+
 export async function kalshiSeries(ticker: string) {
   const j = await kGet(`/series/${encodeURIComponent(ticker)}`);
   const s = j?.series;

@@ -1,6 +1,6 @@
 // Tests voor marktsoort-, datum- en ploegherkenning met ECHTE markten uit de database. Uitvoeren: npx tsx tests/text.test.ts
 import assert from "node:assert/strict";
-import { dayDiff, kalshiEventDate, kalshiType, mentions, pmEventDate, pmTeams, pmType } from "../supabase/functions/pm-xarb/text.ts";
+import { dayDiff, kalshiEventDate, kalshiSport, kalshiType, mentions, numbersOf, pmEventDate, pmSport, pmTeams, pmType, sameNum } from "../supabase/functions/pm-xarb/text.ts";
 
 let passed = 0; const out: string[] = [];
 const t = (name: string, fn: () => void) => { try { fn(); passed++; out.push(`✓ ${name}`); } catch (e) { out.push(`✗ ${name}\n    ${(e as Error).message}`); } };
@@ -70,6 +70,27 @@ t("Economie en politiek", () => {
   assert.equal(pmType("Will the Fed decrease interest rates by 25 bps after the December 2026 meeting?"), "econ");
   assert.equal(kalshiType("KXFEDDECISION-26DEC-C25", "Fed decision in Dec 2026?", "Cut 25bps"), "econ");
   assert.equal(pmType("Will Alberto Núñez Feijóo be the next Prime Minister of Spain?"), "politics");
+});
+// ---- nieuwe echte gevallen (28 nov, uit de wachtrij)
+t("Mumbai City FC (voetbal) ≠ Mumbai (cricket)", () => {
+  assert.equal(pmSport("Will Mumbai City FC win on 2026-11-30? In the upcoming Indian Super League game"), "soccer");
+  assert.equal(kalshiSport("If Mumbai wins the Andhra vs Mumbai men's professional Syed Mushtaq Ali cricket match"), "cricket");
+});
+t("Como 1907 = Como (allebei voetbal)", () => {
+  assert.equal(pmSport("Will Como 1907 win on 2026-11-29? In the upcoming Serie A game between Como 1907 and Juventus FC"), "soccer");
+  assert.equal(kalshiSport("If Como wins the Como vs Juventus professional Serie A soccer game"), "soccer");
+});
+t("Solana 29 nov ≠ Kalshi SOL 28 nov (ander meetmoment)", () => {
+  assert.equal(pmEventDate("Will the price of Solana be above $70 on November 29?", "2026-11-29T17:00:00Z"), "2026-11-29");
+  assert.equal(kalshiEventDate("KXSOLD-26NOV2817-T69.9999"), "2026-11-28");
+});
+t("Bandbreedte $60–$70 ≠ $69–69.9999", () => {
+  const pn = numbersOf("Will the price of Solana be between $60 and $70 on November 29?");
+  const kn = numbersOf("SOL price on Nov 28, 2026? $69 to 69.9999");
+  assert.ok(pn.some((a) => !kn.some((b) => sameNum(a, b))));
+});
+t("PGL Major: esports aan beide kanten", () => {
+  assert.equal(pmSport("Will FUT Win the PGL Major Singapore 2026?"), "esports");
 });
 console.log(out.join("\n")); console.log(`\n${passed}/${out.length} geslaagd`);
 if (passed !== out.length) process.exit(1);
