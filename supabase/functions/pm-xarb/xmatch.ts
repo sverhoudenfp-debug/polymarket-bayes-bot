@@ -522,7 +522,7 @@ export async function runMatching(db: SupabaseClient, s: S, budget: Budget, agen
     try { msgs.push(await findCandidates(db, s, agent, st)); }
     catch (e) { msgs.push(`voorselectie mislukt: ${String(e).slice(0, 120)}`); }
   }
-  if (deadline() > 15_000) await gate(db, agent, 40, st, deadline);
+  if (deadline() > 15_000) await gate(db, agent, 80, st, deadline);
   // wachtrij-stand voor het dashboard
   const counts = await Promise.all(["new", "gated", "screened"].map((stage) => {
     const q = db.from("pm_cross_markets").select("id", { count: "exact", head: true }).eq("matching_status", "candidate").gt("pm_end", iso());
