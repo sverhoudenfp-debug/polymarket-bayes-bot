@@ -56,7 +56,7 @@ a:hover { text-decoration: underline; }
 .shell { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px 20px 48px; max-width: 1680px; margin: 0 auto; }
 @media (max-width: 1100px) { .shell { grid-template-columns: 1fr; } .side { position: static !important; height: 560px !important; } }
 .main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.side { position: sticky; top: 58px; height: calc(100vh - 74px); }
+.side { position: sticky; top: 92px; height: calc(100vh - 108px); }
 
 /* ---------- panels */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -293,3 +293,69 @@ a.tag:hover { color: var(--text); border-color: var(--text-2); }
 .settings .msg { font-family: var(--mono); font-size: 12px; padding: 8px 14px; }
 .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-family: var(--mono); font-size: 12px; }
 .toggle input { width: 16px; height: 16px; accent-color: var(--green); }
+
+/* =====================================================================
+   VERFIJNING v14: tabbladen, strategiekaarten, compacte lege panelen
+   ===================================================================== */
+.panel { border-radius: 8px; box-shadow: 0 1px 0 rgba(255,255,255,.02) inset, 0 8px 24px -16px rgba(0,0,0,.8); }
+.panel-head { padding: 10px 14px; }
+.ph-title { display: inline-flex; align-items: center; gap: 8px; }
+.acc { display: inline-block; width: 6px; height: 6px; border-radius: 2px; box-shadow: 0 0 8px currentColor; }
+.badge { margin-left: 2px; padding: 0 6px; border-radius: 9px; background: var(--line-2); color: var(--text); font-size: 10.5px; letter-spacing: 0; line-height: 17px; }
+.panel.quiet .empty { padding: 12px 14px; }
+.empty { font-size: 11.5px; }
+.brand-sub { font-weight: 400; letter-spacing: 0; }
+@media (max-width: 700px) { .brand-sub { display: none; } }
+
+/* KPI's: subtiele accentlijn bovenaan */
+.kpis { border-radius: 8px; }
+.kpi { position: relative; }
+.kpi::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, rgba(34,211,122,.35), transparent 70%); }
+
+/* tabbladen */
+.tabs { position: sticky; top: 76px; z-index: 8; display: flex; gap: 4px; padding: 4px; background: rgba(12,14,17,.92); backdrop-filter: blur(8px);
+  border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; scrollbar-width: none; }
+.tab { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 6px; color: var(--muted);
+  font-family: var(--mono); font-size: 12px; letter-spacing: .04em; white-space: nowrap; border: 1px solid transparent; }
+.tab:hover { color: var(--text); background: #12171c; text-decoration: none; }
+.tab.on { color: var(--text); background: var(--panel-2); border-color: var(--line-2); box-shadow: inset 0 -2px 0 var(--green); }
+.tab.warn { color: var(--red); }
+.tbadge { padding: 0 6px; border-radius: 9px; background: var(--line); color: var(--text-2); font-size: 10.5px; line-height: 17px; }
+.tab.on .tbadge { background: var(--green-dim); color: var(--green); }
+.tab.warn .tbadge { background: var(--red-dim); color: var(--red); }
+
+/* strategiekaarten op het overzicht */
+.strats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1300px) { .strats { grid-template-columns: 1fr; } }
+.strat { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); transition: border-color .15s, transform .15s; }
+.strat:hover { text-decoration: none; border-color: var(--line-2); transform: translateY(-1px); }
+.strat-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.strat-name { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.strat-big { font-size: 26px; font-weight: 600; }
+.strat-big small { font-size: 12px; color: var(--muted); font-weight: 400; }
+.strat-sub { font-size: 12px; color: var(--muted); }
+.strat-foot { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.strat-foot b { font-weight: 600; margin-left: 4px; }
+
+/* grafiek met melding als hij nog leeg is */
+.chart-wrap { position: relative; }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 0 24px;
+  color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+
+/* systeem: gezondheid per taak */
+.health { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.hcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.hcard.bad { border-color: #5c2a28; }
+.h-top { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-2); }
+.hdot { width: 8px; height: 8px; border-radius: 50%; }
+.hdot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+.hdot.bad { background: var(--red); box-shadow: 0 0 8px var(--red); }
+.h-mid { margin-top: 6px; font-size: 15px; color: var(--text); }
+.h-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+
+/* tabellen iets rustiger */
+.table th, .table td { padding: 9px 14px; }
+.table tr:hover td { background: #10151a; }
+
+@media (max-width: 1100px) { .tabs { top: 76px; } }

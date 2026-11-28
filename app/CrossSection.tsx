@@ -48,7 +48,7 @@ export default async function CrossSection() {
   return (
     <section className="panel xarb">
       <div className="panel-head">
-        <span>Cross-platform arbitrage · Polymarket ↔ Kalshi</span>
+        <span className="ph-title"><i className="acc" style={{ background: "#ff7ad9" }} />Polymarket ↔ Kalshi arbitrage</span>
         <span className="hint">
           {!s.xa_enabled ? <span className="tag bad">UIT</span> : s.xa_kill_switch ? <span className="tag bad">NOODSTOP</span> : <span className="tag ok">AAN · PAPER</span>}
           {" "}max {usd(Number(s.xa_max_combined ?? 0.97))} per paar · min ROI {pc(Number(s.xa_min_roi ?? 0.015))} · min {usd(Number(s.xa_min_profit_per_pair ?? 0.02))}/paar
