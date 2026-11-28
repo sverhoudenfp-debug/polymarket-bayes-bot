@@ -257,14 +257,16 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
       safety: Number(s.xa_safety_margin), minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi,
       maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder,
     });
-    const matchOk = st.internal || pair.matching_status === "approved" ||
-      (pair.matching_status === "ai_checked" && !!s.xa_paper_allow_ai_checked && s.mode !== "live");
+    const lenientPair = !!(pair.contract_validation as { lenient?: boolean } | null)?.lenient;
+    const matchOk = st.internal || ((pair.matching_status === "approved" ||
+      (pair.matching_status === "ai_checked" && !!s.xa_paper_allow_ai_checked && s.mode !== "live")) &&
+      (!lenientPair || (!!s.xa_allow_edge_case_diff && s.mode !== "live")));
     const depthB = Math.min(
       depthUpTo(st.a.asks, plan.worstA + rules.maxSlippage),
       depthUpTo(st.b.asks, plan.worstB + rules.maxSlippage),
     );
     const reasons = decide(plan, rules, {
-      matchOk, matchNote: pair.matching_status === "ai_checked" ? "alleen AI-gecontroleerd" : undefined,
+      matchOk, matchNote: lenientPair ? "uitzonderingsregels verschillen" : pair.matching_status === "ai_checked" ? "alleen AI-gecontroleerd" : undefined,
       priceAgeSec: ageSec, apiOk, deadlineDiffHours: diffH, legBDepthAtLimit: depthB,
     });
     const decision = reasons.length ? "rejected" : "approved";

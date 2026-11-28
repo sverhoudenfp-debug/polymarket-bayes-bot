@@ -15,9 +15,14 @@ async function pmCandidates(days: number): Promise<NormMarket[]> {
   const now = Date.now();
   const endMax = new Date(now + days * 86400_000).toISOString();
   const endMin = new Date(now + 3600_000).toISOString();
-  const raw = await gammaGet(`/markets?active=true&closed=false&limit=500&order=volume24hr&ascending=false` +
-    `&end_date_min=${endMin}&end_date_max=${endMax}`);
-  return raw.map(normalizeMarket).filter((m): m is NormMarket => !!m && !m.closed && !!m.yes_token_id && !!m.end_date);
+  const out: NormMarket[] = [];
+  for (let offset = 0; offset < 500; offset += 100) { // Gamma geeft max 100 per verzoek
+    const raw = await gammaGet(`/markets?active=true&closed=false&limit=100&offset=${offset}&order=volume24hr&ascending=false` +
+      `&end_date_min=${endMin}&end_date_max=${endMax}`);
+    out.push(...raw.map(normalizeMarket).filter((m): m is NormMarket => !!m && !m.closed && !!m.yes_token_id && !!m.end_date));
+    if (raw.length < 100) break;
+  }
+  return out;
 }
 
 /**
@@ -161,27 +166,44 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
 "checks": {"event": {"ok": bool, "note": str}, "outcome": {...}, "deadline": {...}, "measurement": {...}, "source": {...}, "edge_cases": {...}},
 "differences": [short strings], "summary": "one sentence"}`;
     try {
-      const { data } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: MATCH_SYSTEM, prompt, maxTokens: 700 });
+      const { data } = await askJson<MatchVerdict>(db, budget, { model: s.deep_model, purpose: "match", system: MATCH_SYSTEM, prompt, maxTokens: 1400 });
       const v = data;
+      if (!v || !v.checks) {
+        // onleesbaar antwoord: één keer opnieuw proberen in een volgende ronde, daarna afwijzen
+        const tries = Number((c.contract_validation as { attempts?: number } | null)?.attempts ?? 0) + 1;
+        await db.from("pm_cross_markets").update({
+          matching_status: tries >= 2 ? "rejected" : "candidate", checked_at: tries >= 2 ? new Date().toISOString() : null,
+          matching_reason: tries >= 2 ? "AI gaf twee keer geen bruikbaar antwoord" : "AI-antwoord onleesbaar, volgende ronde opnieuw",
+          contract_validation: { attempts: tries }, updated_at: new Date().toISOString(),
+        }).eq("id", c.id);
+        continue;
+      }
       const checks = v?.checks ?? null;
       const allOk = !!checks && ["event", "outcome", "deadline", "measurement", "source", "edge_cases"]
         .every((key) => (checks as Record<string, Check>)[key]?.ok === true);
       const conf = Number(v?.confidence ?? 0);
-      const pass = !!v && v.same_event === true && (v.relation === "same" || v.relation === "opposite") &&
+      const coreOk = !!checks && ["event", "outcome", "deadline", "measurement", "source"]
+        .every((key) => (checks as Record<string, Check>)[key]?.ok === true);
+      const strict = v.same_event === true && (v.relation === "same" || v.relation === "opposite") &&
         allOk && conf >= Number(s.xa_match_min_confidence ?? 0.9) && !(v.differences ?? []).length;
+      // optioneel (standaard uit): alleen de uitzonderingsregels (uitstel/afgelasting) verschillen
+      const lenient = !strict && !!s.xa_allow_edge_case_diff && (v.relation === "same" || v.relation === "opposite") &&
+        coreOk && checks?.edge_cases?.ok === false && conf >= Number(s.xa_match_min_confidence ?? 0.9) - 0.15;
+      const pass = strict || lenient;
       await db.from("pm_cross_markets").update({
         matching_status: pass ? "ai_checked" : "rejected",
         relation: v && v.relation !== "none" ? v.relation : null,
         matching_confidence: Number.isFinite(conf) ? conf : null,
-        matching_reason: String(v?.summary ?? "geen bruikbaar AI-antwoord").slice(0, 500) +
+        matching_reason: (lenient ? "⚠ RISICO: uitzonderingsregels verschillen (uitstel/afgelasting). " : "") +
+          String(v?.summary ?? "").slice(0, 500) +
           (v?.differences?.length ? ` Verschillen: ${v.differences.join("; ").slice(0, 400)}` : ""),
-        contract_validation: { checks, differences: v?.differences ?? [], ai_model: s.deep_model,
+        contract_validation: { checks, differences: v?.differences ?? [], ai_model: s.deep_model, lenient,
           deadline_diff_hours: Math.abs(Date.parse(c.pm_end) - Date.parse(c.kalshi_close)) / 3600_000 },
         checked_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq("id", c.id);
       if (pass) {
         ok++;
-        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%): "${short(String(p.question), 60)}" ↔ ` +
+        await agent.log("xarb", `Markt gekoppeld (AI-gecontroleerd, ${Math.round(conf * 100)}%${lenient ? ", ⚠ uitzonderingsregels verschillen" : ""}): "${short(String(p.question), 60)}" ↔ ` +
           `Kalshi "${short(`${k.title ?? ""} ${k.yes_sub_title ?? ""}`, 50)}". Wacht op jouw goedkeuring voor 'gegarandeerd'.`);
       } else {
         rej++;

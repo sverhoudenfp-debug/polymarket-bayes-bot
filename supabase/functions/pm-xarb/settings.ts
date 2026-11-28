@@ -38,6 +38,7 @@ export const FIELDS: Record<string, Field> = {
   xa_max_days: { type: "num", min: 1, max: 365 },
   xa_max_deadline_diff_hours: { type: "num", min: 0, max: 720 },
   xa_paper_allow_ai_checked: { type: "bool" },
+  xa_allow_edge_case_diff: { type: "bool" },
   xa_sim_delay_ms: { type: "int", min: 0, max: 10000 },
   xa_ai_checks_per_run: { type: "int", min: 0, max: 30 },
 };

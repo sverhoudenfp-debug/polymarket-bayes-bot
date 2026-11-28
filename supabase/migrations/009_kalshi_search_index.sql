@@ -28,3 +28,7 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public.pm_kalshi_match(jsonb, numeric, int) from public, anon, authenticated;
 grant execute on function public.pm_kalshi_match(jsonb, numeric, int) to service_role;
+
+-- Optioneel (standaard UIT): in paper-modus koppelingen toestaan die alleen verschillen in uitzonderingsregels
+-- (uitstel, afgelasting, forfait). Zulke koppelingen krijgen een duidelijk risicolabel.
+alter table public.pm_settings add column if not exists xa_allow_edge_case_diff boolean not null default false;
