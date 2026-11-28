@@ -163,7 +163,7 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
   if (!cands?.length) return;
   await agent.step(`Poort: ${cands.length} kandidaten nalopen met de volledige Kalshi-regels`);
   let ok = 0, rej = 0;
-  for (let i = 0; i < cands.length && deadline() > 45_000; i += 8) {
+  for (let i = 0; i < cands.length && deadline() > 12_000; i += 8) {
     const batch = cands.slice(i, i + 8);
     const ks = await Promise.all(batch.map((c) => kalshiMarket(c.kalshi_market_id).catch(() => null)));
     for (let j = 0; j < batch.length; j++) {
@@ -388,22 +388,24 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
 export async function runMatching(db: SupabaseClient, s: S, budget: Budget, agent: Agent, deadline: () => number): Promise<string> {
   const st: Counts = {};
   const msgs: string[] = [];
-  if (deadline() > 70_000) {
-    try { msgs.push(await findCandidates(db, s, agent, st)); }
-    catch (e) { msgs.push(`voorselectie mislukt: ${String(e).slice(0, 120)}`); throw e; }
-  }
-  if (deadline() > 50_000) await gate(db, agent, 40, st, deadline);
+  // Eerst de AI-stappen op wat er al klaarstaat (anders eet de voorselectie de tijd op),
+  // daarna nieuwe kandidaten zoeken en door de poort halen.
   if (hasKey()) {
     const cap = Number(s.xa_ai_daily_usd ?? 0.5);
     const spent = { v: await matchSpentToday(db) };
     if (spent.v < cap) {
+      if (deadline() > 45_000) await validateStep(db, s, budget, agent, st, cap, spent, deadline);
       if (deadline() > 40_000) await screenStep(db, s, budget, agent, st, cap, spent, deadline);
-      if (deadline() > 30_000) await validateStep(db, s, budget, agent, st, cap, spent, deadline);
     } else {
       st.paused_budget = 1;
     }
     if (st.paused_budget) await agent.log("info", `AI-dagpot koppelcontroles ($${cap.toFixed(2)}) is op; de wachtrij blijft bewaard en gaat morgen verder. Voorselectie en poort draaien gewoon door.`);
   }
+  if (deadline() > 35_000) {
+    try { msgs.push(await findCandidates(db, s, agent, st)); }
+    catch (e) { msgs.push(`voorselectie mislukt: ${String(e).slice(0, 120)}`); }
+  }
+  if (deadline() > 15_000) await gate(db, agent, 40, st, deadline);
   // wachtrij-stand voor het dashboard
   const counts = await Promise.all(["new", "gated", "screened"].map((stage) => {
     const q = db.from("pm_cross_markets").select("id", { count: "exact", head: true }).eq("matching_status", "candidate").gt("pm_end", iso());
