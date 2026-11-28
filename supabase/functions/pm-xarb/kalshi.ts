@@ -6,6 +6,7 @@
 //   GET /series/{series_ticker}      (fee_type, fee_multiplier, settlement_sources)
 // Orders plaatsen vereist later KALSHI_API_KEY + KALSHI_PRIVATE_KEY (RSA-ondertekening); dat is bewust NIET gebouwd.
 import type { FeeModel, Level } from "./xmath.ts";
+import { tokensOf } from "./text.ts";
 
 export const KALSHI = "https://api.elections.kalshi.com/trade-api/v2";
 
@@ -39,7 +40,7 @@ export type KalshiMarketRow = {
   yes_sub_title: string | null; no_sub_title: string | null; rules_primary: string | null; rules_secondary: string | null;
   close_time: string | null; expected_expiration_time: string | null; status: string | null; result: string | null;
   yes_bid: number | null; yes_ask: number | null; no_bid: number | null; no_ask: number | null;
-  volume_24h: number | null; tick_step: number | null; updated_at: string;
+  volume_24h: number | null; tick_step: number | null; search_text: string; updated_at: string;
 };
 
 export function kalshiRow(m: Record<string, any>): KalshiMarketRow { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -50,14 +51,15 @@ export function kalshiRow(m: Record<string, any>): KalshiMarketRow { // eslint-d
     title: m.title ?? null,
     yes_sub_title: m.yes_sub_title ?? null,
     no_sub_title: m.no_sub_title ?? null,
-    rules_primary: (m.rules_primary ?? "").slice(0, 2500) || null,
-    rules_secondary: (m.rules_secondary ?? "").slice(0, 2500) || null,
+    rules_primary: null,   // regelteksten pas ophalen bij de AI-controle (database klein houden)
+    rules_secondary: null,
     close_time: m.close_time ?? null,
     expected_expiration_time: m.expected_expiration_time ?? null,
     status: m.status ?? null,
     result: m.result || null,
     yes_bid: n(m.yes_bid_dollars), yes_ask: n(m.yes_ask_dollars), no_bid: n(m.no_bid_dollars), no_ask: n(m.no_ask_dollars),
     volume_24h: n(m.volume_24h_fp),
+    search_text: tokensOf(`${m.title ?? ""} ${m.yes_sub_title ?? ""}`).join(" ").slice(0, 500),
     tick_step: n(m.price_ranges?.[0]?.step),
     updated_at: new Date().toISOString(),
   };

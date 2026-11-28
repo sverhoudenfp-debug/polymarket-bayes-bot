@@ -7,127 +7,62 @@ import { askJson, Budget, hasKey } from "./ai.ts";
 import type { Agent } from "./agent.ts";
 import { short } from "./agent.ts";
 import { gammaGet, normalizeMarket, NormMarket, parseArr } from "./polymarket.ts";
+import { kalshiMarket, kalshiSeries, seriesOf } from "./kalshi.ts";
+import { numbersOf, sameNum, tokensOf } from "./text.ts";
 
-const STOP = new Set(("a an the of to in on at by for and or if is be will won wins win does do did has have " +
-  "this that market resolve resolves resolved yes no than any its it as with from after before during between " +
-  "who what which when where how more less above below over under least most reach hit end date time et pm am " +
-  "et utc eastern contract outcome event per being been are was were not otherwise according official source " +
-  "data first final result results value price close closing day days week month year").split(/\s+/));
-
-const SYN: [RegExp, string][] = [
-  [/\bbitcoin\b/g, "btc"], [/\bethereum\b/g, "eth"], [/\bether\b/g, "eth"], [/\bsolana\b/g, "sol"],
-  [/\bripple\b/g, "xrp"], [/\bdogecoin\b/g, "doge"], [/\bfederal reserve\b/g, "fed"], [/\bfomc\b/g, "fed"],
-  [/\binterest rates?\b/g, "rate"], [/\bu\.s\.a?\.?/g, "us"], [/\bunited states\b/g, "us"],
-  [/\bbasis points?\b/g, "bps"], [/\bbp\b/g, "bps"], [/\bs&p ?500\b/g, "spx"], [/\bnasdaq[- ]?100\b/g, "ndx"],
-  [/\bdonald trump\b/g, "trump"], [/\bpresident trump\b/g, "trump"],
-  [/\b(decrease|lower|reduce|cuts)\b/g, "cut"], [/\b(increase|raise|hikes)\b/g, "hike"],
-  [/\bjanuary\b/g, "jan"], [/\bfebruary\b/g, "feb"], [/\bmarch\b/g, "mar"], [/\bapril\b/g, "apr"], [/\bjune\b/g, "jun"],
-  [/\bjuly\b/g, "jul"], [/\baugust\b/g, "aug"], [/\bseptember\b/g, "sep"], [/\bsept\b/g, "sep"], [/\boctober\b/g, "oct"],
-  [/\bnovember\b/g, "nov"], [/\bdecember\b/g, "dec"],
-];
-
-function norm(s: string): string {
-  let x = ` ${s.toLowerCase()} `;
-  for (const [re, to] of SYN) x = x.replace(re, to);
-  return x;
-}
-
-export function tokensOf(s: string): string[] {
-  return [...new Set(norm(s).replace(/[^a-z0-9 ]/g, " ").split(/\s+/)
-    .filter((t) => t.length >= 2 && !STOP.has(t) && !/^\d+$/.test(t)))];
-}
-
-/** Drempelachtige getallen: "$100,000", "100k", "4.25%", "60,500". Jaartallen en dagnummers tellen niet mee. */
-export function numbersOf(s: string): number[] {
-  const out: number[] = [];
-  for (const m of s.toLowerCase().matchAll(/(\$)?\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?(k|m|b|%|bps)?/g)) {
-    let v = parseFloat(m[2].replace(/,/g, ""));
-    const unit = m[3];
-    if (unit === "k") v *= 1e3; else if (unit === "m") v *= 1e6; else if (unit === "b") v *= 1e9;
-    const money = !!m[1] || !!unit || m[2].includes(",") || m[2].includes(".");
-    if (!money && (v <= 31 || (v >= 2020 && v <= 2040))) continue; // dag of jaartal
-    if (Number.isFinite(v)) out.push(v);
-  }
-  return [...new Set(out)];
-}
-const sameNum = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.011, Math.abs(a) * 0.001);
-
-type KRow = {
-  ticker: string; title: string | null; yes_sub_title: string | null; rules_primary: string | null;
-  close_time: string | null; expected_expiration_time: string | null;
-};
-const kEnd = (k: KRow) => k.expected_expiration_time ?? k.close_time;
-const kText = (k: KRow) => `${k.title ?? ""} ${k.yes_sub_title ?? ""}`;
-
-/** Haalt Polymarket-markten op die binnen `days` dagen sluiten (top op volume, max 2 pagina's van 500). */
+/** Haalt Polymarket-markten op die binnen `days` dagen sluiten (top 500 op volume). */
 async function pmCandidates(days: number): Promise<NormMarket[]> {
   const now = Date.now();
   const endMax = new Date(now + days * 86400_000).toISOString();
   const endMin = new Date(now + 3600_000).toISOString();
-  const out: NormMarket[] = [];
-  for (const offset of [0, 500]) {
-    const raw = await gammaGet(`/markets?active=true&closed=false&limit=500&offset=${offset}&order=volume24hr&ascending=false` +
-      `&end_date_min=${endMin}&end_date_max=${endMax}`);
-    out.push(...raw.map(normalizeMarket).filter((m): m is NormMarket => !!m && !m.closed && !!m.yes_token_id && !!m.end_date));
-    if (raw.length < 500) break;
-  }
-  return out;
+  const raw = await gammaGet(`/markets?active=true&closed=false&limit=500&order=volume24hr&ascending=false` +
+    `&end_date_min=${endMin}&end_date_max=${endMax}`);
+  return raw.map(normalizeMarket).filter((m): m is NormMarket => !!m && !m.closed && !!m.yes_token_id && !!m.end_date);
 }
 
-/** Stap 1: kandidaat-koppelingen zoeken zonder AI. */
+/**
+ * Stap 1: kandidaat-koppelingen zoeken zonder AI. Het zware zoekwerk doet de database (zoekindex op Kalshi-markten);
+ * hier wordt alleen nagerekend: genoeg gedeelde woorden aan BEIDE kanten, en drempelbedragen moeten gelijk zijn.
+ */
 export async function findCandidates(db: SupabaseClient, days: number, agent: Agent): Promise<string> {
   const pm = await pmCandidates(days);
-  const until = new Date(Date.now() + days * 86400_000).toISOString();
-  const krows: KRow[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data } = await db.from("pm_kalshi_markets")
-      .select("ticker, title, yes_sub_title, rules_primary, close_time, expected_expiration_time")
-      .lte("close_time", new Date(Date.now() + (days + 14) * 86400_000).toISOString())
-      .order("ticker").range(from, from + 999);
-    krows.push(...((data ?? []) as KRow[]));
-    if (!data || data.length < 1000) break;
-  }
-  if (!pm.length || !krows.length) return `koppelen: ${pm.length} Polymarket, ${krows.length} Kalshi (te weinig data)`;
-  await agent.step(`Zoekt dezelfde markten: ${pm.length} Polymarket × ${krows.length} Kalshi`);
+  const { count } = await db.from("pm_kalshi_markets").select("ticker", { count: "exact", head: true });
+  if (!pm.length || !count) return `koppelen: ${pm.length} Polymarket, ${count ?? 0} Kalshi (te weinig data)`;
+  await agent.step(`Zoekt dezelfde markten: ${pm.length} Polymarket × ${count} Kalshi`);
 
-  // zeldzaamheid van woorden in de Kalshi-collectie
-  const kTok = krows.map((k) => tokensOf(kText(k)));
-  const kNum = krows.map((k) => numbersOf(kText(k)));
-  const df = new Map<string, number>();
-  for (const ts of kTok) for (const t of ts) df.set(t, (df.get(t) ?? 0) + 1);
-  const N = krows.length;
-  const idf = (t: string) => Math.log((N + 1) / ((df.get(t) ?? 0) + 1));
-  const index = new Map<string, number[]>();
-  kTok.forEach((ts, i) => { for (const t of ts) { if ((df.get(t) ?? 0) <= N * 0.03) { const l = index.get(t) ?? []; l.push(i); index.set(t, l); } } });
+  const items = pm.map((m) => {
+    const pt = tokensOf(`${m.question} ${m.outcome_yes !== "Yes" ? `${m.outcome_yes} ${m.outcome_no}` : ""}`);
+    return { m, pt, pn: numbersOf(m.question) };
+  }).filter((x) => x.pt.length >= 2);
+  const byId = new Map(items.map((x) => [x.m.id, x]));
 
-  const rows: Record<string, unknown>[] = [];
-  for (const m of pm) {
-    const text = `${m.question} ${m.outcome_yes !== "Yes" ? `${m.outcome_yes} ${m.outcome_no}` : ""}`;
-    const pt = tokensOf(text);
-    const pn = numbersOf(m.question);
-    const totalW = pt.reduce((a, t) => a + idf(t), 0);
-    if (totalW <= 0) continue;
-    const hits = new Map<number, number>();
-    for (const t of pt) for (const i of index.get(t) ?? []) hits.set(i, (hits.get(i) ?? 0) + 1);
-    const scored: { i: number; score: number }[] = [];
-    for (const [i, c] of hits) {
-      if (c < 2) continue;
-      const k = krows[i];
-      const ke = kEnd(k);
-      if (!ke || Math.abs(Date.parse(ke) - Date.parse(m.end_date!)) > 72 * 3600_000) continue;
-      // drempelbedragen moeten overeenkomen als beide er een noemen
-      if (pn.length && kNum[i].length && !pn.some((a) => kNum[i].some((b) => sameNum(a, b)))) continue;
-      const shared = pt.filter((t) => kTok[i].includes(t));
-      const score = shared.reduce((a, t) => a + idf(t), 0) / totalW;
-      if (score >= 0.45) scored.push({ i, score });
+  const best = new Map<string, { ticker: string; score: number; title: string; end: string }[]>();
+  for (let i = 0; i < items.length; i += 100) {
+    const chunk = items.slice(i, i + 100).map((x) => ({ id: x.m.id, q: x.pt.join(" | "), end: x.m.end_date }));
+    const { data, error } = await db.rpc("pm_kalshi_match", { items: chunk, max_hours: 72, per: 5 });
+    if (error) throw new Error(`zoekindex: ${error.message}`);
+    for (const r of (data ?? []) as { pm_id: string; ticker: string; title: string | null; yes_sub_title: string | null; search_text: string | null; end_ts: string }[]) {
+      const x = byId.get(r.pm_id);
+      if (!x) continue;
+      const kt = (r.search_text ?? "").split(" ").filter(Boolean);
+      const shared = x.pt.filter((t) => kt.includes(t));
+      if (shared.length < 2 || !kt.length) continue;
+      const score = (shared.length / x.pt.length + shared.length / kt.length) / 2;
+      if (score < 0.45) continue;
+      const kn = numbersOf(`${r.title ?? ""} ${r.yes_sub_title ?? ""}`);
+      if (x.pn.length && kn.length && !x.pn.some((a) => kn.some((b) => sameNum(a, b)))) continue; // ander drempelbedrag
+      const l = best.get(r.pm_id) ?? [];
+      l.push({ ticker: r.ticker, score, title: `${r.title ?? ""}${r.yes_sub_title ? ` — ${r.yes_sub_title}` : ""}`, end: r.end_ts });
+      best.set(r.pm_id, l);
     }
-    scored.sort((a, b) => b.score - a.score);
-    for (const { i, score } of scored.slice(0, 3)) {
-      const k = krows[i];
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (const [id, list] of best) {
+    const x = byId.get(id)!;
+    for (const c of list.sort((a, b) => b.score - a.score).slice(0, 3)) {
       rows.push({
-        polymarket_market_id: m.id, kalshi_market_id: k.ticker, matching_score: Math.round(score * 1000) / 1000,
-        pm_question: m.question, kalshi_title: `${k.title ?? ""}${k.yes_sub_title ? ` — ${k.yes_sub_title}` : ""}`.slice(0, 300),
-        pm_end: m.end_date, kalshi_close: kEnd(k),
+        polymarket_market_id: id, kalshi_market_id: c.ticker, matching_score: Math.round(c.score * 1000) / 1000,
+        pm_question: x.m.question, kalshi_title: c.title.slice(0, 300), pm_end: x.m.end_date, kalshi_close: c.end,
       });
     }
   }
@@ -139,7 +74,7 @@ export async function findCandidates(db: SupabaseClient, days: number, agent: Ag
     added += data?.length ?? 0;
   }
   if (added) await agent.log("xarb", `${added} nieuwe mogelijke koppelingen gevonden tussen Polymarket en Kalshi (nog te controleren)`);
-  return `koppelen: ${pm.length} Polymarket × ${krows.length} Kalshi → ${rows.length} kandidaten (${added} nieuw)`;
+  return `koppelen: ${pm.length} Polymarket × ${count} Kalshi → ${rows.length} kandidaten (${added} nieuw)`;
 }
 
 type Check = { ok: boolean; note: string };
@@ -184,11 +119,17 @@ export async function aiCheckCandidates(
   const ids = [...new Set(todo.map((c) => c.polymarket_market_id))];
   const pmRaw = (await gammaGet(`/markets?${ids.map((id) => `id=${id}`).join("&")}`)) as Record<string, any>[]; // eslint-disable-line @typescript-eslint/no-explicit-any
   const pmById = new Map(pmRaw.map((m) => [String(m.id), m]));
-  const { data: ks } = await db.from("pm_kalshi_markets").select("*").in("ticker", todo.map((c) => c.kalshi_market_id));
-  const kBy = new Map((ks ?? []).map((k) => [k.ticker as string, k]));
-  const { data: ser } = await db.from("pm_kalshi_series").select("ticker, settlement_sources")
-    .in("ticker", [...new Set((ks ?? []).map((k) => k.series_ticker).filter(Boolean))]);
-  const serBy = new Map((ser ?? []).map((x) => [x.ticker as string, x]));
+  // volledige Kalshi-regels live ophalen (worden niet in de database bewaard)
+  const ks = (await Promise.all(todo.map((c) => kalshiMarket(c.kalshi_market_id).catch(() => null))))
+    .filter(Boolean).map((m) => ({ ...m, series_ticker: seriesOf(m.event_ticker) }));
+  const kBy = new Map(ks.map((k) => [String(k.ticker), k]));
+  const serTickers = [...new Set(ks.map((k) => k.series_ticker).filter(Boolean))] as string[];
+  const { data: serKnown } = await db.from("pm_kalshi_series").select("ticker, settlement_sources").in("ticker", serTickers);
+  const serBy = new Map((serKnown ?? []).map((x) => [x.ticker as string, x]));
+  for (const t of serTickers.filter((t) => !serBy.has(t))) {
+    const row = await kalshiSeries(t).catch(() => null);
+    if (row) { await db.from("pm_kalshi_series").upsert(row, { onConflict: "ticker" }); serBy.set(t, row); }
+  }
 
   let ok = 0, rej = 0;
   for (const c of todo) {

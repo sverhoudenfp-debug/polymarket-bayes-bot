@@ -84,13 +84,15 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
   let passStart = cur?.find((c) => c.key === "kalshi_pass_start")?.value || null;
   if (!cursor) { passStart = iso(); await db.from("pm_private").upsert({ key: "kalshi_pass_start", value: passStart }); }
   let pages = 0, kept = 0, done = false;
-  while (deadline() > 60_000) {
+  // weinig pagina's per ronde: een edge function heeft maar ~2 s rekentijd (JSON verwerken kost rekentijd)
+  while (deadline() > 60_000 && pages < 4) {
     const { markets, cursor: next } = await kalshiMarketsPage(cursor);
     pages++;
     const rows = markets.map(kalshiRow).filter((r) => {
       const end = Date.parse(r.expected_expiration_time ?? r.close_time ?? "");
-      const quoted = (r.yes_ask !== null && r.yes_ask > 0 && r.yes_ask < 1) || (r.no_ask !== null && r.no_ask > 0 && r.no_ask < 1);
-      return Number.isFinite(end) && end > now() && end < horizon && quoted;
+      // alleen markten met een echte prijs aan beide kanten én handel in de laatste 24 uur
+      const quoted = r.yes_bid !== null && r.yes_bid > 0 && r.yes_ask !== null && r.yes_ask < 1;
+      return Number.isFinite(end) && end > now() && end < horizon && quoted && (r.volume_24h ?? 0) > 0;
     });
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from("pm_kalshi_markets").upsert(rows.slice(i, i + 500), { onConflict: "ticker" });
