@@ -384,6 +384,27 @@ Technisch:
 
 ---
 
+## 11b. Cross-platform arbitrage (Polymarket ↔ Kalshi)
+
+- **Aparte edge function `pm-xarb`** (code in `supabase/functions/pm-xarb/`): `index.ts` (router, locks), `kalshi.ts` (openbare Kalshi-API:
+  `/markets`, `/markets/orderbooks`, `/markets/{t}/orderbook`, `/series/{s}`), `text.ts` (tekst normaliseren), `xmatch.ts` (kandidaten via
+  Postgres-zoekindex `pm_kalshi_match()` + AI-contractcontrole met Sonnet), `xmath.ts` (pure rekenkern: kosten, orderboekdiepte, beslisregels,
+  IOC-simulatie; getest in `tests/xmath.test.ts`), `cross_arb.ts` (sync, scan, nep-uitvoering met state machine, afwikkeling), `settings.ts`
+  (wachtwoord-endpoint). `agent.ts`/`ai.ts`/`notify.ts`/`polymarket.ts` zijn kopieën uit pm-bot.
+- **Uitrollen**: het uitgerolde startbestand importeert de code van een vaste commit uit de openbare GitHub-repo (te groot om in één keer te uploaden).
+- **Supabase-limiet**: ~2 s rekentijd per aanroep → Kalshi (±58.000 open markten) wordt in stukjes van 4 pagina's per ronde gelezen; alleen markten
+  met prijzen aan beide kanten en handel in 24 uur, zonder regelteksten (die worden pas bij de AI-controle live opgehaald).
+- **Kosten**: Polymarket `feeSchedule {rate, exponent, takerOnly}` per markt (fee = C × rate × p × (1−p), 5 decimalen); Kalshi
+  `fee_type` quadratic* → roundUp(0.07 × M × C × P × (1−P)) op centen; flat/onbekend → afwijzen.
+- **Koppelingen**: status candidate → ai_checked (AI: alle 6 punten ok, zekerheid ≥ 90%, geen verschillen) → approved (alleen de eigenaar, via
+  `/instellingen`). Optioneel (standaard uit) `xa_allow_edge_case_diff`: in paper ook als alleen uitstel/afgelasting-regels verschillen (risicolabel).
+- **Uitvoering (paper)**: detected → validated → ready → leg_a_pending → leg_a_filled → (vertraging, vers orderboek) → leg_b_pending →
+  hedged / partially_filled (rest kant A teruggedraaid) / unhedged (open risico) / failed → settled. Dunste kant eerst; tweede poging op break-even;
+  unieke index voorkomt twee lopende groepen per kans; `pm_try_lock` voorkomt dubbele runs.
+- **Tabellen**: `pm_kalshi_markets`, `pm_kalshi_series`, `pm_cross_markets`, `pm_cross_prices` (6 uur bewaard), `pm_cross_opportunities`,
+  `pm_cross_execution`, `pm_cross_trades`, `pm_locks`, view `pm_cross_stats`. Migraties 008 en 009.
+- **AI-budget**: koppelcontroles ± $0,01 per stuk, eigen dagplafond `xa_ai_daily_usd` ($0,50) binnen het totale budget van $2.
+
 ## 12. Geschiedenis (belangrijkste stappen)
 
 1. Basis: markten volgen, nieuws, Haiku-inschatting, Bayes, paper trades, dashboard.
@@ -394,6 +415,7 @@ Technisch:
 6. Losser: drempel 8 → 5 punten, meer kortlopende markten.
 7. Vijf uitbreidingen: teamnamen-markten, arbitrage, koerssprongen, snelle ronde (2 min), Telegram.
 8. Leer-modus: drempel 2 punten, max $10 per trade, 40 open trades, meer markten; doel is veel nep-trades om snel te leren.
+9. Cross-platform arbitrage met Kalshi (aparte functie pm-xarb), beveiligde instellingenpagina.
 
 ## 13. Mogelijke volgende stappen
 

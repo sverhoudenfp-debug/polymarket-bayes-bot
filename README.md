@@ -86,3 +86,24 @@ Alles staat in de tabel `pm_settings` (één rij), aan te passen in de Supabase 
 - **Koerssprongen**: beweegt een prijs ≥ `jump_threshold` (5 punten) tussen twee metingen, dan zoekt de snelle ronde direct naar de oorzaak.
 - **Snelle ronde** (`?job=fast`, elke 2 min): verse prijzen + nieuws voor markten die binnen `fast_hours` (24u) sluiten of net sprongen.
 - **Telegram** (`?job=daily`, 14:07 UTC): melding bij elke trade en rekenfout, plus dagoverzicht. Zet secret `TELEGRAM_BOT_TOKEN` en stuur je bot één bericht; de chat wordt automatisch gevonden.
+
+## Cross-platform arbitrage (Polymarket ↔ Kalshi) — v13
+
+Aparte edge function **`pm-xarb`** (staat los van `pm-bot`, kan de nieuwsbot niet vertragen).
+De broncode staat in `supabase/functions/pm-xarb/`. Uitgerold wordt een klein startbestand dat de code
+op een **vaste commit** uit deze (openbare) repo laadt:
+`import "https://raw.githubusercontent.com/sverhoudenfp-debug/polymarket-bayes-bot/<commit>/supabase/functions/pm-xarb/index.ts"`.
+Nieuwe versie uitrollen = pushen en de commit-hash in dat startbestand aanpassen.
+
+| Job | Schema | Wat |
+|---|---|---|
+| `xsync` | elke 10 min (`3-59/10`) | Kalshi-markten (4 pagina's per ronde, hervatbaar), kosten per series, kandidaten zoeken (zoekindex in Postgres), AI-contractcontrole |
+| `xscan` | elke 2 min | verse orderboeken van gekoppelde markten, kansen berekenen, beslissen, nep-uitvoering |
+| `xsettle` | elk kwartier (`11-59/15`) | afwikkelen na de uitslag, verlopen kansen/koppelingen, opruimen |
+| `settings` | POST | instellingen + koppelingen goedkeuren vanaf `/instellingen` (wachtwoord = secret `DASHBOARD_PASSWORD`) |
+
+Belangrijkste regels (allemaal instelbaar, `xa_*` in `pm_settings`): max gecombineerde prijs $0,97, min netto ROI 1,5%,
+min $0,02 per paar, gelijke aantallen aan beide kanten, echte kosten (Polymarket `feeSchedule` uit de Gamma-API,
+Kalshi `fee_type`/`fee_multiplier` per series), onbekende kosten = geen trade, volledige orderboekdiepte, veiligheidsmarge,
+max slippage, max ouderdom prijzen, max verschil in einddatum, aparte noodstop. Koppelingen: tekst + database-zoekindex →
+AI legt contracten naast elkaar → alleen jij kunt "goedkeuren". Tests: `npx tsx tests/xmath.test.ts`.
