@@ -5,7 +5,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { Budget } from "./ai.ts";
 import { Agent, short } from "./agent.ts";
-import { esc, notify } from "./notify.ts";
+import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
@@ -566,5 +566,5 @@ export async function jobXDaily(db: SupabaseClient, s: S, agent: Agent): Promise
     `🌐 API's: ${apiLine}\n🤖 AI-kosten koppelcontroles: $${aiCost.toFixed(2)}`;
   const sent = await notify(db, !!s.telegram_enabled, html);
   await agent.log("xarb", `Dagoverzicht: ${(groups ?? []).length} nep-arbitrages, ${cnt(opps, "decision", "approved")} goedgekeurde kansen, resultaat ${pnl24 >= 0 ? "+" : "−"}$${Math.abs(pnl24).toFixed(2)}`);
-  return sent ? "dagoverzicht verstuurd" : "dagoverzicht niet verstuurd (Telegram uit of niet ingesteld)";
+  return sent ? "dagoverzicht verstuurd" : `dagoverzicht niet verstuurd: ${lastNotifyError}`;
 }

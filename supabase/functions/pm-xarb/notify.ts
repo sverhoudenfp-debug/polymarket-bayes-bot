@@ -23,23 +23,30 @@ async function chatId(db: SupabaseClient, token: string): Promise<string | null>
 }
 
 async function send(token: string, chat: string, html: string) {
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: chat, text: html.slice(0, 3900), parse_mode: "HTML", disable_web_page_preview: true }),
   });
+  if (!r.ok) throw new Error(`Telegram ${r.status}: ${(await r.text()).slice(0, 200)}`);
 }
+
+/** Reden waarom de laatste melding niet is verstuurd (voor het logboek). */
+export let lastNotifyError = "";
 
 /** Stuurt een Telegram-bericht (HTML). Doet niets als Telegram (nog) niet is ingesteld. */
 export async function notify(db: SupabaseClient, enabled: boolean, html: string): Promise<boolean> {
   const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
-  if (!enabled || !token) return false;
+  if (!enabled) { lastNotifyError = "Telegram staat uit in de instellingen"; return false; }
+  if (!token) { lastNotifyError = "secret TELEGRAM_BOT_TOKEN ontbreekt in deze functie"; return false; }
   try {
     const chat = await chatId(db, token);
-    if (!chat) return false;
+    if (!chat) { lastNotifyError = "chat niet gevonden"; return false; }
     await send(token, chat, html);
+    lastNotifyError = "";
     return true;
-  } catch {
+  } catch (e) {
+    lastNotifyError = String(e).slice(0, 200);
     return false;
   }
 }
