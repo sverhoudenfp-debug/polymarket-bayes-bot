@@ -1,0 +1,114 @@
+// Instellingen aanpassen vanaf het dashboard, beveiligd met een wachtwoord.
+// Het wachtwoord staat als secret DASHBOARD_PASSWORD in Supabase (nooit in de code of de database).
+// Alleen de velden in FIELDS mogen worden aangepast, binnen veilige grenzen. 'mode' (live) staat er bewust niet in.
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+
+type Field = { type: "bool" | "num" | "int"; min?: number; max?: number };
+export const FIELDS: Record<string, Field> = {
+  // algemeen / nieuwsbot
+  kill_switch: { type: "bool" },
+  telegram_enabled: { type: "bool" },
+  learning_enabled: { type: "bool" },
+  min_edge: { type: "num", min: 0.005, max: 0.5 },
+  max_stake_usd: { type: "num", min: 1, max: 1000 },
+  max_open_trades: { type: "int", min: 1, max: 200 },
+  daily_loss_limit_usd: { type: "num", min: 1, max: 10000 },
+  markets_to_watch: { type: "int", min: 5, max: 200 },
+  daily_ai_budget_usd: { type: "num", min: 0, max: 20 },
+  // interne arbitrage
+  arb_enabled: { type: "bool" },
+  arb_margin: { type: "num", min: 0, max: 0.5 },
+  arb_stake_usd: { type: "num", min: 1, max: 1000 },
+  // cross-platform arbitrage
+  xa_enabled: { type: "bool" },
+  xa_kill_switch: { type: "bool" },
+  xa_max_combined: { type: "num", min: 0.5, max: 0.999 },
+  xa_min_roi: { type: "num", min: 0, max: 0.5 },
+  xa_min_profit_per_pair: { type: "num", min: 0, max: 0.5 },
+  xa_safety_margin: { type: "num", min: 0, max: 0.2 },
+  xa_max_slippage: { type: "num", min: 0, max: 0.2 },
+  xa_min_pairs: { type: "num", min: 1, max: 100000 },
+  xa_max_group_usd: { type: "num", min: 1, max: 100000 },
+  xa_max_open_groups: { type: "int", min: 1, max: 100 },
+  xa_max_total_usd: { type: "num", min: 1, max: 1000000 },
+  xa_max_platform_usd: { type: "num", min: 1, max: 1000000 },
+  xa_daily_loss_limit_usd: { type: "num", min: 1, max: 100000 },
+  xa_max_price_age_sec: { type: "int", min: 5, max: 3600 },
+  xa_match_min_confidence: { type: "num", min: 0.5, max: 1 },
+  xa_max_days: { type: "num", min: 1, max: 365 },
+  xa_max_deadline_diff_hours: { type: "num", min: 0, max: 720 },
+  xa_paper_allow_ai_checked: { type: "bool" },
+  xa_sim_delay_ms: { type: "int", min: 0, max: 10000 },
+  xa_ai_checks_per_run: { type: "int", min: 0, max: 30 },
+};
+
+const CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-allow-headers": "content-type",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...CORS } });
+
+async function sha(s: string) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+}
+async function samePassword(a: string, b: string) {
+  const [x, y] = await Promise.all([sha(a), sha(b)]);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+export async function handleSettings(req: Request, db: SupabaseClient): Promise<Response> {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (req.method !== "POST") return json({ error: "alleen POST" }, 405);
+  const pw = Deno.env.get("DASHBOARD_PASSWORD");
+  if (!pw) return json({ error: "Er is nog geen wachtwoord ingesteld (secret DASHBOARD_PASSWORD in Supabase)." }, 503);
+  let body: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  try { body = await req.json(); } catch { return json({ error: "ongeldig verzoek" }, 400); }
+  if (typeof body.password !== "string" || !(await samePassword(body.password, pw))) {
+    await new Promise((r) => setTimeout(r, 1000)); // raden vertragen
+    return json({ error: "Wachtwoord klopt niet" }, 401);
+  }
+
+  if (body.action === "get") {
+    const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
+    const { data: pending } = await db.from("pm_cross_markets").select("*").eq("matching_status", "ai_checked")
+      .order("matching_confidence", { ascending: false }).limit(50);
+    return json({ settings: s, fields: FIELDS, pending: pending ?? [] });
+  }
+
+  if (body.action === "update") {
+    const patch: Record<string, unknown> = {};
+    const errors: string[] = [];
+    for (const [k, v] of Object.entries(body.patch ?? {})) {
+      const f = FIELDS[k];
+      if (!f) { errors.push(`${k}: niet aanpasbaar`); continue; }
+      if (f.type === "bool") { patch[k] = v === true || v === "true"; continue; }
+      const n = Number(v);
+      if (!Number.isFinite(n)) { errors.push(`${k}: geen getal`); continue; }
+      if ((f.min !== undefined && n < f.min) || (f.max !== undefined && n > f.max)) { errors.push(`${k}: moet tussen ${f.min} en ${f.max} liggen`); continue; }
+      patch[k] = f.type === "int" ? Math.round(n) : n;
+    }
+    if (errors.length) return json({ error: errors.join("; ") }, 400);
+    if (!Object.keys(patch).length) return json({ ok: true, changed: 0 });
+    const { error } = await db.from("pm_settings").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", 1);
+    if (error) return json({ error: error.message }, 500);
+    await db.from("pm_activity").insert({ job: "settings", kind: "info", text: `Instellingen aangepast via dashboard: ${Object.keys(patch).join(", ")}` });
+    return json({ ok: true, changed: Object.keys(patch).length });
+  }
+
+  if (body.action === "match") {
+    const id = Number(body.id);
+    const status = body.status === "approved" ? "approved" : body.status === "rejected" ? "rejected" : null;
+    if (!Number.isFinite(id) || !status) return json({ error: "ongeldige koppeling" }, 400);
+    const { data, error } = await db.from("pm_cross_markets")
+      .update({ matching_status: status, matching_reason: status === "approved" ? "Handmatig goedgekeurd door eigenaar" : "Handmatig afgekeurd door eigenaar", updated_at: new Date().toISOString() })
+      .eq("id", id).in("matching_status", ["ai_checked", "approved", "rejected"]).select("pm_question").single();
+    if (error) return json({ error: error.message }, 400);
+    await db.from("pm_activity").insert({ job: "settings", kind: "xarb", text: `Koppeling ${status === "approved" ? "goedgekeurd" : "afgekeurd"} door jou: ${String(data?.pm_question ?? "").slice(0, 120)}` });
+    return json({ ok: true });
+  }
+  return json({ error: "onbekende actie" }, 400);
+}

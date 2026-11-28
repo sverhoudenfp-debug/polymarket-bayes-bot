@@ -1,0 +1,59 @@
+// pm-xarb: cross-platform arbitrage (Polymarket ↔ Kalshi), apart van de nieuwsbot (pm-bot).
+//   ?job=xsync    -> Kalshi-markten, koppelingen zoeken + AI-contractcontrole   (elke 10 min)
+//   ?job=xscan    -> orderboeken, kansen, beslissen, nep-uitvoering             (elke 2 min)
+//   ?job=xsettle  -> afwikkelen na de uitslag, opruimen                         (elk kwartier)
+//   ?job=settings -> (POST, met wachtwoord) instellingen aanpassen vanaf het dashboard
+// agent.ts, ai.ts, notify.ts en polymarket.ts zijn kopieën uit pm-bot (elke functie wordt los uitgerold).
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { Budget } from "./ai.ts";
+import { Agent } from "./agent.ts";
+import { jobXScan, jobXSettle, jobXSync } from "./cross_arb.ts";
+import { handleSettings } from "./settings.ts";
+
+const LABEL: Record<string, string> = {
+  xsync: "Kalshi scannen en markten koppelen", xscan: "Cross-platform prijzen vergelijken", xsettle: "Cross-platform afwikkelen",
+};
+
+Deno.serve(async (req) => {
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+    auth: { persistSession: false },
+  });
+  const job = new URL(req.url).searchParams.get("job") ?? "";
+
+  // instellingen vanaf het dashboard: eigen beveiliging met wachtwoord
+  if (job === "settings") return await handleSettings(req, db);
+
+  const token = req.headers.get("x-cron-token");
+  const { data: secret } = await db.from("pm_private").select("value").eq("key", "cron_token").single();
+  if (!token || !secret || token !== secret.value) {
+    return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+  }
+  if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
+
+  // nooit twee keer dezelfde job tegelijk (idempotent)
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: 170 });
+  if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
+
+  const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
+  const budget = await Budget.load(db, Number(s.daily_ai_budget_usd), Number(s.deep_budget_share));
+  const agent = new Agent(db, job);
+  const t0 = Date.now();
+  const deadline = () => 115_000 - (Date.now() - t0);
+  let msg = "";
+  let ok = true;
+  try {
+    await agent.start(LABEL[job]);
+    if (job === "xsync") msg = await jobXSync(db, s, budget, agent, deadline);
+    else if (job === "xscan") msg = await jobXScan(db, s, agent);
+    else msg = await jobXSettle(db, s, agent);
+  } catch (e) {
+    ok = false;
+    msg = `FOUT: ${e instanceof Error ? e.message : JSON.stringify(e)}`;
+    await agent.log("error", `${LABEL[job]} mislukt: ${msg.slice(0, 200)}`);
+  } finally {
+    await db.from("pm_runs").insert({ job, ok, message: msg.slice(0, 4000) });
+    await agent.done();
+    await db.rpc("pm_unlock", { p_job: job });
+  }
+  return new Response(JSON.stringify({ [job]: msg }), { headers: { "content-type": "application/json" } });
+});
