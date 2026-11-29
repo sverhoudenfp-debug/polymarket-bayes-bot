@@ -515,3 +515,11 @@ a.tag:hover { color: var(--text); border-color: var(--text-2); }
 .w-checks li span { color: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
 @media (max-width: 900px) { .h-row summary { grid-template-columns: 50px 1fr 70px; } .h-legs, .h-pair, .h-win, .h-audit { display: none; } .w-checks li { grid-template-columns: 1fr; } .h-detail { padding-left: 14px; } .w-tiles { grid-template-columns: 1fr; } }
 .w-foot { color: var(--muted); font-size: 11.5px; text-align: center; max-width: 900px; margin: 4px auto 0; }
+.w-chart .target.fb { stroke: var(--amber); } .w-chart .ax.tgt.fb { fill: var(--amber); }
+.w-chart .zone.fb { fill: rgba(245,184,61,.06); }
+.lg.zone-f::before { height: 10px; background: rgba(245,184,61,.3); }
+.t-badge.tgt.fb { background: rgba(245,184,61,.2); }
+.w-ev.warn .w-ev-i { background: var(--amber-dim); color: var(--amber); }
+.w-embed { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg-2); }
+.w-embed .e-head { display: flex; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; }
+.w-embed iframe { display: block; width: 100%; height: 360px; border: 0; background: transparent; }

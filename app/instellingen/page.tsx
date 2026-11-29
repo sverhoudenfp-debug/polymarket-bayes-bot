@@ -12,13 +12,15 @@ type Meta = { label: string; help: string; unit: Unit };
 const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] = [
   {
     title: "BTC 5-minuten Up/Down (alleen Polymarket, alleen paper)",
-    note: "Koopt de goedkoopste kant bij de start, en de andere kant pas als het paar na kosten genoeg oplevert. Lukt dat niet, dan blijft de eerste aankoop ongedekt open.",
+    note: "Koopt de goedkoopste kant (40–60¢) bij de start, en de andere kant zodra UP + DOWN ≤ 95¢. Vanaf 3:00 mag dekken tot 98,5¢ (noodrem). Lukt ook dat niet, dan blijft de eerste aankoop ongedekt open.",
     fields: {
       btc5_enabled: { label: "Strategie aan", help: "Elke 5 minuten een nieuwe ronde.", unit: "bool" },
       btc5_kill_switch: { label: "Noodstop BTC 5-min", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
       btc5_stake_usd: { label: "Inzet eerste aankoop per ronde", help: "Standaard $10. De tweede kant koopt precies evenveel aandelen.", unit: "usd" },
-      btc5_min_net_per_pair: { label: "Minimale netto winst per paar", help: "Na kosten en veiligheidsmarge. Standaard 2¢ (≈ paar ≤ 95,5¢).", unit: "usd" },
-      btc5_safety_margin: { label: "Veiligheidsmarge per paar", help: "Extra buffer voor vertraging/slippage. Standaard 0,5¢.", unit: "usd" },
+      btc5_target_combined: { label: "Doel: UP + DOWN samen maximaal", help: "Vóór kosten. Normaal koopt de bot de 2e kant alleen als het paar hieronder blijft. Standaard 95¢.", unit: "cents" },
+      btc5_fallback_combined: { label: "Noodrem: UP + DOWN samen maximaal", help: "Na het noodrem-moment mag de bot tot deze grens dekken (klein verlies i.p.v. ongedekt). Standaard 98,5¢.", unit: "cents" },
+      btc5_fallback_after_sec: { label: "Noodrem vanaf", help: "Aantal seconden na de start van de ronde. Standaard 180 s (= 3:00).", unit: "sec" },
+      btc5_min_first_price: { label: "Min prijs eerste aankoop", help: "Niet instappen als de goedkoopste kant al goedkoper is (markt loopt al één kant op). Standaard 40¢.", unit: "cents" },
       btc5_max_first_price: { label: "Max prijs eerste aankoop", help: "Niet instappen als de goedkoopste kant al duurder is. Standaard 60¢.", unit: "cents" },
       btc5_entry_window_sec: { label: "Instapvenster", help: "Alleen in de eerste N seconden van een ronde de eerste kant kopen. Standaard 60 s.", unit: "sec" },
       btc5_stop_before_end_sec: { label: "Stop met wachten voor het einde", help: "Zoveel seconden voor het einde stopt de bot met zoeken naar de tweede kant. Standaard 10 s.", unit: "sec" },
