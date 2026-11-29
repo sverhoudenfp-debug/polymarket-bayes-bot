@@ -360,7 +360,8 @@ async function pmInfo(ids: string[]): Promise<Map<string, PmInfo>> {
 const SCREEN_SYSTEM =
   "You quickly decide whether two prediction-market contracts on different exchanges are about the SAME real-world event and outcome " +
   "(same match/teams, same date, same threshold, same measurement window). Ignore differences in cancellation/postponement handling " +
-  "and wording — those are checked later. Reply with ONLY a JSON object.";
+  "and wording — those are checked later. Do not explain your reasoning: reply with ONLY one compact JSON object " +
+  "(no markdown, no text before or after it) and keep \"reason\" under 20 words.";
 
 async function screenStep(db: SupabaseClient, s: S, budget: Budget, agent: Agent, st: Counts, cap: number, spent: { v: number }, deadline: () => number) {
   const { data: cands } = await queue(db, "gated", Number(s.xa_screens_per_run ?? 15));
@@ -370,7 +371,7 @@ async function screenStep(db: SupabaseClient, s: S, budget: Budget, agent: Agent
   await agent.step(`Snelle AI-check: ${cands.length} kandidaten`);
   for (const c of cands) {
     if (deadline() < 35_000) break;
-    if (spent.v + 0.003 > cap || !budget.canSpend(0.003)) { st.paused_budget = 1; break; }
+    if (spent.v + 0.006 > cap || !budget.canSpend(0.006)) { st.paused_budget = 1; break; }
     const p = info.get(c.polymarket_market_id), k = c.contract_validation?.kalshi;
     if (!p || !k) continue;
     const prompt = `POLYMARKET: ${p.question}
@@ -384,11 +385,16 @@ Return {"same_event": bool, "relation": "same" (Polymarket outcome 1 ⇔ Kalshi 
 "category": one of ${CATS.join("|")} (only if not the same), "reason": "max 20 words"}`;
     try {
       const { data, cost } = await askJson<{ same_event: boolean; relation: string; category: string; reason: string }>(db, budget, {
-        model: s.ai_model ?? "claude-haiku-5-5", purpose: "match_screen", system: SCREEN_SYSTEM, prompt, maxTokens: 450,
+        model: s.ai_model ?? "claude-haiku-5-5", purpose: "match_screen", system: SCREEN_SYSTEM, prompt, maxTokens: 1000,
       });
       spent.v += cost;
       await db.from("pm_cross_markets").update({ ai_cost: Number(c.ai_cost ?? 0) + cost }).eq("id", c.id);
-      if (!data) { await agent.log("error", "Snelle AI-check: antwoord was geen geldige JSON; kandidaat blijft in de wachtrij"); continue; }
+      if (!data) {
+        // achteraan in de rij, zodat één lastig paar niet elke ronde opnieuw budget kost
+        await db.from("pm_cross_markets").update({ queue_prio: Number(c.queue_prio ?? 1) + 1 }).eq("id", c.id);
+        await agent.log("error", "Snelle AI-check: antwoord was geen geldige JSON; kandidaat gaat achteraan in de wachtrij");
+        continue;
+      }
       if (data.same_event && (data.relation === "same" || data.relation === "opposite")) {
         ok++;
         await db.from("pm_cross_markets").update({ stage: "screened", relation: data.relation, updated_at: iso() }).eq("id", c.id);
