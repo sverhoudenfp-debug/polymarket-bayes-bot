@@ -32,7 +32,9 @@ function toPBook(b: Record<string, any>): PBook { // eslint-disable-line @typesc
   return {
     asks: lv(b.asks).sort((a, c) => a.price - c.price),
     bids: lv(b.bids).sort((a, c) => c.price - a.price),
-    ts: Number(b.timestamp) || now(),
+    // Ophaalmoment, niet b.timestamp: dat is het moment van de laatste WIJZIGING van het boek. In rustige markten
+    // is dat minuten oud terwijl de prijs wel actueel is; dan werd elke kans onterecht als "prijzen te oud" afgekeurd.
+    ts: now(),
     minOrder: Number(b.min_order_size) || 0,
     tick: Number(b.tick_size) || 0.01,
   };
