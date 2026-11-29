@@ -111,6 +111,7 @@ export function auditRound(r: any): Check[] {
   const out: Check[] = [];
   const add = (rule: string, ok: boolean, detail: string) => out.push({ rule, ok, detail });
   if (!r.first_side) return out;
+  if (!r.first_levels) return out; // rondes van vóór de controle-update: geen orderboekbewijs opgeslagen, dus niet te controleren
   const rate = Number(r.fee_rate ?? 0.05);
   const feeOf = (lv: Level[]) => lv.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
   const costOf = (lv: Level[]) => lv.reduce((a, l) => a + l.size * l.price, 0);
