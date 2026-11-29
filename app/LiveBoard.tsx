@@ -7,10 +7,16 @@ const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const W = 300_000;
 
 type Side = "up" | "down";
+export type Asset = "btc" | "eth" | "sol" | "xrp";
+const ASSETS: Asset[] = ["btc", "eth", "sol", "xrp"];
+const AS: Record<Asset, { n: string; full: string; icon: string; c: string }> = {
+  btc: { n: "BTC", full: "Bitcoin", icon: "₿", c: "#f7931a" }, eth: { n: "ETH", full: "Ethereum", icon: "Ξ", c: "#8c8cff" },
+  sol: { n: "SOL", full: "Solana", icon: "◎", c: "#14f195" }, xrp: { n: "XRP", full: "XRP", icon: "✕", c: "#9aa5b1" },
+};
 type Lv = { price: number; size: number };
 type Check = { rule: string; ok: boolean; detail: string };
 export type Round = {
-  id: number; slug: string; start_ts: string; end_ts: string; status: string; fee_rate: number | null;
+  id: number; slug: string; asset: Asset; start_ts: string; end_ts: string; status: string; fee_rate: number | null;
   first_side: Side | null; first_shares: number | null; first_avg: number | null; first_cost: number | null; first_fees: number | null; first_at: string | null;
   second_side: Side | null; second_shares: number | null; second_avg: number | null; second_cost: number | null; second_fees: number | null; second_at: string | null;
   combined_avg: number | null; net_expected: number | null; best_opp_seen: number | null; target_price: number | null;
@@ -20,6 +26,7 @@ export type Round = {
   note: string | null; audit: Check[] | null; updated_at: string;
 };
 export type Stats = {
+  reset_at: string; bankroll: number; balance: number; cash_free: number; fallback: number;
   rounds: number; skipped: number; entered: number; hedged: number; unhedged: number; waiting_second: number; settled: number;
   pnl: number; pnl_hedged: number; pnl_unhedged: number; wins: number; losses: number; invested_settled: number;
   expected_open: number; risk_open: number; avg_combined: number | null; rounds_24h: number; hedged_24h: number; pnl_24h: number;
@@ -27,8 +34,9 @@ export type Stats = {
 type Tick = { id: number; slug: string; ts: string; up_ask: number | null; down_ask: number | null; up_bid: number | null; down_bid: number | null };
 export type Cfg = {
   stake: number; minNet: number; safety: number; maxFirst: number; minFirst: number; entrySec: number; stopSec: number; enabled: boolean; kill: boolean;
-  target: number; fallback: number; fallbackSec: number;
+  target: number; fallback: number; fallbackSec: number; resetAt: string; bankroll: number;
 };
+export type AssetStat = { asset: Asset; entered: number; hedged: number; unhedged: number; pnl: number };
 
 async function get<T>(path: string): Promise<T | null> {
   try {
@@ -54,40 +62,54 @@ const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); retu
 const feeOf = (rate: number, p: number) => rate * p * (1 - p);
 
 // ---------------------------------------------------------------- hoofdcomponent
-export default function LiveBoard({ initialRounds, initialStats, cfg }: { initialRounds: Round[]; initialStats: Stats | null; cfg: Cfg }) {
+export default function LiveBoard({ initialRounds, initialStats, initialAssetStats, cfg }: { initialRounds: Round[]; initialStats: Stats | null; initialAssetStats: AssetStat[]; cfg: Cfg }) {
   const [rounds, setRounds] = useState<Round[]>(initialRounds);
   const [stats, setStats] = useState<Stats | null>(initialStats);
-  const [ticks, setTicks] = useState<Tick[]>([]);
+  const [astats, setAstats] = useState<AssetStat[]>(initialAssetStats);
+  const [ticks, setTicks] = useState<Record<string, Tick[]>>({});
   const [now, setNow] = useState(() => Date.now());
   const [online, setOnline] = useState(true);
-  const lastTick = useRef<{ slug: string; id: number }>({ slug: "", id: 0 });
+  const lastId = useRef(0);
+  const slugs = useRef<string[]>([]);
 
-  const cur = rounds[0];
-  // de lopende ronde (start ≤ nu < einde); anders de laatste
-  const live = useMemo(() => rounds.find((r) => Date.parse(r.start_ts) <= now && now < Date.parse(r.end_ts)) ?? cur, [rounds, now, cur]);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
 
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(t); }, []);
+  // per munt de lopende (of laatste) ronde
+  const liveBy = useMemo(() => {
+    const out = {} as Record<Asset, Round | undefined>;
+    for (const a of ASSETS) {
+      const mine = rounds.filter((r) => r.asset === a);
+      out[a] = mine.find((r) => Date.parse(r.start_ts) <= now && now < Date.parse(r.end_ts)) ?? mine[0];
+    }
+    return out;
+  }, [rounds, now]);
 
-  // snel: lopende ronde + nieuwe koersen
+  // snel: lopende rondes + nieuwe koersen (één verzoek voor alle munten)
   useEffect(() => {
     let stop = false;
+    const merge = (top: Round[]) => setRounds((prev) => {
+      const map = new Map(prev.map((r) => [r.id, r]));
+      for (const r of top) map.set(r.id, r);
+      return [...map.values()].sort((a, b) => Date.parse(b.start_ts) - Date.parse(a.start_ts)).slice(0, 200);
+    });
     const loop = async () => {
       while (!stop) {
-        const top = await get<Round[]>("pm_btc5_rounds?select=*&order=start_ts.desc&limit=3");
+        const top = await get<Round[]>("pm_btc5_rounds?select=*&order=start_ts.desc&limit=8");
         if (top) {
           setOnline(true);
-          setRounds((prev) => {
-            const map = new Map(prev.map((r) => [r.id, r]));
-            for (const r of top) map.set(r.id, r);
-            return [...map.values()].sort((a, b) => Date.parse(b.start_ts) - Date.parse(a.start_ts)).slice(0, 60);
-          });
-          const slug = top.find((r) => Date.parse(r.start_ts) <= Date.now() && Date.now() < Date.parse(r.end_ts))?.slug ?? top[0]?.slug;
-          if (slug) {
-            if (lastTick.current.slug !== slug) { lastTick.current = { slug, id: 0 }; setTicks([]); }
-            const nt = await get<Tick[]>(`pm_btc5_ticks?select=*&slug=eq.${slug}&id=gt.${lastTick.current.id}&order=id.asc&limit=400`);
+          merge(top);
+          const t = Date.now();
+          const cur = top.filter((r) => Date.parse(r.start_ts) <= t && t < Date.parse(r.end_ts)).map((r) => r.slug);
+          if (cur.join() !== slugs.current.join()) { slugs.current = cur; lastId.current = 0; setTicks({}); }
+          if (cur.length) {
+            const nt = await get<Tick[]>(`pm_btc5_ticks?select=*&slug=in.(${cur.join(",")})&id=gt.${lastId.current}&order=id.asc&limit=1000`);
             if (nt?.length) {
-              lastTick.current.id = nt[nt.length - 1].id;
-              setTicks((p) => (p.length && p[0].slug !== slug ? nt : [...p, ...nt]).slice(-500));
+              lastId.current = nt[nt.length - 1].id;
+              setTicks((p) => {
+                const n = { ...p };
+                for (const x of nt) n[x.slug] = [...(n[x.slug] ?? []), x].slice(-200);
+                return n;
+              });
             }
           }
         } else setOnline(false);
@@ -101,50 +123,64 @@ export default function LiveBoard({ initialRounds, initialStats, cfg }: { initia
   // traag: geschiedenis + totalen
   useEffect(() => {
     const t = setInterval(async () => {
-      const [rs, st] = await Promise.all([get<Round[]>("pm_btc5_rounds?select=*&order=start_ts.desc&limit=60"), get<Stats[]>("pm_btc5_stats?select=*")]);
-      if (rs) setRounds(rs);
+      const [rs, st, as] = await Promise.all([
+        get<Round[]>(`pm_btc5_rounds?select=*&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=start_ts.desc&limit=200`),
+        get<Stats[]>("pm_btc5_stats?select=*"), get<AssetStat[]>("pm_btc5_asset_stats?select=*"),
+      ]);
+      if (rs) setRounds((prev) => {
+        const map = new Map(rs.map((r) => [r.id, r]));
+        for (const r of prev) if (!map.has(r.id) && Date.parse(r.end_ts) > Date.now() - 60_000) map.set(r.id, r);
+        return [...map.values()].sort((a, b) => Date.parse(b.start_ts) - Date.parse(a.start_ts));
+      });
       if (st?.[0]) setStats(st[0]);
+      if (as) setAstats(as);
     }, 8000);
     return () => clearInterval(t);
-  }, []);
+  }, [cfg.resetAt]);
 
-  const lastT = ticks[ticks.length - 1];
-  const tickAge = lastT ? (now - Date.parse(lastT.ts)) / 1000 : null;
-  const botLive = cfg.enabled && !cfg.kill && tickAge !== null && tickAge < 20;
+  const anyTick = Object.values(ticks).flat().reduce((m, t) => Math.max(m, Date.parse(t.ts)), 0);
+  const botLive = cfg.enabled && !cfg.kill && anyTick > 0 && now - anyTick < 20_000;
+  const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
+  const start = Math.floor(now / W) * W, left = start + W - now;
 
   return (
     <>
       <header className="w-top">
         <div className="w-brand">
-          <span className="w-logo">₿</span>
-          <div><div className="w-title">BTC 5-MIN WORKSPACE</div><div className="w-sub">Polymarket · Bitcoin Up or Down · beide kanten onder $1</div></div>
+          <span className="w-logo">5m</span>
+          <div><div className="w-title">UP/DOWN WORKSPACE</div><div className="w-sub">Polymarket · BTC · ETH · SOL · XRP · beide kanten onder $1</div></div>
         </div>
         <div className="w-right">
-          <span className="w-pill paper">PAPER · nep-geld</span>
-          <span className={`w-pill ${botLive ? "ok" : cfg.kill ? "bad" : cfg.enabled ? "warn" : "bad"}`}>
-            <i className={`w-dot ${botLive ? "live" : ""}`} />{!cfg.enabled ? "UIT" : cfg.kill ? "NOODSTOP" : botLive ? "LIVE" : online ? "wacht op koers…" : "geen verbinding"}
+          <span className="w-pill paper">PAPER</span>
+          <span className={`w-pill fixed ${botLive ? "ok" : cfg.kill || !cfg.enabled ? "bad" : "warn"}`}>
+            <i className={`w-dot ${botLive ? "live" : ""}`} />{!cfg.enabled ? "UIT" : cfg.kill ? "NOODSTOP" : botLive ? "LIVE" : online ? "WACHT" : "OFFLINE"}
           </span>
-          {tickAge !== null ? <span className="w-pill">koers {tickAge < 2 ? "nu" : `${Math.round(tickAge)} s geleden`}</span> : null}
           <a className="w-pill link" href="/instellingen">⚙ instellingen</a>
         </div>
       </header>
 
       <main className="w-shell">
         <Kpis st={stats} />
-        <section className="w-grid">
-          <div className="w-col">
-            {live ? <LiveRound r={live} ticks={ticks.filter((t) => t.slug === live.slug)} now={now} cfg={cfg} /> : <div className="w-card w-empty">Nog geen ronde. De bot begint bij de eerstvolgende 5-minutenmarkt.</div>}
-          </div>
-          <div className="w-col side">
-            <Feed rounds={rounds} now={now} />
-            <Equity rounds={rounds} />
-            <RulesSummary rounds={rounds} />
-          </div>
+        <div className="w-timer">
+          <span>Ronde <b className="num">{et(new Date(start).toISOString())}–{et(new Date(start + W).toISOString())} ET</b> <span className="muted">({local(new Date(start).toISOString()).slice(0, 5)} jouw tijd)</span></span>
+          <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entrySec * 1000 / W) * 100}%` }} /><em className="fb" style={{ left: `${(cfg.fallbackSec * 1000 / W) * 100}%` }} /></div>
+          <b className="num w-left">{mmss(left)}</b>
+        </div>
+        <section className="w-assets">
+          {ASSETS.map((a) => {
+            const r = liveBy[a];
+            return r ? <LiveRound key={a} r={r} ticks={ticks[r.slug] ?? []} now={now} cfg={cfg} stat={astats.find((x) => x.asset === a)} />
+              : <div key={a} className="w-card w-empty">{AS[a].full}: nog geen ronde.</div>;
+          })}
         </section>
-        <History rounds={rounds} now={now} />
+        <section className="w-row3">
+          <Feed rounds={history} now={now} />
+          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} /></div>
+        </section>
+        <History rounds={history} now={now} />
         <p className="w-foot">
-          Koersen: Polymarket CLOB-orderboek (beste vraagprijs), elke ±2 s. Kosten: 5% × p × (1 − p) per aandeel, volgens het kostenschema van elke markt.
-          Uitslag: zoals Polymarket de markt afwikkelt (Chainlink BTC/USD). Alles is paper trading; er worden geen echte orders geplaatst.
+          Koersen: Polymarket CLOB-orderboek (beste vraagprijs), elke ±2 s. Kosten per markt volgens Polymarket: BTC 5% × p × (1 − p), ETH/SOL/XRP 1% × p × (1 − p) per aandeel.
+          Uitslag: zoals Polymarket de markt afwikkelt (Chainlink). Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
         </p>
       </main>
     </>
@@ -156,10 +192,10 @@ function Kpis({ st }: { st: Stats | null }) {
   const s = st ?? ({} as Stats);
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
   const items = [
+    { l: "Testsaldo", v: usd(N(s.balance ?? 1000)), c: cls(N(s.balance ?? 1000) - N(s.bankroll ?? 1000)), sub: `vrij ${usd(N(s.cash_free ?? 1000))} · start ${usd(N(s.bankroll ?? 1000))}${s.reset_at ? ` (${new Date(s.reset_at).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})` : ""}` },
     { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `gedekt ${usd(N(s.pnl_hedged), true)} · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
-    { l: "Laatste 24 uur", v: usd(N(s.pnl_24h), true), c: cls(N(s.pnl_24h)), sub: `${s.rounds_24h ?? 0} rondes · ${s.hedged_24h ?? 0} gedekt` },
     { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}%` : "–", c: "", sub: `${s.hedged ?? 0} van ${s.entered ?? 0} instappen` },
-    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: "", sub: "UP + DOWN, vóór kosten" },
+    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: "", sub: `UP + DOWN · ${s.fallback ?? 0}× via noodrem` },
     { l: "Open risico", v: usd(N(s.risk_open)), c: N(s.risk_open) > 0 ? "neg" : "", sub: `${s.unhedged ?? 0}× ongedekt in totaal` },
     { l: "ROI", v: roi === null ? "–" : `${(roi * 100).toFixed(2)}%`, c: cls(roi), sub: `${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
   ];
@@ -171,7 +207,7 @@ function Kpis({ st }: { st: Stats | null }) {
 }
 
 // ---------------------------------------------------------------- de lopende ronde
-function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: number; cfg: Cfg }) {
+function LiveRound({ r, ticks, now, cfg, stat }: { r: Round; ticks: Tick[]; now: number; cfg: Cfg; stat?: AssetStat }) {
   const start = Date.parse(r.start_ts), end = Date.parse(r.end_ts);
   const left = end - now, prog = Math.min(1, Math.max(0, (now - start) / W));
   const t = ticks[ticks.length - 1];
@@ -195,15 +231,16 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
   return (
     <div className={`w-card live st-${r.status}`}>
       <div className="lr-head">
-        <div>
-          <div className="lr-kicker">LOPENDE RONDE</div>
-          <div className="lr-title">Bitcoin Up or Down · {et(r.start_ts)}–{et(r.end_ts)} ET</div>
-          <div className="lr-sub">{local(r.start_ts).slice(0, 5)}–{local(r.end_ts).slice(0, 5)} jouw tijd · <a href={`https://polymarket.com/event/${r.slug}`} target="_blank" rel="noreferrer">bekijk op Polymarket ↗</a></div>
+        <div className="lr-asset">
+          <span className="a-icon" style={{ background: AS[r.asset ?? "btc"].c }}>{AS[r.asset ?? "btc"].icon}</span>
+          <div>
+            <div className="lr-title">{AS[r.asset ?? "btc"].full} <span className="muted">Up or Down</span></div>
+            <div className="lr-sub"><a href={`https://polymarket.com/event/${r.slug}`} target="_blank" rel="noreferrer">bekijk op Polymarket ↗</a> · fee {Math.round(rate * 100)}%</div>
+          </div>
         </div>
-        <div className="lr-clock">
-          <svg viewBox="0 0 44 44" className="ring"><circle cx="22" cy="22" r="19" className="ring-bg" /><circle cx="22" cy="22" r="19" className="ring-fg" style={{ strokeDashoffset: `${119.4 * prog}` }} /></svg>
-          <div className="lr-time num">{left > 0 ? mmss(left) : "0:00"}</div>
-          <div className="lr-tl">{left > 0 ? "nog" : "afgelopen"}</div>
+        <div className="lr-stat">
+          <b className={`num ${cls(stat?.pnl)}`}>{usd(N(stat?.pnl), true)}</b>
+          <span className="muted small">{stat?.hedged ?? 0}/{stat?.entered ?? 0} gedekt</span>
         </div>
       </div>
 
@@ -235,14 +272,10 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
       </div>
 
       <Chart ticks={ticks} r={r} now={now} cfg={cfg} />
-      <div className="w-embed">
-        <div className="e-head"><span>Polymarket live</span><span className="muted small">officiële embed van deze ronde</span></div>
-        <iframe key={r.slug} title="Polymarket" loading="lazy"
-          src={`https://embed.polymarket.com/market.html?market=${r.slug}&features=volume,chart&theme=dark`} />
-      </div>
 
       <div className="w-calc">
-        {r.status === "waiting" ? <div>De bot koopt in de eerste {cfg.entrySec} s de goedkoopste kant voor ±{usd(cfg.stake)}, alleen tussen {ct(cfg.minFirst, 0)} en {ct(cfg.maxFirst, 0)}. {r.note ? <span className="muted">Nu: {r.note}</span> : null}</div> : null}
+        {r.status === "waiting" ? <div className="w-note">Instap in de eerste {cfg.entrySec} s: goedkoopste kant, {ct(cfg.minFirst, 0)}–{ct(cfg.maxFirst, 0)}, ±{usd(cfg.stake)}.{r.note ? <span className="muted"> Nu: {r.note}</span> : null}</div> : null}
+        {r.status === "skipped" ? <div className="w-note muted">Overgeslagen: {r.note ?? "geen goede instap"}. Volgende ronde over {mmss(Date.parse(r.end_ts) - now)}.</div> : null}
         {nowCalc ? (
           <div className="w-calcgrid">
             <div><span className="muted">1e kant</span><b className="num">{ct(r.first_avg)}</b></div>
@@ -274,7 +307,7 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
 // ---------------------------------------------------------------- grafiek
 function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; cfg: Cfg }) {
   const start = Date.parse(r.start_ts);
-  const Wd = 720, H = 220, P = { l: 38, r: 12, t: 12, b: 24 };
+  const Wd = 600, H = 190, P = { l: 34, r: 10, t: 12, b: 22 };
   const pts = ticks.filter((t) => t.up_ask !== null || t.down_ask !== null);
   const vals = pts.flatMap((t) => [t.up_ask, t.down_ask].filter((v): v is number => v !== null).map(Number));
   if (r.target_price) vals.push(Number(r.target_price));
@@ -326,7 +359,7 @@ type Ev = { k: string; at: string; icon: string; cls: string; text: string; sub?
 function Feed({ rounds, now }: { rounds: Round[]; now: number }) {
   const evs: Ev[] = [];
   for (const r of rounds) {
-    const tag = `${et(r.start_ts)} ET`;
+    const tag = `${AS[r.asset ?? "btc"].n} ${et(r.start_ts)} ET`;
     if (r.first_at) evs.push({ k: `${r.id}a`, at: r.first_at, icon: "①", cls: r.first_side!, text: `${r.first_shares} × ${SIDE[r.first_side!]} gekocht à ${ct(r.first_avg)}`, sub: `${tag} · ${usd(N(r.first_cost))} + ${usd(N(r.first_fees))} kosten` });
     if (r.second_at) evs.push({ k: `${r.id}b`, at: r.second_at, icon: "②", cls: r.hedge_mode === "fallback" ? "warn" : "ok", text: `${r.hedge_mode === "fallback" ? "Gedekt via noodrem" : "Gedekt"}: ${SIDE[r.second_side!]} à ${ct(r.second_avg)} → paar ${ct(r.combined_avg)}`, sub: `${tag} · verwacht ${usd(N(r.net_expected) + N(r.safety_used) * N(r.first_shares), true)}` });
     if (r.status === "unhedged" || (r.status === "settled" && r.was_hedged === false)) evs.push({ k: `${r.id}u`, at: r.updated_at && r.status === "unhedged" ? r.updated_at : r.end_ts, icon: "⚠", cls: "bad", text: `Ongedekt: ${SIDE[r.first_side!]} blijft open`, sub: tag });
@@ -400,7 +433,7 @@ function History({ rounds, now }: { rounds: Round[]; now: number }) {
           return (
             <details key={r.id} className={`h-row ${liveNow ? "now" : ""}`}>
               <summary>
-                <span className="num h-time">{et(r.start_ts)}</span>
+                <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset ?? "btc"].c }}>{AS[r.asset ?? "btc"].n}</i> {et(r.start_ts)}</span>
                 <span className={`w-pill ${c}`}>{liveNow ? "● " : ""}{t}</span>
                 <span className="h-legs small">{r.first_side ? `${r.first_shares} × ${SIDE[r.first_side]} ${ct(r.first_avg)}` : "–"}{r.second_side ? ` + ${SIDE[r.second_side]} ${ct(r.second_avg)}` : ""}</span>
                 <span className="num h-pair">{ct(r.combined_avg)}</span>

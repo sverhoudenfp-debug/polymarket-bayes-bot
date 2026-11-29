@@ -11,12 +11,13 @@ type Meta = { label: string; help: string; unit: Unit };
 
 const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] = [
   {
-    title: "BTC 5-minuten Up/Down (alleen Polymarket, alleen paper)",
+    title: "5-minuten Up/Down: BTC, ETH, SOL, XRP (alleen Polymarket, alleen paper)",
     note: "Koopt de goedkoopste kant (40–60¢) bij de start, en de andere kant zodra UP + DOWN ≤ 95¢. Vanaf 3:00 mag dekken tot 98,5¢ (noodrem). Lukt ook dat niet, dan blijft de eerste aankoop ongedekt open.",
     fields: {
       btc5_enabled: { label: "Strategie aan", help: "Elke 5 minuten een nieuwe ronde.", unit: "bool" },
       btc5_kill_switch: { label: "Noodstop BTC 5-min", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
-      btc5_stake_usd: { label: "Inzet eerste aankoop per ronde", help: "Standaard $10. De tweede kant koopt precies evenveel aandelen.", unit: "usd" },
+      btc5_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld. Is het vrije saldo lager dan de inzet, dan slaat de bot rondes over.", unit: "usd" },
+      btc5_stake_usd: { label: "Inzet eerste aankoop per ronde", help: "Per munt per ronde (4 munten = tot 4 × deze inzet per 5 minuten). Standaard $10. De tweede kant koopt precies evenveel aandelen.", unit: "usd" },
       btc5_target_combined: { label: "Doel: UP + DOWN samen maximaal", help: "Vóór kosten. Normaal koopt de bot de 2e kant alleen als het paar hieronder blijft. Standaard 95¢.", unit: "cents" },
       btc5_fallback_combined: { label: "Noodrem: UP + DOWN samen maximaal", help: "Na het noodrem-moment mag de bot tot deze grens dekken (klein verlies i.p.v. ongedekt). Standaard 98,5¢.", unit: "cents" },
       btc5_fallback_after_sec: { label: "Noodrem vanaf", help: "Aantal seconden na de start van de ronde. Standaard 180 s (= 3:00).", unit: "sec" },
