@@ -12,7 +12,8 @@ alter table public.pm_settings
 update public.pm_settings set btc5_bankroll = 1000, btc5_reset_at = now();
 
 -- totalen sinds de laatste reset (incl. saldo)
-create or replace view public.pm_btc5_stats with (security_invoker = on) as
+drop view if exists public.pm_btc5_stats;
+create view public.pm_btc5_stats with (security_invoker = on) as
 with st as (select coalesce(max(btc5_reset_at), '1970-01-01') as reset_at, coalesce(max(btc5_bankroll), 1000) as bankroll from public.pm_settings),
 r as (select x.* from public.pm_btc5_rounds x, st where x.start_ts >= st.reset_at)
 select
