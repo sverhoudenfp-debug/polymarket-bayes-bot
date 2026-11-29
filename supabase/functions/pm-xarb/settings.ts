@@ -26,6 +26,10 @@ export const FIELDS: Record<string, Field> = {
   btc5_min_net_per_pair: { type: "num", min: 0.005, max: 0.2 },
   btc5_safety_margin: { type: "num", min: 0, max: 0.05 },
   btc5_max_first_price: { type: "num", min: 0.3, max: 0.7 },
+  btc5_min_first_price: { type: "num", min: 0.05, max: 0.6 },
+  btc5_target_combined: { type: "num", min: 0.8, max: 0.99 },
+  btc5_fallback_combined: { type: "num", min: 0.9, max: 0.999 },
+  btc5_fallback_after_sec: { type: "int", min: 0, max: 290 },
   btc5_entry_window_sec: { type: "int", min: 5, max: 240 },
   btc5_stop_before_end_sec: { type: "int", min: 0, max: 120 },
   // cross-platform arbitrage

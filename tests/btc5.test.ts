@@ -4,7 +4,7 @@ import { auditRound, cfgOf, planFirst, planSecond, targetPrice } from "../supaba
 import type { FeeModel, Level } from "../supabase/functions/pm-xarb/xmath.ts";
 
 const FEE: FeeModel = { kind: "polymarket", rate: 0.05, exponent: 1 }; // feeSchedule van de echte BTC 5-min markt
-const C = cfgOf({}); // standaard: $10, netto ≥ 2¢ per paar, marge 0,5¢, max eerste prijs 60¢
+const C = cfgOf({}); // standaard: $10, doel ≤ 95¢, noodrem ≤ 98,5¢ na 3:00, eerste aankoop 40–60¢
 const L = (...xs: [number, number][]): Level[] => xs.map(([price, size]) => ({ price, size }));
 
 let passed = 0; const out: string[] = [];
@@ -24,19 +24,31 @@ t("Eerste aankoop: niet boven max 60¢", () => {
   const p = planFirst(L([0.65, 100]), L([0.66, 100]), FEE, C);
   assert.ok(!p.ok);
 });
-t("Jouw voorbeeld 50¢ + 48¢ = 98¢ → NIET kopen (na kosten verlies)", () => {
-  const q = planSecond(L([0.48, 500]), 20, 0.50 * 20, 0.05 * 0.5 * 0.5 * 20, FEE, C);
+t("Doel: 50¢ + 48¢ = 98¢ → NIET kopen in de normale fase", () => {
+  const q = planSecond(L([0.48, 500]), 20, 10, 0.25, FEE, C);
   assert.ok(!q.ok);
-  out.push(`    → ${q.reason}`);
 });
-t("50¢ + 45¢ = 95¢ → wel kopen (netto ≥ 2¢ per paar)", () => {
-  const q = planSecond(L([0.45, 500]), 20, 0.50 * 20, 0.05 * 0.5 * 0.5 * 20, FEE, C);
+t("Doel: 50¢ + 45¢ = 95¢ → wel kopen", () => {
+  const q = planSecond(L([0.45, 500]), 20, 10, 0.25, FEE, C);
   assert.ok(q.ok, q.reason);
-  out.push(`    → paar ${(q.combined! * 100).toFixed(1)}¢, netto $${q.net!.toFixed(2)} (${(q.perPair! * 100).toFixed(2)}¢ per paar)`);
+  out.push(`    → paar ${(q.combined! * 100).toFixed(1)}¢, netto na kosten $${(q.net! + 0.005 * 20).toFixed(2)}`);
 });
-t("Grens: 50¢ + 46¢ → net te weinig (1,6¢ < 2¢)", () => {
-  const q = planSecond(L([0.46, 500]), 20, 10, 0.25, FEE, C);
-  assert.ok(!q.ok);
+t("Doel: 50¢ + 46¢ = 96¢ → niet in de normale fase", () => {
+  assert.ok(!planSecond(L([0.46, 500]), 20, 10, 0.25, FEE, C).ok);
+});
+t("Noodrem (na 3:00): 50¢ + 48¢ = 98¢ → wel dekken, klein verlies i.p.v. $10 risico", () => {
+  const q = planSecond(L([0.48, 500]), 20, 10, 0.25, FEE, C, C.fallbackCombined);
+  assert.ok(q.ok);
+  const realNet = q.net! + 0.005 * 20;
+  assert.ok(realNet > -0.5 && realNet < 0, `netto ${realNet}`);
+  out.push(`    → netto na kosten ${realNet >= 0 ? "+" : "−"}$${Math.abs(realNet).toFixed(2)} (anders tot −$10,25)`);
+});
+t("Noodrem: 50¢ + 49¢ = 99¢ → ook dan niet", () => {
+  assert.ok(!planSecond(L([0.49, 500]), 20, 10, 0.25, FEE, C, C.fallbackCombined).ok);
+});
+t("Eerste aankoop niet onder 40¢ (markt loopt al één kant op)", () => {
+  const p = planFirst(L([0.37, 300]), L([0.64, 300]), FEE, C);
+  assert.ok(!p.ok); if (!p.ok) assert.match(p.reason, /onder min/);
 });
 t("Precies evenveel aandelen: te weinig aanbod → wachten, niet half kopen", () => {
   const q = planSecond(L([0.40, 12]), 20, 10, 0.25, FEE, C);
@@ -52,8 +64,9 @@ t("Kosten onbekend → nooit kopen", () => {
   assert.ok(!q.ok);
 });
 
-t("Doelprijs na UP à 50¢ (20 st.): 2e kant maximaal 45,0¢", () => {
-  assert.equal(targetPrice(20, 10, 0.25, FEE, C), 0.45);
+t("Doelprijs na UP à 50¢ (20 st.): 2e kant ≤ 45,0¢, noodrem ≤ 48,5¢", () => {
+  assert.equal(targetPrice(20, 10, 0.95), 0.45);
+  assert.equal(targetPrice(20, 10, 0.985), 0.485);
 });
 t("Rekenvoorbeeld 48¢ + 50¢ exact: kosten en netto", () => {
   // 20 × UP à 48¢ = $9,60, kosten 20×0,05×0,48×0,52 = $0,2496 ; 20 × DOWN à 50¢ = $10, kosten $0,25
@@ -67,7 +80,7 @@ const hedgedRound = {
   slug: "btc-updown-5m-1", status: "settled", was_hedged: true, fee_rate: 0.05, end_ts: "2026-11-29T18:50:00Z", second_at: "2026-11-29T18:45:43Z",
   first_side: "up", first_shares: 20, first_cost: 10, first_fees: 0.25, first_levels: [{ price: 0.5, size: 20 }],
   second_side: "down", second_shares: 20, second_cost: 8.8, second_fees: 0.2464, second_levels: [{ price: 0.44, size: 20 }],
-  min_net_used: 0.02, safety_used: 0.005, winner: "up", resolution: "UP 1 / DOWN 0", payout: 20, pnl: 0.7036,
+  min_net_used: 0.02, safety_used: 0.005, hedge_mode: "target", limit_used: 0.95, start_ts: "2026-11-29T18:45:00Z", winner: "up", resolution: "UP 1 / DOWN 0", payout: 20, pnl: 0.7036,
 };
 t("Regelcontrole: correcte gedekte ronde → alle regels groen", () => {
   const a = auditRound(hedgedRound);

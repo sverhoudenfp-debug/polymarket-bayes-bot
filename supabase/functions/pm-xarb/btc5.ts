@@ -3,8 +3,9 @@
 // Elke 5 minuten begint een nieuwe markt "Bitcoin Up or Down – hh:mm–hh:mm ET" (slug btc-updown-5m-<start-unix>).
 //   1. In het begin van de ronde koopt de bot de goedkoopste kant (UP of DOWN) voor ±$10 (instelbaar).
 //   2. Daarna volgt hij het orderboek van de andere kant.
-//   3. Zodra hij PRECIES evenveel aandelen van de andere kant kan kopen en het paar na kosten en veiligheidsmarge
-//      minstens $0,02 per paar oplevert (instelbaar), koopt hij die. Dan is de ronde "gedekt": één kant betaalt $1.
+//   3. Zodra hij PRECIES evenveel aandelen van de andere kant kan kopen en UP + DOWN samen ≤ 95¢ is (doel, instelbaar),
+//      koopt hij die. Vanaf 3:00 in de ronde geldt een noodrem: dekken mag dan tot 98,5¢ samen (klein verlies i.p.v.
+//      een volledig ongedekte inzet). Gedekt = één kant betaalt hoe dan ook $1.
 //   4. Lukt dat niet vóór het einde, dan staat de eerste aankoop als ONGEDEKT RISICO geregistreerd (koersrisico).
 //   5. Na de uitslag wordt alles afgewikkeld en de winst/het verlies vastgelegd.
 // Alleen echte, uitvoerbare ask-prijzen uit het orderboek; kosten = 5% × p × (1 − p) per aandeel (feeSchedule van de markt).
@@ -26,12 +27,15 @@ export const NL: Record<Side, string> = { up: "UP", down: "DOWN" };
 
 export type Cfg = {
   stakeUsd: number; minNetPerPair: number; safety: number; firstSide: "cheapest" | "up" | "down" | "alternate";
-  maxFirstPrice: number; slipTicks: number; minOrder: number; tick: number;
+  maxFirstPrice: number; minFirstPrice: number; slipTicks: number; minOrder: number; tick: number;
+  targetCombined: number; fallbackCombined: number; fallbackAfterSec: number;
 };
 export const cfgOf = (s: S, minOrder = 5, tick = 0.01): Cfg => ({
   stakeUsd: Number(s.btc5_stake_usd ?? 10), minNetPerPair: Number(s.btc5_min_net_per_pair ?? 0.02),
   safety: Number(s.btc5_safety_margin ?? 0.005), firstSide: (s.btc5_first_side ?? "cheapest") as Cfg["firstSide"],
-  maxFirstPrice: Number(s.btc5_max_first_price ?? 0.6), slipTicks: 1, minOrder, tick,
+  maxFirstPrice: Number(s.btc5_max_first_price ?? 0.6), minFirstPrice: Number(s.btc5_min_first_price ?? 0.4), slipTicks: 1, minOrder, tick,
+  targetCombined: Number(s.btc5_target_combined ?? 0.95), fallbackCombined: Number(s.btc5_fallback_combined ?? 0.985),
+  fallbackAfterSec: Number(s.btc5_fallback_after_sec ?? 180),
 });
 
 // ---------------------------------------------------------------- pure beslislogica (getest in tests/btc5.test.ts)
@@ -47,12 +51,14 @@ export function planFirst(up: Level[], down: Level[], fee: FeeModel, c: Cfg, alt
   const asks = side === "up" ? up : down, p0 = side === "up" ? bu : bd;
   if (!Number.isFinite(p0)) return { ok: false as const, reason: `geen aanbod voor ${NL[side]}` };
   if (p0 > c.maxFirstPrice) return { ok: false as const, reason: `${NL[side]} kost ${(p0 * 100).toFixed(0)}¢, boven max ${(c.maxFirstPrice * 100).toFixed(0)}¢` };
+  // te goedkoop = de markt loopt al één kant op; dan komt de andere kant zelden nog terug (vaak ongedekt verlies)
+  if (p0 < c.minFirstPrice) return { ok: false as const, reason: `${NL[side]} kost ${(p0 * 100).toFixed(0)}¢, onder min ${(c.minFirstPrice * 100).toFixed(0)}¢ (markt loopt al één kant op)` };
   const want = Math.floor(c.stakeUsd / p0);
   if (want < c.minOrder) return { ok: false as const, reason: `inzet te klein voor de minimale order (${c.minOrder} aandelen)` };
   const fill = simulateIOC(asks, want, p0 + c.slipTicks * c.tick, fee);
   if (fill.filled < c.minOrder || !fill.feesKnown) return { ok: false as const, reason: `te weinig aanbod rond ${(p0 * 100).toFixed(0)}¢` };
   const levels = usedLevels(asks, fill.filled, p0 + c.slipTicks * c.tick);
-  const target = targetPrice(fill.filled, fill.cost, fill.fees, fee, c);
+  const target = targetPrice(fill.filled, fill.cost, c.targetCombined);
   return { ok: true as const, side, shares: fill.filled, avg: r4(fill.avg), cost: r4(fill.cost), fees: r4(fill.fees), best: p0, oppBest: side === "up" ? bd : bu, levels, target };
 }
 
@@ -69,20 +75,17 @@ export function usedLevels(asks: Level[], qty: number, limit = 1): Level[] {
   return out;
 }
 
-/** Hoogste prijs (op 0,1¢) waartegen de andere kant gekocht mag worden, als alle aandelen op één prijsniveau liggen. */
-export function targetPrice(shares: number, firstCost: number, firstFees: number, fee: FeeModel, c: Cfg): number | null {
-  for (let q = 0.99; q >= 0.01; q = Math.round((q - 0.001) * 1000) / 1000) {
-    const t = planSecond([{ price: q, size: shares }], shares, firstCost, firstFees, fee, c);
-    if (t.ok) return q;
-  }
-  return null;
+/** Hoogste prijs (op 0,1¢) voor de andere kant, zodat UP + DOWN samen ≤ `maxCombined` blijft (vóór kosten). */
+export function targetPrice(shares: number, firstCost: number, maxCombined: number): number {
+  return Math.floor((maxCombined - firstCost / shares) * 1000 + 1e-9) / 1000;
 }
 
 /**
  * Tweede aankoop: PRECIES `shares` aandelen van de andere kant uit het orderboek.
- * Alleen als het hele paar na alle kosten en de veiligheidsmarge ≥ minNetPerPair per paar oplevert.
+ * Alleen als UP + DOWN samen (gemiddelde aankoopprijs, vóór kosten) ≤ `maxCombined`: 95¢ normaal, 98,5¢ als noodrem.
+ * De netto uitkomst ná kosten wordt altijd exact meegerekend en vastgelegd.
  */
-export function planSecond(asks: Level[], shares: number, firstCost: number, firstFees: number, fee: FeeModel, c: Cfg) {
+export function planSecond(asks: Level[], shares: number, firstCost: number, firstFees: number, fee: FeeModel, c: Cfg, maxCombined = c.targetCombined) {
   const sorted = [...asks].sort((a, b) => a.price - b.price);
   const avail = sorted.reduce((a, l) => a + l.size, 0);
   const best = sorted[0]?.price ?? Infinity;
@@ -92,10 +95,10 @@ export function planSecond(asks: Level[], shares: number, firstCost: number, fir
   const net = shares - firstCost - firstFees - t.cost - t.fees - c.safety * shares;
   const perPair = net / shares;
   const combined = (firstCost + t.cost) / shares;
-  const ok = perPair >= c.minNetPerPair - 1e-9;
+  const ok = combined <= maxCombined + 1e-9;
   return { ok, best, avg: r4(t.avg), cost: r4(t.cost), fees: r4(t.fees), worst: t.worst, perPair: r4(perPair), net: r4(net), combined: r4(combined),
     levels: usedLevels(sorted, shares),
-    reason: ok ? "" : `paar nu ${(combined * 100).toFixed(1)}¢ + kosten → netto ${(perPair * 100).toFixed(2)}¢ per paar (nodig ${(c.minNetPerPair * 100).toFixed(1)}¢)` };
+    reason: ok ? "" : `paar nu ${(combined * 100).toFixed(1)}¢, grens ${(maxCombined * 100).toFixed(1)}¢` };
 }
 
 // ---------------------------------------------------------------- regelcontrole per ronde
@@ -129,13 +132,17 @@ export function auditRound(r: any): Check[] {
     add("Kosten volgens Polymarket-formule (2e kant)", Math.abs(feeOf(l2) - Number(r.second_fees)) < 0.0002, `$${feeOf(l2).toFixed(5)}`);
     const n = Number(r.first_shares);
     const all = Number(r.first_cost) + Number(r.first_fees) + Number(r.second_cost) + Number(r.second_fees);
-    add("Paar onder $1 (incl. kosten)", all / n < 1, `${((all / n) * 100).toFixed(2)}¢ per paar`);
-    const perPair = (n - all - Number(r.safety_used ?? 0.005) * n) / n;
-    add("Winst na kosten ≥ drempel", perPair >= Number(r.min_net_used ?? 0.02) - 1e-9,
-      `${(perPair * 100).toFixed(2)}¢ per paar na marge (drempel ${(Number(r.min_net_used ?? 0.02) * 100).toFixed(1)}¢)`);
+    const gross = (Number(r.first_cost) + Number(r.second_cost)) / n;
+    const fb = r.hedge_mode === "fallback";
+    const limit = Number(r.limit_used ?? (fb ? 0.985 : 0.95));
+    add(fb ? "Noodrem: paar ≤ 98,5¢ en pas na 3:00" : "Paar ≤ doelprijs (vóór kosten)",
+      gross <= limit + 1e-9 && (!fb || Date.parse(r.second_at) - Date.parse(r.start_ts) >= Number(r.fallback_after_used ?? 180) * 1000 - 1),
+      `${(gross * 100).toFixed(2)}¢ ≤ ${(limit * 100).toFixed(1)}¢${fb ? ` · gekocht na ${Math.round((Date.parse(r.second_at) - Date.parse(r.start_ts)) / 1000)} s` : ""}`);
+    if (!fb) add("Paar onder $1 (incl. kosten)", all / n < 1, `${((all / n) * 100).toFixed(2)}¢ per paar`);
+    else add("Verlies beperkt", true, `incl. kosten ${((all / n) * 100).toFixed(2)}¢ per paar → max ${((all / n - 1) * n >= 0 ? "−" : "+")}$${Math.abs((all / n - 1) * n).toFixed(2)} i.p.v. $${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)} risico`);
     add("2e kant vóór het einde", Date.parse(r.second_at) < Date.parse(r.end_ts), `${Math.round((Date.parse(r.end_ts) - Date.parse(r.second_at)) / 1000)} s voor het einde`);
   } else if (r.status === "unhedged" || (r.status === "settled" && r.was_hedged === false)) {
-    add("Geen 2e aankoop zonder voldoende winst", true, `laagste prijs andere kant ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(1)}¢, doel ≤ ${r.target_price ? (Number(r.target_price) * 100).toFixed(1) + "¢" : "–"}`);
+    add("Geen 2e aankoop boven de grens", true, `laagste prijs andere kant ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(1)}¢; doel ≤ ${r.target_price ? (Number(r.target_price) * 100).toFixed(1) + "¢" : "–"}, noodrem ≤ ${r.fallback_price ? (Number(r.fallback_price) * 100).toFixed(1) + "¢" : "–"}`);
     add("Ongedekt risico geregistreerd", true, `$${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)} open tot de uitslag`);
   }
   if (r.status === "settled") {
@@ -259,6 +266,7 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
       status: "first_filled", first_side: p.side, first_shares: p.shares, first_avg: p.avg, first_cost: p.cost, first_fees: p.fees, first_at: iso(),
       best_opp_seen: r4(p.oppBest), note: null, fee_rate: m.fee.kind === "polymarket" ? m.fee.rate : 0, updated_at: iso(),
       first_levels: p.levels, target_price: p.target, min_net_used: c.minNetPerPair, safety_used: c.safety,
+      fallback_price: targetPrice(p.shares, p.cost, c.fallbackCombined), fallback_after_used: c.fallbackAfterSec,
       book_first: { up: (b.get(m.upToken)?.asks ?? []).slice(0, 5), down: (b.get(m.downToken)?.asks ?? []).slice(0, 5) },
     }).eq("id", r.id).eq("status", "waiting").select("id");
     if (!upd?.length) return null;
@@ -272,7 +280,11 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     const b = await books([m.upToken, m.downToken]);
     await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), "first_filled");
     const asks = b.get(opp === "up" ? m.upToken : m.downToken)?.asks ?? [];
-    const q = planSecond(asks, Number(r.first_shares), Number(r.first_cost), Number(r.first_fees), m.fee, c);
+    // doel 95¢; vanaf 3:00 noodrem tot 98,5¢ (beter een klein verlies dan de hele inzet ongedekt)
+    const fallback = nowMs - startMs >= c.fallbackAfterSec * 1000;
+    const limit = fallback ? c.fallbackCombined : c.targetCombined;
+    const q = planSecond(asks, Number(r.first_shares), Number(r.first_cost), Number(r.first_fees), m.fee, c, limit);
+    const isFallback = fallback && q.ok && (q.combined ?? 1) > c.targetCombined + 1e-9;
     const seen = Number.isFinite(q.best) ? Math.min(Number(r.best_opp_seen ?? 1), q.best) : Number(r.best_opp_seen ?? 1);
     if (!q.ok) {
       if (seen < Number(r.best_opp_seen ?? 1) - 1e-9) await db.from("pm_btc5_rounds").update({ best_opp_seen: r4(seen), note: q.reason, updated_at: iso() }).eq("id", r.id);
@@ -282,10 +294,11 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
       status: "hedged", second_side: opp, second_shares: Number(r.first_shares), second_avg: q.avg, second_cost: q.cost, second_fees: q.fees, second_at: iso(),
       combined_avg: q.combined, net_expected: q.net, best_opp_seen: r4(seen), note: null, updated_at: iso(),
       second_levels: q.levels, book_second: { [opp]: asks.slice(0, 5) },
+      hedge_mode: isFallback ? "fallback" : "target", limit_used: isFallback ? c.fallbackCombined : c.targetCombined,
     }).eq("id", r.id).eq("status", "first_filled").select("*");
     if (!upd?.length) return null;
     await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
-    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: GEDEKT — ${r.first_shares} × ${NL[opp]} à ${(q.avg * 100).toFixed(1)}¢. Paar ${(q.combined * 100).toFixed(1)}¢, verwacht netto +$${q.net.toFixed(2)} (${(q.perPair * 100).toFixed(1)}¢ per paar).`);
+    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: GEDEKT${isFallback ? " (noodrem)" : ""} — ${r.first_shares} × ${NL[opp]} à ${(q.avg! * 100).toFixed(1)}¢. Paar ${(q.combined! * 100).toFixed(1)}¢, verwacht netto ${q.net! >= 0 ? "+" : "−"}$${Math.abs(q.net!).toFixed(2)}.`);
     return `${hhmm(startMs)} gedekt (${(q.combined * 100).toFixed(1)}¢)`;
   }
   return null;
@@ -294,7 +307,7 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
 // deno-lint-ignore no-explicit-any
 async function markUnhedged(db: SupabaseClient, agent: Agent, r: any): Promise<string> {
   const { data: upd } = await db.from("pm_btc5_rounds").update({
-    status: "unhedged", note: `tweede kant niet onder de doelprijs gekomen (laagste ${NL[other(r.first_side)]}: ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(0)}¢)`, updated_at: iso(),
+    status: "unhedged", note: `tweede kant niet onder de noodrem-grens gekomen (laagste ${NL[other(r.first_side)]}: ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(0)}¢)`, updated_at: iso(),
   }).eq("id", r.id).eq("status", "first_filled").select("*");
   if (upd?.length) {
     await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
