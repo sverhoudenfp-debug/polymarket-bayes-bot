@@ -67,12 +67,14 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
   const [stats, setStats] = useState<Stats | null>(initialStats);
   const [astats, setAstats] = useState<AssetStat[]>(initialAssetStats);
   const [ticks, setTicks] = useState<Record<string, Tick[]>>({});
-  const [now, setNow] = useState(() => Date.now());
+  // pas na het laden in de browser de klok starten (voorkomt hydration-verschillen en een "sprong" bij openen)
+  const [now, setNow] = useState(0);
+  const [sel, setSel] = useState<Asset>("btc");
   const [online, setOnline] = useState(true);
   const lastId = useRef(0);
   const slugs = useRef<string[]>([]);
 
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
+  useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, []);
 
   // per munt de lopende (of laatste) ronde
   const liveBy = useMemo(() => {
@@ -143,12 +145,14 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
   const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
   const start = Math.floor(now / W) * W, left = start + W - now;
 
+  if (!now) return <div className="w-boot"><span className="w-logo">5m</span> Workspace laden…</div>;
+
   return (
     <>
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo">5m</span>
-          <div><div className="w-title">UP/DOWN WORKSPACE</div><div className="w-sub">Polymarket · BTC · ETH · SOL · XRP · beide kanten onder $1</div></div>
+          <div><div className="w-title">UP/DOWN WORKSPACE</div><div className="w-sub">Polymarket · BTC · ETH · SOL · XRP · <span className="hide-sm">beide kanten onder $1</span></div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER</span>
@@ -166,11 +170,24 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
           <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entrySec * 1000 / W) * 100}%` }} /><em className="fb" style={{ left: `${(cfg.fallbackSec * 1000 / W) * 100}%` }} /></div>
           <b className="num w-left">{mmss(left)}</b>
         </div>
+        <nav className="w-atabs" aria-label="Kies munt">
+          {ASSETS.map((a) => {
+            const r = liveBy[a], tk = r ? ticks[r.slug] ?? [] : [], t = tk[tk.length - 1];
+            const st = r?.status === "hedged" || (r?.status === "settled" && r.was_hedged) ? "ok" : r?.status === "first_filled" ? "warn" : r?.status === "unhedged" ? "bad" : "";
+            return (
+              <button key={a} className={`w-atab ${sel === a ? "on" : ""}`} onClick={() => setSel(a)}>
+                <span className="a-dot" style={{ background: AS[a].c }}>{AS[a].icon}</span>
+                <span className="a-name">{AS[a].n}<i className={`a-st ${st}`} /></span>
+                <span className="a-px num"><em className="pos">{t?.up_ask ? Math.round(Number(t.up_ask) * 100) : "–"}</em>/<em className="neg">{t?.down_ask ? Math.round(Number(t.down_ask) * 100) : "–"}</em></span>
+              </button>
+            );
+          })}
+        </nav>
         <section className="w-assets">
           {ASSETS.map((a) => {
             const r = liveBy[a];
-            return r ? <LiveRound key={a} r={r} ticks={ticks[r.slug] ?? []} now={now} cfg={cfg} stat={astats.find((x) => x.asset === a)} />
-              : <div key={a} className="w-card w-empty">{AS[a].full}: nog geen ronde.</div>;
+            return r ? <LiveRound key={a} sel={sel === a} r={r} ticks={ticks[r.slug] ?? []} now={now} cfg={cfg} stat={astats.find((x) => x.asset === a)} />
+              : <div key={a} className={`w-card w-empty ${sel === a ? "is-sel" : ""}`}>{AS[a].full}: nog geen ronde.</div>;
           })}
         </section>
         <section className="w-row3">
@@ -192,7 +209,7 @@ function Kpis({ st }: { st: Stats | null }) {
   const s = st ?? ({} as Stats);
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
   const items = [
-    { l: "Testsaldo", v: usd(N(s.balance ?? 1000)), c: cls(N(s.balance ?? 1000) - N(s.bankroll ?? 1000)), sub: `vrij ${usd(N(s.cash_free ?? 1000))} · start ${usd(N(s.bankroll ?? 1000))}${s.reset_at ? ` (${new Date(s.reset_at).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})` : ""}` },
+    { l: "Testsaldo", v: usd(N(s.balance ?? 1000)), c: cls(N(s.balance ?? 1000) - N(s.bankroll ?? 1000)), sub: `vrij ${usd(N(s.cash_free ?? 1000))} · start ${usd(N(s.bankroll ?? 1000))}` },
     { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `gedekt ${usd(N(s.pnl_hedged), true)} · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
     { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}%` : "–", c: "", sub: `${s.hedged ?? 0} van ${s.entered ?? 0} instappen` },
     { l: "Gem. paarprijs", v: ct(s.avg_combined), c: "", sub: `UP + DOWN · ${s.fallback ?? 0}× via noodrem` },
@@ -207,9 +224,9 @@ function Kpis({ st }: { st: Stats | null }) {
 }
 
 // ---------------------------------------------------------------- de lopende ronde
-function LiveRound({ r, ticks, now, cfg, stat }: { r: Round; ticks: Tick[]; now: number; cfg: Cfg; stat?: AssetStat }) {
+function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[]; now: number; cfg: Cfg; stat?: AssetStat; sel: boolean }) {
   const start = Date.parse(r.start_ts), end = Date.parse(r.end_ts);
-  const left = end - now, prog = Math.min(1, Math.max(0, (now - start) / W));
+  void end;
   const t = ticks[ticks.length - 1];
   const rate = N(r.fee_rate ?? 0.05) || 0.05;
   const first = r.first_side, opp = first ? other(first) : null;
@@ -229,7 +246,7 @@ function LiveRound({ r, ticks, now, cfg, stat }: { r: Round; ticks: Tick[]; now:
   const steps = ["Instap", `Wacht op ${opp ? SIDE[opp] : "2e kant"}`, r.status === "unhedged" || (r.status === "settled" && r.was_hedged === false) ? "Ongedekt" : "Gedekt", "Uitslag"];
 
   return (
-    <div className={`w-card live st-${r.status}`}>
+    <div className={`w-card live st-${r.status} ${sel ? "is-sel" : ""}`}>
       <div className="lr-head">
         <div className="lr-asset">
           <span className="a-icon" style={{ background: AS[r.asset ?? "btc"].c }}>{AS[r.asset ?? "btc"].icon}</span>
