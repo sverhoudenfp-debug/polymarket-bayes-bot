@@ -169,7 +169,7 @@ const queue = (db: SupabaseClient, stage: string | null, limit: number) => {
   // zodat het beperkte AI-budget naar de kandidaten gaat die het dichtst bij een echte kans zitten.
   // Dit verandert niets aan de regels: elk paar moet nog steeds volledig gevalideerd worden.
   const base = stage === null ? q.is("stage", null) : q.eq("stage", stage);
-  return (stage === null ? base : base.order("best_combined", { ascending: true, nullsFirst: false }))
+  return (stage === null ? base : base.order("queue_prio", { ascending: true, nullsFirst: false }))
     .order("matching_score", { ascending: false }).order("pm_end", { ascending: true }).limit(limit);
 };
 
@@ -212,7 +212,11 @@ async function pricePass(db: SupabaseClient, st: Counts, deadline: () => number)
     }
     const combos = r.relation === "opposite" ? [p.ya + k.ya, p.na + k.na] : [p.ya + k.na, p.na + k.ya];
     const best = Math.min(...combos.filter(Number.isFinite));
-    await db.from("pm_cross_markets").update({ best_combined: Number.isFinite(best) ? Math.round(best * 1e4) / 1e4 : null, price_at: iso() }).eq("id", r.id);
+    // Prioriteit: een echte kans ligt realistisch tussen ±80¢ en $1. Extreem lage combinaties (< 60¢) betekenen
+    // vrijwel altijd dat de twee markten NIET over dezelfde uitkomst gaan; die komen achteraan in de rij.
+    const bc = Number.isFinite(best) ? Math.round(best * 1e4) / 1e4 : null;
+    const prio = bc === null ? 9 : bc < 0.6 ? 2 + bc : bc;
+    await db.from("pm_cross_markets").update({ best_combined: bc, queue_prio: prio, price_at: iso() }).eq("id", r.id);
     n++;
   }
   Object.assign(st, { price_checked: n, price_expired: expired });
@@ -268,6 +272,14 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
         const mt = pmMatchTeams(pmi.get(String(c.polymarket_market_id))?.description ?? "");
         const missing = mt.filter((t) => !mentions(kText, t));
         if (mt.length === 2 && missing.length) gateNote = `Let op: ${missing.join(", ")} staat niet letterlijk in de Kalshi-regels (alias of andere wedstrijd?)`;
+      }
+      // keuzemarkten (Kalshi "Best AI … — Claude", "Top Netflix movie — Steps"): de JA-keuze moet in de Polymarket-vraag staan
+      if (!why && ["other", "tournament", "politics"].includes(type)) {
+        const ys = String(k.yes_sub_title ?? "");
+        const entity = (ys.match(/\b[A-Z][A-Za-z0-9'.-]{2,}/g) ?? []).filter((w) => !/^(Yes|No|Will|The|Above|Below|Before|After|Cut|Hike|Hold|Other|Team|Over|Under|Season|Series|Part|Limited)$/i.test(w));
+        if (entity.length && !entity.some((w) => mentions(`${c.pm_question ?? ""}`, w))) {
+          why = ["different_event", `Kalshi JA = "${ys}", dat staat niet in de Polymarket-vraag`];
+        }
       }
       // winnaarsmarkt: de Polymarket-ploeg moet de JA-ploeg van Kalshi zijn, niet de tegenstander (derby's!)
       if (!why && type === "winner" && teams.length === 1) {
