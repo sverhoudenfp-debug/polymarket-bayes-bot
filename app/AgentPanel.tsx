@@ -10,7 +10,7 @@ type Activity = { id: number; job: string; kind: string; text: string; url: stri
 type Status = { busy: boolean; job: string | null; step: string | null; started_at: string | null; updated_at: string };
 export type Today = { kalshi: number; matched: number; opps: number; approved: number; groups: number };
 // alleen activiteit van de cross-platform strategie tonen (oude nieuwsbot staat uit)
-const JOBS = "xsync,xscan,xsettle,xdaily,settings";
+const JOBS = "btc5,xsync,xscan,xsettle,xdaily,settings";
 
 const KIND_NL: Record<string, string> = {
   search: "scannen", news: "nieuws", check: "check", deep: "controle", trade: "trade",

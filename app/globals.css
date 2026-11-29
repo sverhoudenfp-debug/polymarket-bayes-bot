@@ -372,3 +372,6 @@ a.tag:hover { color: var(--text); border-color: var(--text-2); }
 .reason-row b { text-align: right; color: var(--text); }
 .funnel-rate { min-height: 15px; }
 .tag.exp { background: rgba(167, 139, 250, .14); color: #c4b5fd; border-color: rgba(167, 139, 250, .35); }
+.explain { padding: 12px 16px; color: var(--text-2); line-height: 1.55; }
+.explain p { margin: 0 0 8px; }
+.tag.warn { background: rgba(245, 158, 11, .14); color: #fbbf24; border-color: rgba(245, 158, 11, .35); }

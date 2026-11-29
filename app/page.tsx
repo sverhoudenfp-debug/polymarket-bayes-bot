@@ -7,15 +7,16 @@ import AutoRefresh from "./AutoRefresh";
 import {
   ago, cents, CAT_NL, cls, TrackCompare, type Discovery, Empty, HistoryTable, type MatchAi, type MatchStat, OpenTable, OppTable, PairsTable, Panel, pc, ReasonBars, usd, when,
 } from "./cross";
+import { Btc5Explain, Btc5Kpis, Btc5Rounds, lastRoundAgo, type Btc5Round, type Btc5Stats } from "./btc";
 
 export const dynamic = "force-dynamic";
 
-type Tab = "overzicht" | "kansen" | "posities" | "matching" | "systeem";
+type Tab = "btc5" | "overzicht" | "kansen" | "posities" | "matching" | "systeem";
 type Api = { platform: "polymarket" | "kalshi"; ok: boolean; error: string | null; checked_at: string; last_ok_at: string | null };
 type AiToday = { spent: number; deep_spent: number; calls: number; deep_calls: number };
-const X_JOBS = "xsync,xscan,xsettle,xdaily";
+const X_JOBS = "btc5,xsync,xscan,xsettle,xdaily";
 const JOB_NL: Record<string, string> = {
-  xsync: "Kalshi scannen & koppelen", xscan: "Prijzen vergelijken", xsettle: "Posities controleren", xdaily: "Dagoverzicht",
+  btc5: "BTC 5-min volgen & kopen", xsync: "Kalshi scannen & koppelen", xscan: "Prijzen vergelijken", xsettle: "Posities controleren", xdaily: "Dagoverzicht",
 };
 const OPEN = ["detected", "validated", "ready", "leg_a_pending", "leg_a_filled", "leg_b_pending", "hedged", "partially_filled", "unhedged"];
 
@@ -67,11 +68,11 @@ function ApiCard({ a, name }: { a?: Api; name: string }) {
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ tab?: string; cat?: string }> }) {
   const sp = await searchParams;
-  const tab: Tab = (["overzicht", "kansen", "posities", "matching", "systeem"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "overzicht";
+  const tab: Tab = (["btc5", "overzicht", "kansen", "posities", "matching", "systeem"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "btc5";
   const cat = sp.cat && /^[a-z_]+$/.test(sp.cat) ? sp.cat : undefined;
   const since = new Date(Date.now() - 30 * 60_000).toISOString();
 
-  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons, tracks, expPairs, queueTop] = await Promise.all([
+  const [settingsRows, statRows, apiRows, opps, execs, matched, rejected, runs, aiRows, discRows, matchStats, matchAi, reasons, tracks, expPairs, queueTop, btcStats, btcRounds] = await Promise.all([
     q<Settings>("pm_settings", "select=*"),
     q<CrossStats>("pm_cross_stats", "select=*"),
     q<Api>("pm_api_status", "select=*"),
@@ -88,6 +89,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
     q<TrackStat>("pm_cross_track_stats", "select=*"),
     q<CrossMarket>("pm_cross_markets", "select=*&matching_status=eq.experimental&order=updated_at.desc&limit=50"),
     q<CrossMarket>("pm_cross_markets", "select=id,pm_question,kalshi_title,stage,best_combined,price_at,pm_end&matching_status=eq.candidate&stage=in.(gated,screened)&order=queue_prio.asc.nullslast&limit=15"),
+    q<Btc5Stats>("pm_btc5_stats", "select=*"),
+    q<Btc5Round>("pm_btc5_rounds", `select=*&order=start_ts.desc&limit=${tab === "btc5" ? 60 : 1}`),
   ]);
   const s0 = () => settingsRows[0] ?? {};
   const disc = discRows[0];
@@ -121,10 +124,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
   const lastRun = runs[0];
   const recentFails = runs.filter((r) => !r.ok && Date.now() - Date.parse(r.created_at) < 3600_000).length;
   const apiDown = (apiPm && !apiPm.ok) || (apiK && !apiK.ok);
-  const state = !s.xa_enabled ? { t: "UIT", c: "bad" } : s.xa_kill_switch || s.kill_switch ? { t: "NOODSTOP", c: "bad" } : { t: "ACTIEF", c: "ok" };
+  const state = !s.btc5_enabled ? { t: "BTC 5-MIN UIT", c: "bad" } : s.btc5_kill_switch || s.kill_switch ? { t: "NOODSTOP", c: "bad" } : { t: "BTC 5-MIN ACTIEF", c: "ok" };
+  const bst = btcStats[0];
 
   const TABS: { id: Tab; label: string; badge?: string | number; warn?: boolean }[] = [
-    { id: "overzicht", label: "Overzicht" },
+    { id: "btc5", label: "BTC 5 min", badge: Number(bst?.waiting_second ?? 0) || undefined, warn: Number(bst?.risk_open ?? 0) > 0 },
+    { id: "overzicht", label: s.xa_enabled ? "Cross-platform" : "Cross-platform (uit)" },
     { id: "kansen", label: "Live kansen", badge: approvedNow.length || opps.length || undefined },
     { id: "posities", label: "Posities", badge: open.length || undefined, warn: unhedged.length > 0 },
     { id: "matching", label: "Matching", badge: (qNew + qGated + qScreened) || undefined },
@@ -143,7 +148,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
 
 
   let content: React.ReactNode;
-  if (tab === "overzicht") {
+  if (tab === "btc5") {
+    content = (<>
+      <Panel title="BTC 5-minuten Up/Down" accent="var(--amber)" hint={lastRoundAgo(btcRounds)}>
+        <Btc5Explain s={s} />
+      </Panel>
+      <Panel title="Rondes" accent="var(--blue)" count={btcRounds.length} hint="nieuwste eerst · tijden in ET (zoals op Polymarket)">
+        <Btc5Rounds list={btcRounds} />
+      </Panel>
+    </>);
+  } else if (tab === "overzicht") {
     content = (<>
       <section className="health">
         <ApiCard a={apiPm} name="Polymarket" />
@@ -288,7 +302,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
       </Panel>
     </>);
   } else {
-    const jobs = ["xsync", "xscan", "xsettle", "xdaily"];
+    const jobs = ["btc5", "xsync", "xscan", "xsettle", "xdaily"];
     const health = jobs.map((j) => {
       const list = runs.filter((r) => r.job === j);
       return { j, last: list[0], fails: list.filter((r) => !r.ok).length, total: list.length };
@@ -329,7 +343,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
       <header className="topbar">
         <div className="brand">
           <span className="logo">▲</span><span>BAYES</span><span className="slash">//</span><span>BOT</span>
-          <span className="muted brand-sub">polymarket ↔ kalshi arbitrage</span>
+          <span className="muted brand-sub">polymarket · btc 5-min up/down</span>
         </div>
         <div className="right">
           <span className="tag paper">PAPER</span>
@@ -358,18 +372,18 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ t
 
       <div className="shell">
         <main className="main">
-          <section className="kpis">
+          {tab === "btc5" ? <Btc5Kpis st={bst} /> : <section className="kpis">
             <div className="kpi"><div className="label">Netto resultaat</div><div className={`value ${cls(realized)}`}>{usd(realized, true)}</div><div className="sub">gerealiseerd · nog verwacht {usd(expected, true)}</div></div>
             <div className="kpi"><div className="label">Geïnvesteerd</div><div className="value">{usd(invested)}</div><div className="sub">totaal, incl. kosten</div></div>
             <div className="kpi"><div className="label">Netto ROI</div><div className={`value ${cls(roi)}`}>{roi === null ? "–" : pc(roi)}</div><div className="sub">over afgewikkelde combinaties</div></div>
             <div className="kpi"><div className="label">Uitgevoerd</div><div className="value">{st?.groups ?? 0}</div><div className="sub">{st?.success ?? 0} gelukt · {st?.failed ?? 0} mislukt/deels</div></div>
             <div className="kpi"><div className="label">Open posities</div><div className={`value ${unhedged.length ? "neg" : ""}`}>{open.length}</div><div className="sub">{unhedged.length ? `${unhedged.length} ongedekt` : "allemaal afgedekt"}</div></div>
             <div className="kpi"><div className="label">Gekoppeld</div><div className="value">{st?.matched ?? 0}</div><div className="sub">{st?.kalshi_markets ?? 0} Kalshi-markten · {st?.candidates ?? 0} te controleren</div></div>
-          </section>
+          </section>}
 
           <nav className="tabs">
             {TABS.map((t) => (
-              <Link key={t.id} href={t.id === "overzicht" ? "/" : `/?tab=${t.id}`} className={`tab ${tab === t.id ? "on" : ""} ${t.warn ? "warn" : ""}`}>
+              <Link key={t.id} href={t.id === "btc5" ? "/" : `/?tab=${t.id}`} className={`tab ${tab === t.id ? "on" : ""} ${t.warn ? "warn" : ""}`}>
                 {t.label}{t.badge !== undefined ? <span className="tbadge">{t.badge}</span> : null}
               </Link>
             ))}
