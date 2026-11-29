@@ -202,19 +202,19 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
         </div>
       </div>
 
-      <ol className="steps">
+      <ol className="w-steps">
         {phase === -1 ? <li className="on skip">Overgeslagen — {r.note ?? "geen goede instap"}</li> : steps.map((s, i) => (
           <li key={s} className={`${i < phase ? "done" : ""} ${i === phase ? "on" : ""} ${i === 2 && s === "Ongedekt" && phase >= 2 ? "bad" : ""}`}><span>{i + 1}</span>{s}</li>
         ))}
       </ol>
 
-      <div className="tiles">
+      <div className="w-tiles">
         {(["up", "down"] as Side[]).map((side) => {
           const ask = side === "up" ? t?.up_ask : t?.down_ask, bid = side === "up" ? t?.up_bid : t?.down_bid;
           const bought = r.first_side === side ? { n: r.first_shares, p: r.first_avg, at: r.first_at, k: "1e aankoop" } : r.second_side === side ? { n: r.second_shares, p: r.second_avg, at: r.second_at, k: "2e aankoop" } : null;
           const isTarget = opp === side && !r.second_side && r.status === "first_filled";
           return (
-            <div key={side} className={`tile ${side} ${bought ? "bought" : ""} ${isTarget ? "target" : ""}`}>
+            <div key={side} className={`w-tile ${side} ${bought ? "bought" : ""} ${isTarget ? "target" : ""}`}>
               <div className="t-top"><span className="t-side">{side === "up" ? "▲ UP" : "▼ DOWN"}</span><span className="t-bid num">bied {ct(bid)}</span></div>
               <div className="t-ask num" key={`${ask}`}>{ct(ask)}</div>
               <div className="t-lbl">beste koopprijs nu</div>
@@ -227,10 +227,10 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
 
       <Chart ticks={ticks} r={r} now={now} cfg={cfg} />
 
-      <div className="calc">
+      <div className="w-calc">
         {r.status === "waiting" ? <div>De bot koopt in de eerste {cfg.entrySec} s de goedkoopste kant voor ±{usd(cfg.stake)} (max {ct(cfg.maxFirst, 0)}). {r.note ? <span className="muted">Nu: {r.note}</span> : null}</div> : null}
         {nowCalc ? (
-          <div className="calc-grid">
+          <div className="w-calcgrid">
             <div><span className="muted">1e kant</span><b className="num">{ct(r.first_avg)}</b></div>
             <div className="op">+</div>
             <div><span className="muted">{SIDE[opp!]} nu</span><b className="num">{ct(nowCalc.q)}</b></div>
@@ -238,11 +238,11 @@ function LiveRound({ r, ticks, now, cfg }: { r: Round; ticks: Tick[]; now: numbe
             <div><span className="muted">paar</span><b className="num">{ct(nowCalc.combined)}</b></div>
             <div className="op">→</div>
             <div><span className="muted">netto per paar (na kosten + marge)</span><b className={`num ${nowCalc.perPair >= nowCalc.need ? "pos" : "neg"}`}>{(nowCalc.perPair * 100).toFixed(2)}¢</b></div>
-            <div className="meter"><i style={{ width: `${Math.max(0, Math.min(100, ((nowCalc.perPair + 0.05) / (nowCalc.need + 0.05)) * 100))}%` }} className={nowCalc.perPair >= nowCalc.need ? "ok" : ""} /><span>nodig: {(nowCalc.need * 100).toFixed(1)}¢</span></div>
+            <div className="w-meter"><i style={{ width: `${Math.max(0, Math.min(100, ((nowCalc.perPair + 0.05) / (nowCalc.need + 0.05)) * 100))}%` }} className={nowCalc.perPair >= nowCalc.need ? "ok" : ""} /><span>nodig: {(nowCalc.need * 100).toFixed(1)}¢</span></div>
           </div>
         ) : null}
         {r.second_side ? (
-          <div className="calc-grid done">
+          <div className="w-calcgrid done">
             <div><span className="muted">{SIDE[r.first_side!]}</span><b className="num">{ct(r.first_avg)}</b></div><div className="op">+</div>
             <div><span className="muted">{SIDE[r.second_side]}</span><b className="num">{ct(r.second_avg)}</b></div><div className="op">=</div>
             <div><span className="muted">paar</span><b className="num">{ct(r.combined_avg)}</b></div><div className="op">→</div>
@@ -278,7 +278,7 @@ function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; c
   };
   const opp = r.first_side ? other(r.first_side) : null;
   return (
-    <div className="chart">
+    <div className="w-chart">
       <svg viewBox={`0 0 ${Wd} ${H}`} preserveAspectRatio="none">
         <rect x={x(start)} y={P.t} width={x(start + cfg.entrySec * 1000) - x(start)} height={H - P.t - P.b} className="zone entry" />
         <rect x={x(start + W - cfg.stopSec * 1000)} y={P.t} width={x(start + W) - x(start + W - cfg.stopSec * 1000)} height={H - P.t - P.b} className="zone stop" />
@@ -292,7 +292,7 @@ function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; c
         {mark(r.first_at, r.first_avg, r.first_side, "①")}
         {mark(r.second_at, r.second_avg, r.second_side, "②")}
       </svg>
-      <div className="legend"><span className="lg up">UP koopprijs</span><span className="lg down">DOWN koopprijs</span><span className="lg zone-e">instapvenster</span><span className="lg zone-s">stopzone</span></div>
+      <div className="w-legend"><span className="lg up">UP koopprijs</span><span className="lg down">DOWN koopprijs</span><span className="lg zone-e">instapvenster</span><span className="lg zone-s">stopzone</span></div>
     </div>
   );
 }
@@ -311,12 +311,12 @@ function Feed({ rounds, now }: { rounds: Round[]; now: number }) {
   }
   evs.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return (
-    <div className="w-card feed">
+    <div className="w-card w-feed">
       <div className="c-head"><span>Live gebeurtenissen</span><span className="muted small">nieuwste boven</span></div>
       <ul>{evs.slice(0, 30).map((e) => (
-        <li key={e.k} className={`ev ${e.cls} ${now - Date.parse(e.at) < 15_000 ? "fresh" : ""}`}>
-          <span className="ev-i">{e.icon}</span>
-          <div><div className="ev-t">{e.text}</div><div className="ev-s">{local(e.at)} · {e.sub}</div></div>
+        <li key={e.k} className={`w-ev ${e.cls} ${now - Date.parse(e.at) < 15_000 ? "fresh" : ""}`}>
+          <span className="w-ev-i">{e.icon}</span>
+          <div><div className="w-ev-t">{e.text}</div><div className="w-ev-s">{local(e.at)} · {e.sub}</div></div>
         </li>
       ))}{!evs.length ? <li className="muted">Nog niets gebeurd.</li> : null}</ul>
     </div>
@@ -331,10 +331,10 @@ function Equity({ rounds }: { rounds: Round[] }) {
   return (
     <div className="w-card">
       <div className="c-head"><span>Resultaat over tijd</span><span className={`num ${cls(cum)}`}>{usd(cum, true)}</span></div>
-      {done.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="eq">
+      {done.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq">
         <line x1="0" x2={Wd} y1={y(0)} y2={y(0)} className="grid" />
-        <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`eq-a ${cum >= 0 ? "pos" : "neg"}`} />
-        <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`eq-l ${cum >= 0 ? "pos" : "neg"}`} />
+        <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`w-eq-a ${cum >= 0 ? "pos" : "neg"}`} />
+        <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`w-eq-l ${cum >= 0 ? "pos" : "neg"}`} />
       </svg>) : <div className="muted small pad">Nog geen afgewikkelde rondes in beeld.</div>}
       <div className="muted small pad">laatste {done.length} afgewikkelde rondes</div>
     </div>
@@ -347,7 +347,7 @@ function RulesSummary({ rounds }: { rounds: Round[] }) {
   const bad = all.filter((c) => !c.ok);
   const legacy = rounds.filter((r) => r.first_side && !r.audit?.length && ["hedged", "settled", "unhedged"].includes(r.status)).length;
   return (
-    <div className={`w-card rules ${bad.length ? "bad" : "ok"}`}>
+    <div className={`w-card w-rules ${bad.length ? "bad" : "ok"}`}>
       <div className="c-head"><span>Regelcontrole</span><span className={`w-pill ${bad.length ? "bad" : "ok"}`}>{bad.length ? `${bad.length} afwijking(en)` : "alles klopt"}</span></div>
       <div className="pad small">
         <b>{all.length - bad.length}/{all.length}</b> controles geslaagd over <b>{checked.length}</b> rondes: echte orderboekprijzen, kosten volgens de formule van Polymarket,
@@ -367,7 +367,7 @@ function History({ rounds, now }: { rounds: Round[]; now: number }) {
   return (
     <div className="w-card">
       <div className="c-head"><span>Alle rondes</span><span className="muted small">klik op een ronde voor het bewijs per regel</span></div>
-      <div className="hist">
+      <div className="w-hist">
         {rounds.map((r) => {
           const [t, c] = r.status === "settled" ? (r.was_hedged ? ["gedekt · afgewikkeld", "ok"] : ["ongedekt · afgewikkeld", "bad"]) : ST[r.status] ?? [r.status, ""];
           const a = r.audit ?? [], bad = a.filter((x) => !x.ok).length;
@@ -385,7 +385,7 @@ function History({ rounds, now }: { rounds: Round[]; now: number }) {
               </summary>
               <div className="h-detail">
                 {r.note ? <div className="muted small">{r.note}</div> : null}
-                {a.length ? <ul className="checks">{a.map((x, i) => <li key={i} className={x.ok ? "ok" : "bad"}><b>{x.ok ? "✓" : "✕"} {x.rule}</b><span>{x.detail}</span></li>)}</ul>
+                {a.length ? <ul className="w-checks">{a.map((x, i) => <li key={i} className={x.ok ? "ok" : "bad"}><b>{x.ok ? "✓" : "✕"} {x.rule}</b><span>{x.detail}</span></li>)}</ul>
                   : <div className="muted small">{r.first_side ? "Nog geen regelcontrole (wordt gedaan bij gedekt / ongedekt / afgewikkeld)." : "Geen aankoop in deze ronde."}</div>}
               </div>
             </details>
