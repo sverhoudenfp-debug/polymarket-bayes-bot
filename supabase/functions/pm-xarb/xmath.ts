@@ -181,7 +181,7 @@ export function decide(p: Plan, r: Rules, c: Context): string[] {
   if (p.combinedBest === null) out.push("Geen aanbod aan één van beide kanten");
   else if (p.combinedBest > r.maxCombined + 1e-12) out.push(`Gecombineerde prijs ${usd(p.combinedBest)} boven max ${usd(r.maxCombined)}`);
   if (p.feesKnown && p.combinedBest !== null && p.combinedBest <= r.maxCombined) {
-    if (!p.profitable) out.push("Te weinig aanbod tegen een winstgevende prijs (na kosten, veiligheidsmarge en max. slippage)");
+    if (!p.profitable) out.push("Na kosten, veiligheidsmarge en max. slippage blijft er geen winst over (te weinig aanbod tegen een winstgevende prijs)");
     else {
       if (p.net <= 0) out.push("Netto winst niet positief");
       if (p.roi < r.minRoi) out.push(`Netto ROI ${pc(p.roi)} onder minimum ${pc(r.minRoi)}`);
