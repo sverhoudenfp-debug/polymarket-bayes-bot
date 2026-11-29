@@ -331,7 +331,7 @@ function Equity({ rounds }: { rounds: Round[] }) {
   return (
     <div className="w-card">
       <div className="c-head"><span>Resultaat over tijd</span><span className={`num ${cls(cum)}`}>{usd(cum, true)}</span></div>
-      {done.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq">
+      {done.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq" preserveAspectRatio="none">
         <line x1="0" x2={Wd} y1={y(0)} y2={y(0)} className="grid" />
         <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`w-eq-a ${cum >= 0 ? "pos" : "neg"}`} />
         <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`w-eq-l ${cum >= 0 ? "pos" : "neg"}`} />
