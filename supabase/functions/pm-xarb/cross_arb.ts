@@ -142,11 +142,11 @@ export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: 
 
 // ---------------------------------------------------------------- SCAN
 
-type Leg = {
+export type Leg = {
   platform: "polymarket" | "kalshi"; marketId: string; side: "yes" | "no";
   asks: Level[]; bids: Level[]; fee: FeeModel; token?: string; minOrder: number;
 };
-type Strategy = { name: string; a: Leg; b: Leg; key: string; internal: boolean };
+export type Strategy = { name: string; a: Leg; b: Leg; key: string; internal: boolean };
 
 const rulesOf = (s: S): Rules => ({
   maxCombined: Number(s.xa_max_combined), minRoi: Number(s.xa_min_roi), minProfitPerPair: Number(s.xa_min_profit_per_pair),
@@ -362,7 +362,7 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
 // ---------------------------------------------------------------- NEP-UITVOERING (state machine)
 
 type Track = "strict" | "experimental";
-type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number; track: Track };
+export type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number; track: Track };
 const RISK_LABEL = "EXPERIMENTEEL: uitzonderingsregels (uitstel/afgelasting) verschillen — geen gegarandeerde arbitrage";
 
 // De limieten gelden per strategie apart: experimentele groepen gebruiken nooit de ruimte van Strict (en andersom).
@@ -397,7 +397,7 @@ async function freshAsks(l: Leg): Promise<{ asks: Level[]; bids: Level[] }> {
   return { asks: b.asks, bids: b.bids };
 }
 
-async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): Promise<string> {
+export async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): Promise<string> {
   const { st, plan } = x;
   const exp = x.track === "experimental";
   const block = await limitsBlock(db, s, plan, st, x.track);
