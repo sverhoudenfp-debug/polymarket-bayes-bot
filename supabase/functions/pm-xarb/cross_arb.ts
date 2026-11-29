@@ -82,6 +82,7 @@ export async function setApi(db: SupabaseClient, platform: "polymarket" | "kalsh
 // ---------------------------------------------------------------- SYNC
 
 export async function jobXSync(db: SupabaseClient, s: S, budget: Budget, agent: Agent, deadline: () => number): Promise<string> {
+  if (!s.xa_enabled) return "cross-platform arbitrage staat uit (geen Kalshi-scan, geen AI-kosten)";
   const days = Number(s.xa_max_days ?? 30);
   const horizon = now() + days * 86400_000;
   const msgs: string[] = [];

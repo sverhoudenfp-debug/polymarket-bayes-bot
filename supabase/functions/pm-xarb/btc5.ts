@@ -1,0 +1,241 @@
+// BTC 5-minuten Up/Down — "beide kanten onder $1" (alleen Polymarket, ALTIJD paper).
+//
+// Elke 5 minuten begint een nieuwe markt "Bitcoin Up or Down – hh:mm–hh:mm ET" (slug btc-updown-5m-<start-unix>).
+//   1. In het begin van de ronde koopt de bot de goedkoopste kant (UP of DOWN) voor ±$10 (instelbaar).
+//   2. Daarna volgt hij het orderboek van de andere kant.
+//   3. Zodra hij PRECIES evenveel aandelen van de andere kant kan kopen en het paar na kosten en veiligheidsmarge
+//      minstens $0,02 per paar oplevert (instelbaar), koopt hij die. Dan is de ronde "gedekt": één kant betaalt $1.
+//   4. Lukt dat niet vóór het einde, dan staat de eerste aankoop als ONGEDEKT RISICO geregistreerd (koersrisico).
+//   5. Na de uitslag wordt alles afgewikkeld en de winst/het verlies vastgelegd.
+// Alleen echte, uitvoerbare ask-prijzen uit het orderboek; kosten = 5% × p × (1 − p) per aandeel (feeSchedule van de markt).
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { Agent } from "./agent.ts";
+import { gammaGet, parseArr } from "./polymarket.ts";
+import { FeeModel, Level, simulateIOC, takeFromBook } from "./xmath.ts";
+
+const CLOB = "https://clob.polymarket.com";
+const W = 300; // seconden per ronde
+// deno-lint-ignore no-explicit-any
+type S = Record<string, any>;
+type Side = "up" | "down";
+const iso = (ms = Date.now()) => new Date(ms).toISOString();
+const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const other = (x: Side): Side => (x === "up" ? "down" : "up");
+export const NL: Record<Side, string> = { up: "UP", down: "DOWN" };
+
+export type Cfg = {
+  stakeUsd: number; minNetPerPair: number; safety: number; firstSide: "cheapest" | "up" | "down" | "alternate";
+  maxFirstPrice: number; slipTicks: number; minOrder: number; tick: number;
+};
+export const cfgOf = (s: S, minOrder = 5, tick = 0.01): Cfg => ({
+  stakeUsd: Number(s.btc5_stake_usd ?? 10), minNetPerPair: Number(s.btc5_min_net_per_pair ?? 0.02),
+  safety: Number(s.btc5_safety_margin ?? 0.005), firstSide: (s.btc5_first_side ?? "cheapest") as Cfg["firstSide"],
+  maxFirstPrice: Number(s.btc5_max_first_price ?? 0.6), slipTicks: 1, minOrder, tick,
+});
+
+// ---------------------------------------------------------------- pure beslislogica (getest in tests/btc5.test.ts)
+
+/** Eerste aankoop: welke kant, hoeveel aandelen, tegen welke (uitvoerbare) prijzen. */
+export function planFirst(up: Level[], down: Level[], fee: FeeModel, c: Cfg, alternateLast?: Side | null) {
+  const best = (l: Level[]) => (l.length ? Math.min(...l.map((x) => x.price)) : Infinity);
+  const bu = best(up), bd = best(down);
+  let side: Side;
+  if (c.firstSide === "up" || c.firstSide === "down") side = c.firstSide;
+  else if (c.firstSide === "alternate") side = alternateLast ? other(alternateLast) : "up";
+  else side = bu <= bd ? "up" : "down";
+  const asks = side === "up" ? up : down, p0 = side === "up" ? bu : bd;
+  if (!Number.isFinite(p0)) return { ok: false as const, reason: `geen aanbod voor ${NL[side]}` };
+  if (p0 > c.maxFirstPrice) return { ok: false as const, reason: `${NL[side]} kost ${(p0 * 100).toFixed(0)}¢, boven max ${(c.maxFirstPrice * 100).toFixed(0)}¢` };
+  const want = Math.floor(c.stakeUsd / p0);
+  if (want < c.minOrder) return { ok: false as const, reason: `inzet te klein voor de minimale order (${c.minOrder} aandelen)` };
+  const fill = simulateIOC(asks, want, p0 + c.slipTicks * c.tick, fee);
+  if (fill.filled < c.minOrder || !fill.feesKnown) return { ok: false as const, reason: `te weinig aanbod rond ${(p0 * 100).toFixed(0)}¢` };
+  return { ok: true as const, side, shares: fill.filled, avg: r4(fill.avg), cost: r4(fill.cost), fees: r4(fill.fees), best: p0, oppBest: side === "up" ? bd : bu };
+}
+
+/**
+ * Tweede aankoop: PRECIES `shares` aandelen van de andere kant uit het orderboek.
+ * Alleen als het hele paar na alle kosten en de veiligheidsmarge ≥ minNetPerPair per paar oplevert.
+ */
+export function planSecond(asks: Level[], shares: number, firstCost: number, firstFees: number, fee: FeeModel, c: Cfg) {
+  const sorted = [...asks].sort((a, b) => a.price - b.price);
+  const avail = sorted.reduce((a, l) => a + l.size, 0);
+  const best = sorted[0]?.price ?? Infinity;
+  if (avail + 1e-9 < shares) return { ok: false as const, best, reason: `te weinig aanbod (${Math.floor(avail)} van ${shares})` };
+  const t = takeFromBook(sorted, shares, fee);
+  if (!t.feesKnown) return { ok: false as const, best, reason: "kosten onbekend" };
+  const net = shares - firstCost - firstFees - t.cost - t.fees - c.safety * shares;
+  const perPair = net / shares;
+  const combined = (firstCost + t.cost) / shares;
+  const ok = perPair >= c.minNetPerPair - 1e-9;
+  return { ok, best, avg: r4(t.avg), cost: r4(t.cost), fees: r4(t.fees), worst: t.worst, perPair: r4(perPair), net: r4(net), combined: r4(combined),
+    reason: ok ? "" : `paar nu ${(combined * 100).toFixed(1)}¢ + kosten → netto ${(perPair * 100).toFixed(2)}¢ per paar (nodig ${(c.minNetPerPair * 100).toFixed(1)}¢)` };
+}
+
+// ---------------------------------------------------------------- markt en orderboeken
+
+type Market = { id: string; slug: string; upToken: string; downToken: string; endTs: number; fee: FeeModel; minOrder: number; tick: number; question: string };
+
+async function loadMarket(startTs: number): Promise<Market | null> {
+  const slug = `btc-updown-5m-${startTs}`;
+  const res = await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`, { headers: { accept: "application/json" } });
+  if (!res.ok) throw new Error(`Gamma ${res.status}`);
+  const ev = (await res.json())?.[0];
+  const m = ev?.markets?.[0];
+  if (!m) return null;
+  const outs = parseArr(m.outcomes).map((x) => x.toLowerCase()), toks = parseArr(m.clobTokenIds);
+  const iu = outs.indexOf("up"), id = outs.indexOf("down");
+  if (iu < 0 || id < 0 || !toks[iu] || !toks[id]) return null;
+  const fs = typeof m.feeSchedule === "string" ? JSON.parse(m.feeSchedule) : m.feeSchedule;
+  const fee: FeeModel = m.feesEnabled === false ? { kind: "none", label: "geen kosten" }
+    : fs && Number.isFinite(Number(fs.rate)) ? { kind: "polymarket", rate: Number(fs.rate), exponent: Number(fs.exponent ?? 1) }
+    : { kind: "unknown", reason: "kostenschema ontbreekt" };
+  return { id: String(m.id), slug, upToken: toks[iu], downToken: toks[id], endTs: Date.parse(m.endDate) || (startTs + W) * 1000, fee,
+    minOrder: Number(m.orderMinSize) || 5, tick: Number(m.orderPriceMinTickSize) || 0.01, question: String(m.question ?? ev.title ?? slug) };
+}
+
+async function books(tokens: string[]): Promise<Map<string, Level[]>> {
+  const r = await fetch(`${CLOB}/books`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tokens.map((t) => ({ token_id: t }))) });
+  if (!r.ok) throw new Error(`Polymarket-orderboek ${r.status}`);
+  const out = new Map<string, Level[]>();
+  // deno-lint-ignore no-explicit-any
+  for (const b of (await r.json()) as any[]) {
+    out.set(String(b.asset_id), (b.asks ?? []).map((x: { price: string; size: string }) => ({ price: Number(x.price), size: Number(x.size) }))
+      .filter((l: Level) => l.size > 0 && l.price > 0 && l.price < 1).sort((a: Level, c: Level) => a.price - c.price));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- de taak (elke minuut, loopt ±55 s)
+
+export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
+  const settledMsg = await settle(db, agent);
+  if (!s.btc5_enabled) return `BTC 5-min staat uit. ${settledMsg}`;
+  if (s.kill_switch || s.btc5_kill_switch) return `noodstop staat aan. ${settledMsg}`;
+  const t0 = Date.now();
+  const market = new Map<number, Market | null>();
+  let polls = 0, events: string[] = [];
+  const entryWindow = Number(s.btc5_entry_window_sec ?? 60) * 1000;
+  const stopBefore = Number(s.btc5_stop_before_end_sec ?? 10) * 1000;
+
+  // rondes van vóór deze minuut die nog op de tweede kant wachten en voorbij zijn → ongedekt
+  const { data: stale } = await db.from("pm_btc5_rounds").select("*").eq("status", "first_filled").lt("end_ts", iso(Date.now() - stopBefore));
+  for (const r of stale ?? []) events.push(await markUnhedged(db, agent, r));
+
+  while (Date.now() - t0 < 54_000) {
+    polls++;
+    const nowMs = Date.now();
+    const startTs = Math.floor(nowMs / 1000 / W) * W;
+    try {
+      if (!market.has(startTs)) market.set(startTs, await loadMarket(startTs));
+      const m = market.get(startTs);
+      let { data: r } = await db.from("pm_btc5_rounds").select("*").eq("start_ts", iso(startTs * 1000)).maybeSingle();
+      if (!r) {
+        const ins = { slug: m?.slug ?? `btc-updown-5m-${startTs}`, start_ts: iso(startTs * 1000), end_ts: iso(m?.endTs ?? (startTs + W) * 1000),
+          market_id: m?.id ?? null, question: m?.question ?? null, status: m ? "waiting" : "skipped", note: m ? null : "markt niet gevonden op Polymarket" };
+        await db.from("pm_btc5_rounds").upsert(ins, { onConflict: "slug", ignoreDuplicates: true });
+        ({ data: r } = await db.from("pm_btc5_rounds").select("*").eq("start_ts", iso(startTs * 1000)).maybeSingle());
+      }
+      if (r && m) {
+        const ev = await tick(db, s, agent, r, m, nowMs, startTs * 1000, entryWindow, stopBefore);
+        if (ev) events.push(ev);
+      }
+    } catch (e) {
+      events.push(`fout: ${String(e).slice(0, 120)}`);
+      await sleep(3000);
+    }
+    await sleep(2000);
+  }
+  events = [...new Set(events)];
+  return `BTC 5-min: ${polls} prijscontroles${events.length ? ` · ${events.join(" · ")}` : ""}. ${settledMsg}`;
+}
+
+// deno-lint-ignore no-explicit-any
+async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, nowMs: number, startMs: number, entryWindow: number, stopBefore: number): Promise<string | null> {
+  const c = cfgOf(s, m.minOrder, m.tick);
+  if (r.status === "waiting") {
+    if (nowMs - startMs > entryWindow) {
+      await db.from("pm_btc5_rounds").update({ status: "skipped", note: r.note ?? `geen goede instap binnen ${entryWindow / 1000} s`, updated_at: iso() }).eq("id", r.id);
+      return `${hhmm(startMs)} overgeslagen`;
+    }
+    if (m.fee.kind === "unknown") return null;
+    const b = await books([m.upToken, m.downToken]);
+    const { data: prev } = await db.from("pm_btc5_rounds").select("first_side").not("first_side", "is", null).order("start_ts", { ascending: false }).limit(1).maybeSingle();
+    const p = planFirst(b.get(m.upToken) ?? [], b.get(m.downToken) ?? [], m.fee, c, prev?.first_side ?? null);
+    if (!p.ok) {
+      await db.from("pm_btc5_rounds").update({ note: p.reason, updated_at: iso() }).eq("id", r.id);
+      return null;
+    }
+    // alleen kopen als de ronde nog "waiting" is (twee gelijktijdige processen kunnen nooit dubbel kopen)
+    const { data: upd } = await db.from("pm_btc5_rounds").update({
+      status: "first_filled", first_side: p.side, first_shares: p.shares, first_avg: p.avg, first_cost: p.cost, first_fees: p.fees, first_at: iso(),
+      best_opp_seen: r4(p.oppBest), note: null, fee_rate: m.fee.kind === "polymarket" ? m.fee.rate : 0, updated_at: iso(),
+    }).eq("id", r.id).eq("status", "waiting").select("id");
+    if (!upd?.length) return null;
+    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: ${p.shares} × ${NL[p.side]} gekocht à ${(p.avg * 100).toFixed(1)}¢ ($${p.cost.toFixed(2)} + $${p.fees.toFixed(2)} kosten). Wacht op ${NL[other(p.side)]} voor een paar onder $1.`);
+    return `${hhmm(startMs)} ${NL[p.side]} gekocht`;
+  }
+  if (r.status === "first_filled") {
+    const end = Date.parse(r.end_ts);
+    if (nowMs > end - stopBefore) return await markUnhedged(db, agent, r);
+    const opp = other(r.first_side as Side);
+    const b = await books([opp === "up" ? m.upToken : m.downToken]);
+    const asks = b.get(opp === "up" ? m.upToken : m.downToken) ?? [];
+    const q = planSecond(asks, Number(r.first_shares), Number(r.first_cost), Number(r.first_fees), m.fee, c);
+    const seen = Number.isFinite(q.best) ? Math.min(Number(r.best_opp_seen ?? 1), q.best) : Number(r.best_opp_seen ?? 1);
+    if (!q.ok) {
+      if (seen < Number(r.best_opp_seen ?? 1) - 1e-9) await db.from("pm_btc5_rounds").update({ best_opp_seen: r4(seen), note: q.reason, updated_at: iso() }).eq("id", r.id);
+      return null;
+    }
+    const { data: upd } = await db.from("pm_btc5_rounds").update({
+      status: "hedged", second_side: opp, second_shares: Number(r.first_shares), second_avg: q.avg, second_cost: q.cost, second_fees: q.fees, second_at: iso(),
+      combined_avg: q.combined, net_expected: q.net, best_opp_seen: r4(seen), note: null, updated_at: iso(),
+    }).eq("id", r.id).eq("status", "first_filled").select("id");
+    if (!upd?.length) return null;
+    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: GEDEKT — ${r.first_shares} × ${NL[opp]} à ${(q.avg * 100).toFixed(1)}¢. Paar ${(q.combined * 100).toFixed(1)}¢, verwacht netto +$${q.net.toFixed(2)} (${(q.perPair * 100).toFixed(1)}¢ per paar).`);
+    return `${hhmm(startMs)} gedekt (${(q.combined * 100).toFixed(1)}¢)`;
+  }
+  return null;
+}
+
+// deno-lint-ignore no-explicit-any
+async function markUnhedged(db: SupabaseClient, agent: Agent, r: any): Promise<string> {
+  const { data: upd } = await db.from("pm_btc5_rounds").update({
+    status: "unhedged", note: `tweede kant niet onder de doelprijs gekomen (laagste ${NL[other(r.first_side)]}: ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(0)}¢)`, updated_at: iso(),
+  }).eq("id", r.id).eq("status", "first_filled").select("id");
+  if (upd?.length) {
+    await agent.log("error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))}: ONGEDEKT RISICO — ${r.first_shares} × ${NL[r.first_side as Side]} ($${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)}) blijft open tot de uitslag.`);
+  }
+  return `${hhmm(Date.parse(r.start_ts))} ongedekt`;
+}
+
+// ---------------------------------------------------------------- afwikkelen na de uitslag
+
+async function settle(db: SupabaseClient, agent: Agent): Promise<string> {
+  const { data: open } = await db.from("pm_btc5_rounds").select("*").in("status", ["hedged", "unhedged"])
+    .lt("end_ts", iso(Date.now() - 60_000)).order("end_ts", { ascending: true }).limit(12);
+  let n = 0;
+  for (const r of open ?? []) {
+    try {
+      const [mk] = await gammaGet(`/markets/${r.market_id}`);
+      if (!mk || !mk.closed) continue;
+      const outs = parseArr(mk.outcomes).map((x) => x.toLowerCase()), prices = parseArr(mk.outcomePrices).map(Number);
+      const wi = prices.findIndex((p) => p >= 0.99);
+      if (wi < 0 || !["up", "down"].includes(outs[wi])) continue;
+      const winner = outs[wi] as Side;
+      const cost = Number(r.first_cost) + Number(r.first_fees) + Number(r.second_cost ?? 0) + Number(r.second_fees ?? 0);
+      const payout = (r.first_side === winner ? Number(r.first_shares) : 0) + (r.second_side === winner ? Number(r.second_shares ?? 0) : 0);
+      const pnl = r4(payout - cost);
+      await db.from("pm_btc5_rounds").update({ status: "settled", was_hedged: r.status === "hedged", winner, payout, pnl, settled_at: iso(), updated_at: iso() })
+        .eq("id", r.id).in("status", ["hedged", "unhedged"]);
+      n++;
+      if (r.status === "unhedged") {
+        await agent.log(pnl >= 0 ? "trade" : "error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))} afgewikkeld (ongedekt): uitslag ${NL[winner]} → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
+      }
+    } catch { /* volgende keer opnieuw */ }
+  }
+  return n ? `${n} ronde(s) afgewikkeld.` : "";
+}
+
+const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) + " ET";

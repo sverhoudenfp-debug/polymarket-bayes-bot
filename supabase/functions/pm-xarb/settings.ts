@@ -19,6 +19,15 @@ export const FIELDS: Record<string, Field> = {
   arb_enabled: { type: "bool" },
   arb_margin: { type: "num", min: 0, max: 0.5 },
   arb_stake_usd: { type: "num", min: 1, max: 1000 },
+  // BTC 5-minuten Up/Down (alleen Polymarket, alleen paper)
+  btc5_enabled: { type: "bool" },
+  btc5_kill_switch: { type: "bool" },
+  btc5_stake_usd: { type: "num", min: 1, max: 500 },
+  btc5_min_net_per_pair: { type: "num", min: 0.005, max: 0.2 },
+  btc5_safety_margin: { type: "num", min: 0, max: 0.05 },
+  btc5_max_first_price: { type: "num", min: 0.3, max: 0.7 },
+  btc5_entry_window_sec: { type: "int", min: 5, max: 240 },
+  btc5_stop_before_end_sec: { type: "int", min: 0, max: 120 },
   // cross-platform arbitrage
   xa_enabled: { type: "bool" },
   xa_kill_switch: { type: "bool" },
