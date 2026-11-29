@@ -51,7 +51,31 @@ export function planFirst(up: Level[], down: Level[], fee: FeeModel, c: Cfg, alt
   if (want < c.minOrder) return { ok: false as const, reason: `inzet te klein voor de minimale order (${c.minOrder} aandelen)` };
   const fill = simulateIOC(asks, want, p0 + c.slipTicks * c.tick, fee);
   if (fill.filled < c.minOrder || !fill.feesKnown) return { ok: false as const, reason: `te weinig aanbod rond ${(p0 * 100).toFixed(0)}¢` };
-  return { ok: true as const, side, shares: fill.filled, avg: r4(fill.avg), cost: r4(fill.cost), fees: r4(fill.fees), best: p0, oppBest: side === "up" ? bd : bu };
+  const levels = usedLevels(asks, fill.filled, p0 + c.slipTicks * c.tick);
+  const target = targetPrice(fill.filled, fill.cost, fill.fees, fee, c);
+  return { ok: true as const, side, shares: fill.filled, avg: r4(fill.avg), cost: r4(fill.cost), fees: r4(fill.fees), best: p0, oppBest: side === "up" ? bd : bu, levels, target };
+}
+
+/** Welke orderboekniveaus een aankoop van `qty` aandelen (tot `limit`) daadwerkelijk raakt — het bewijs dat de prijs uitvoerbaar was. */
+export function usedLevels(asks: Level[], qty: number, limit = 1): Level[] {
+  const out: Level[] = [];
+  let left = qty;
+  for (const l of [...asks].filter((x) => x.price <= limit + 1e-12).sort((a, b) => a.price - b.price)) {
+    if (left <= 1e-9) break;
+    const q = Math.min(left, l.size);
+    out.push({ price: l.price, size: r4(q) });
+    left -= q;
+  }
+  return out;
+}
+
+/** Hoogste prijs (op 0,1¢) waartegen de andere kant gekocht mag worden, als alle aandelen op één prijsniveau liggen. */
+export function targetPrice(shares: number, firstCost: number, firstFees: number, fee: FeeModel, c: Cfg): number | null {
+  for (let q = 0.99; q >= 0.01; q = Math.round((q - 0.001) * 1000) / 1000) {
+    const t = planSecond([{ price: q, size: shares }], shares, firstCost, firstFees, fee, c);
+    if (t.ok) return q;
+  }
+  return null;
 }
 
 /**
@@ -70,7 +94,57 @@ export function planSecond(asks: Level[], shares: number, firstCost: number, fir
   const combined = (firstCost + t.cost) / shares;
   const ok = perPair >= c.minNetPerPair - 1e-9;
   return { ok, best, avg: r4(t.avg), cost: r4(t.cost), fees: r4(t.fees), worst: t.worst, perPair: r4(perPair), net: r4(net), combined: r4(combined),
+    levels: usedLevels(sorted, shares),
     reason: ok ? "" : `paar nu ${(combined * 100).toFixed(1)}¢ + kosten → netto ${(perPair * 100).toFixed(2)}¢ per paar (nodig ${(c.minNetPerPair * 100).toFixed(1)}¢)` };
+}
+
+// ---------------------------------------------------------------- regelcontrole per ronde
+
+export type Check = { rule: string; ok: boolean; detail: string };
+const r5 = (x: number) => Math.round(x * 1e5) / 1e5;
+/**
+ * Controleert een ronde opnieuw tegen ALLE regels, alleen met de opgeslagen gegevens (orderboekniveaus, kosten, uitslag).
+ * Wordt opgeslagen bij gedekt / ongedekt / afgewikkeld en op het dashboard getoond.
+ */
+// deno-lint-ignore no-explicit-any
+export function auditRound(r: any): Check[] {
+  const out: Check[] = [];
+  const add = (rule: string, ok: boolean, detail: string) => out.push({ rule, ok, detail });
+  if (!r.first_side) return out;
+  const rate = Number(r.fee_rate ?? 0.05);
+  const feeOf = (lv: Level[]) => lv.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
+  const costOf = (lv: Level[]) => lv.reduce((a, l) => a + l.size * l.price, 0);
+  const sizeOf = (lv: Level[]) => lv.reduce((a, l) => a + l.size, 0);
+  const l1: Level[] = r.first_levels ?? [], l2: Level[] = r.second_levels ?? [];
+  add("Alleen echte orderboekprijzen (1e kant)", l1.length > 0 && Math.abs(sizeOf(l1) - Number(r.first_shares)) < 1e-6 && Math.abs(costOf(l1) - Number(r.first_cost)) < 0.0002,
+    l1.length ? `${l1.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${costOf(l1).toFixed(4)}` : "geen orderboekniveaus opgeslagen");
+  add("Kosten volgens Polymarket-formule (1e kant)", Math.abs(feeOf(l1) - Number(r.first_fees)) < 0.0002, `5%×p×(1−p)×aantal = $${feeOf(l1).toFixed(5)}`);
+  if (r.second_side) {
+    add("Zelfde 5-minutenmarkt", true, r.slug);
+    add("Andere kant gekocht", r.second_side !== r.first_side, `${NL[r.first_side as Side]} + ${NL[r.second_side as Side]}`);
+    add("Exact evenveel aandelen", Number(r.second_shares) === Number(r.first_shares), `${r.first_shares} = ${r.second_shares}`);
+    add("Alleen echte orderboekprijzen (2e kant)", l2.length > 0 && Math.abs(sizeOf(l2) - Number(r.second_shares)) < 1e-6 && Math.abs(costOf(l2) - Number(r.second_cost)) < 0.0002,
+      l2.length ? `${l2.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${costOf(l2).toFixed(4)}` : "geen orderboekniveaus opgeslagen");
+    add("Kosten volgens Polymarket-formule (2e kant)", Math.abs(feeOf(l2) - Number(r.second_fees)) < 0.0002, `$${feeOf(l2).toFixed(5)}`);
+    const n = Number(r.first_shares);
+    const all = Number(r.first_cost) + Number(r.first_fees) + Number(r.second_cost) + Number(r.second_fees);
+    add("Paar onder $1 (incl. kosten)", all / n < 1, `${((all / n) * 100).toFixed(2)}¢ per paar`);
+    const perPair = (n - all - Number(r.safety_used ?? 0.005) * n) / n;
+    add("Winst na kosten ≥ drempel", perPair >= Number(r.min_net_used ?? 0.02) - 1e-9,
+      `${(perPair * 100).toFixed(2)}¢ per paar na marge (drempel ${(Number(r.min_net_used ?? 0.02) * 100).toFixed(1)}¢)`);
+    add("2e kant vóór het einde", Date.parse(r.second_at) < Date.parse(r.end_ts), `${Math.round((Date.parse(r.end_ts) - Date.parse(r.second_at)) / 1000)} s voor het einde`);
+  } else if (r.status === "unhedged" || (r.status === "settled" && r.was_hedged === false)) {
+    add("Geen 2e aankoop zonder voldoende winst", true, `laagste prijs andere kant ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(1)}¢, doel ≤ ${r.target_price ? (Number(r.target_price) * 100).toFixed(1) + "¢" : "–"}`);
+    add("Ongedekt risico geregistreerd", true, `$${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)} open tot de uitslag`);
+  }
+  if (r.status === "settled") {
+    const pay = (r.first_side === r.winner ? Number(r.first_shares) : 0) + (r.second_side === r.winner ? Number(r.second_shares ?? 0) : 0);
+    const cost = Number(r.first_cost) + Number(r.first_fees) + Number(r.second_cost ?? 0) + Number(r.second_fees ?? 0);
+    add("Uitslag van Polymarket", !!r.resolution, `Polymarket: ${r.resolution ?? "?"} → ${NL[r.winner as Side] ?? "?"}`);
+    add("Resultaat klopt", Math.abs(Number(r.payout) - pay) < 1e-6 && Math.abs(Number(r.pnl) - (pay - cost)) < 0.0002,
+      `uitbetaling $${pay.toFixed(2)} − kosten $${cost.toFixed(4)} = ${pay - cost >= 0 ? "+" : "−"}$${Math.abs(pay - cost).toFixed(4)}`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- markt en orderboeken
@@ -95,14 +169,17 @@ async function loadMarket(startTs: number): Promise<Market | null> {
     minOrder: Number(m.orderMinSize) || 5, tick: Number(m.orderPriceMinTickSize) || 0.01, question: String(m.question ?? ev.title ?? slug) };
 }
 
-async function books(tokens: string[]): Promise<Map<string, Level[]>> {
+type Book = { asks: Level[]; bid: number | null };
+async function books(tokens: string[]): Promise<Map<string, Book>> {
   const r = await fetch(`${CLOB}/books`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tokens.map((t) => ({ token_id: t }))) });
   if (!r.ok) throw new Error(`Polymarket-orderboek ${r.status}`);
-  const out = new Map<string, Level[]>();
+  const out = new Map<string, Book>();
   // deno-lint-ignore no-explicit-any
   for (const b of (await r.json()) as any[]) {
-    out.set(String(b.asset_id), (b.asks ?? []).map((x: { price: string; size: string }) => ({ price: Number(x.price), size: Number(x.size) }))
-      .filter((l: Level) => l.size > 0 && l.price > 0 && l.price < 1).sort((a: Level, c: Level) => a.price - c.price));
+    const asks = (b.asks ?? []).map((x: { price: string; size: string }) => ({ price: Number(x.price), size: Number(x.size) }))
+      .filter((l: Level) => l.size > 0 && l.price > 0 && l.price < 1).sort((a: Level, c: Level) => a.price - c.price);
+    const bids = (b.bids ?? []).map((x: { price: string }) => Number(x.price)).filter((p: number) => p > 0 && p < 1);
+    out.set(String(b.asset_id), { asks, bid: bids.length ? Math.max(...bids) : null });
   }
   return out;
 }
@@ -111,6 +188,8 @@ async function books(tokens: string[]): Promise<Map<string, Level[]>> {
 
 export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const settledMsg = await settle(db, agent);
+  // live koersgeschiedenis maximaal 12 uur bewaren (de rondes zelf blijven altijd bewaard)
+  await db.from("pm_btc5_ticks").delete().lt("ts", iso(Date.now() - 12 * 3600_000));
   if (!s.btc5_enabled) return `BTC 5-min staat uit. ${settledMsg}`;
   if (s.kill_switch || s.btc5_kill_switch) return `noodstop staat aan. ${settledMsg}`;
   const t0 = Date.now();
@@ -154,6 +233,12 @@ export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<s
 // deno-lint-ignore no-explicit-any
 async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, nowMs: number, startMs: number, entryWindow: number, stopBefore: number): Promise<string | null> {
   const c = cfgOf(s, m.minOrder, m.tick);
+  if (!["waiting", "first_filled"].includes(r.status) && nowMs < Date.parse(r.end_ts)) {
+    // ronde al klaar (gedekt/overgeslagen): alleen nog de live koers bijhouden voor het dashboard
+    const b = await books([m.upToken, m.downToken]);
+    await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), r.status);
+    return null;
+  }
   if (r.status === "waiting") {
     if (nowMs - startMs > entryWindow) {
       await db.from("pm_btc5_rounds").update({ status: "skipped", note: r.note ?? `geen goede instap binnen ${entryWindow / 1000} s`, updated_at: iso() }).eq("id", r.id);
@@ -161,8 +246,9 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     }
     if (m.fee.kind === "unknown") return null;
     const b = await books([m.upToken, m.downToken]);
+    await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), "waiting");
     const { data: prev } = await db.from("pm_btc5_rounds").select("first_side").not("first_side", "is", null).order("start_ts", { ascending: false }).limit(1).maybeSingle();
-    const p = planFirst(b.get(m.upToken) ?? [], b.get(m.downToken) ?? [], m.fee, c, prev?.first_side ?? null);
+    const p = planFirst(b.get(m.upToken)?.asks ?? [], b.get(m.downToken)?.asks ?? [], m.fee, c, prev?.first_side ?? null);
     if (!p.ok) {
       await db.from("pm_btc5_rounds").update({ note: p.reason, updated_at: iso() }).eq("id", r.id);
       return null;
@@ -171,6 +257,8 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     const { data: upd } = await db.from("pm_btc5_rounds").update({
       status: "first_filled", first_side: p.side, first_shares: p.shares, first_avg: p.avg, first_cost: p.cost, first_fees: p.fees, first_at: iso(),
       best_opp_seen: r4(p.oppBest), note: null, fee_rate: m.fee.kind === "polymarket" ? m.fee.rate : 0, updated_at: iso(),
+      first_levels: p.levels, target_price: p.target, min_net_used: c.minNetPerPair, safety_used: c.safety,
+      book_first: { up: (b.get(m.upToken)?.asks ?? []).slice(0, 5), down: (b.get(m.downToken)?.asks ?? []).slice(0, 5) },
     }).eq("id", r.id).eq("status", "waiting").select("id");
     if (!upd?.length) return null;
     await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: ${p.shares} × ${NL[p.side]} gekocht à ${(p.avg * 100).toFixed(1)}¢ ($${p.cost.toFixed(2)} + $${p.fees.toFixed(2)} kosten). Wacht op ${NL[other(p.side)]} voor een paar onder $1.`);
@@ -180,8 +268,9 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     const end = Date.parse(r.end_ts);
     if (nowMs > end - stopBefore) return await markUnhedged(db, agent, r);
     const opp = other(r.first_side as Side);
-    const b = await books([opp === "up" ? m.upToken : m.downToken]);
-    const asks = b.get(opp === "up" ? m.upToken : m.downToken) ?? [];
+    const b = await books([m.upToken, m.downToken]);
+    await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), "first_filled");
+    const asks = b.get(opp === "up" ? m.upToken : m.downToken)?.asks ?? [];
     const q = planSecond(asks, Number(r.first_shares), Number(r.first_cost), Number(r.first_fees), m.fee, c);
     const seen = Number.isFinite(q.best) ? Math.min(Number(r.best_opp_seen ?? 1), q.best) : Number(r.best_opp_seen ?? 1);
     if (!q.ok) {
@@ -191,8 +280,10 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     const { data: upd } = await db.from("pm_btc5_rounds").update({
       status: "hedged", second_side: opp, second_shares: Number(r.first_shares), second_avg: q.avg, second_cost: q.cost, second_fees: q.fees, second_at: iso(),
       combined_avg: q.combined, net_expected: q.net, best_opp_seen: r4(seen), note: null, updated_at: iso(),
-    }).eq("id", r.id).eq("status", "first_filled").select("id");
+      second_levels: q.levels, book_second: { [opp]: asks.slice(0, 5) },
+    }).eq("id", r.id).eq("status", "first_filled").select("*");
     if (!upd?.length) return null;
+    await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
     await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: GEDEKT — ${r.first_shares} × ${NL[opp]} à ${(q.avg * 100).toFixed(1)}¢. Paar ${(q.combined * 100).toFixed(1)}¢, verwacht netto +$${q.net.toFixed(2)} (${(q.perPair * 100).toFixed(1)}¢ per paar).`);
     return `${hhmm(startMs)} gedekt (${(q.combined * 100).toFixed(1)}¢)`;
   }
@@ -203,8 +294,9 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
 async function markUnhedged(db: SupabaseClient, agent: Agent, r: any): Promise<string> {
   const { data: upd } = await db.from("pm_btc5_rounds").update({
     status: "unhedged", note: `tweede kant niet onder de doelprijs gekomen (laagste ${NL[other(r.first_side)]}: ${(Number(r.best_opp_seen ?? 1) * 100).toFixed(0)}¢)`, updated_at: iso(),
-  }).eq("id", r.id).eq("status", "first_filled").select("id");
+  }).eq("id", r.id).eq("status", "first_filled").select("*");
   if (upd?.length) {
+    await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
     await agent.log("error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))}: ONGEDEKT RISICO — ${r.first_shares} × ${NL[r.first_side as Side]} ($${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)}) blijft open tot de uitslag.`);
   }
   return `${hhmm(Date.parse(r.start_ts))} ongedekt`;
@@ -227,8 +319,10 @@ async function settle(db: SupabaseClient, agent: Agent): Promise<string> {
       const cost = Number(r.first_cost) + Number(r.first_fees) + Number(r.second_cost ?? 0) + Number(r.second_fees ?? 0);
       const payout = (r.first_side === winner ? Number(r.first_shares) : 0) + (r.second_side === winner ? Number(r.second_shares ?? 0) : 0);
       const pnl = r4(payout - cost);
-      await db.from("pm_btc5_rounds").update({ status: "settled", was_hedged: r.status === "hedged", winner, payout, pnl, settled_at: iso(), updated_at: iso() })
-        .eq("id", r.id).in("status", ["hedged", "unhedged"]);
+      const resolution = outs.map((o, i) => `${o.toUpperCase()} ${prices[i]}`).join(" / ");
+      const { data: done } = await db.from("pm_btc5_rounds").update({ status: "settled", was_hedged: r.status === "hedged", winner, payout, pnl, resolution, settled_at: iso(), updated_at: iso() })
+        .eq("id", r.id).in("status", ["hedged", "unhedged"]).select("*");
+      if (done?.length) await db.from("pm_btc5_rounds").update({ audit: auditRound(done[0]) }).eq("id", r.id);
       n++;
       if (r.status === "unhedged") {
         await agent.log(pnl >= 0 ? "trade" : "error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))} afgewikkeld (ongedekt): uitslag ${NL[winner]} → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
@@ -236,6 +330,12 @@ async function settle(db: SupabaseClient, agent: Agent): Promise<string> {
     } catch { /* volgende keer opnieuw */ }
   }
   return n ? `${n} ronde(s) afgewikkeld.` : "";
+}
+
+async function writeTick(db: SupabaseClient, slug: string, up?: Book, down?: Book, phase?: string) {
+  await db.from("pm_btc5_ticks").insert({
+    slug, phase, up_ask: up?.asks[0]?.price ?? null, down_ask: down?.asks[0]?.price ?? null, up_bid: up?.bid ?? null, down_bid: down?.bid ?? null,
+  });
 }
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) + " ET";

@@ -1,6 +1,6 @@
 // BTC 5-minuten strategie: beslislogica met realistische orderboeken. Uitvoeren: npx tsx tests/btc5.test.ts
 import assert from "node:assert/strict";
-import { cfgOf, planFirst, planSecond } from "../supabase/functions/pm-xarb/btc5.ts";
+import { auditRound, cfgOf, planFirst, planSecond, targetPrice } from "../supabase/functions/pm-xarb/btc5.ts";
 import type { FeeModel, Level } from "../supabase/functions/pm-xarb/xmath.ts";
 
 const FEE: FeeModel = { kind: "polymarket", rate: 0.05, exponent: 1 }; // feeSchedule van de echte BTC 5-min markt
@@ -52,5 +52,31 @@ t("Kosten onbekend → nooit kopen", () => {
   assert.ok(!q.ok);
 });
 
+t("Doelprijs na UP à 50¢ (20 st.): 2e kant maximaal 45,0¢", () => {
+  assert.equal(targetPrice(20, 10, 0.25, FEE, C), 0.45);
+});
+t("Rekenvoorbeeld 48¢ + 50¢ exact: kosten en netto", () => {
+  // 20 × UP à 48¢ = $9,60, kosten 20×0,05×0,48×0,52 = $0,2496 ; 20 × DOWN à 50¢ = $10, kosten $0,25
+  const q = planSecond(L([0.50, 100]), 20, 9.6, 0.2496, FEE, C);
+  assert.equal(q.cost, 10); assert.equal(q.fees, 0.25);
+  // uitbetaling $20 − 19,60 − 0,4996 = −$0,0996 → verlies, dus NIET kopen
+  assert.ok(!q.ok);
+  out.push(`    → 48¢ + 50¢: uitbetaling $20,00 − aankoop $19,60 − kosten $0,4996 = −$0,10 → bot koopt niet`);
+});
+const hedgedRound = {
+  slug: "btc-updown-5m-1", status: "settled", was_hedged: true, fee_rate: 0.05, end_ts: "2026-11-29T18:50:00Z", second_at: "2026-11-29T18:45:43Z",
+  first_side: "up", first_shares: 20, first_cost: 10, first_fees: 0.25, first_levels: [{ price: 0.5, size: 20 }],
+  second_side: "down", second_shares: 20, second_cost: 8.8, second_fees: 0.2464, second_levels: [{ price: 0.44, size: 20 }],
+  min_net_used: 0.02, safety_used: 0.005, winner: "up", resolution: "UP 1 / DOWN 0", payout: 20, pnl: 0.7036,
+};
+t("Regelcontrole: correcte gedekte ronde → alle regels groen", () => {
+  const a = auditRound(hedgedRound);
+  assert.ok(a.length >= 10 && a.every((x) => x.ok), a.filter((x) => !x.ok).map((x) => x.rule).join(", "));
+});
+t("Regelcontrole: ongelijke aantallen of verkeerde winst → rood", () => {
+  assert.ok(auditRound({ ...hedgedRound, second_shares: 19 }).some((x) => !x.ok && x.rule.includes("evenveel")));
+  assert.ok(auditRound({ ...hedgedRound, pnl: 1.5 }).some((x) => !x.ok && x.rule.includes("Resultaat")));
+  assert.ok(auditRound({ ...hedgedRound, second_fees: 0.1 }).some((x) => !x.ok && x.rule.includes("Kosten")));
+});
 console.log(out.join("\n")); console.log(`\n${passed}/${out.filter((l) => /^[✓✗]/.test(l)).length} geslaagd`);
 if (out.some((l) => l.startsWith("✗"))) process.exit(1);
