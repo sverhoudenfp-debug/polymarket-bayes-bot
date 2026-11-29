@@ -159,8 +159,11 @@ export function auditRound(r: any): Check[] {
 
 type Market = { id: string; slug: string; upToken: string; downToken: string; endTs: number; fee: FeeModel; minOrder: number; tick: number; question: string };
 
-async function loadMarket(startTs: number): Promise<Market | null> {
-  const slug = `btc-updown-5m-${startTs}`;
+export const ASSETS = ["btc", "eth", "sol", "xrp"] as const;
+export const ASSET_NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP" };
+
+async function loadMarket(asset: string, startTs: number): Promise<Market | null> {
+  const slug = `${asset}-updown-5m-${startTs}`;
   const res = await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`, { headers: { accept: "application/json" } });
   if (!res.ok) throw new Error(`Gamma ${res.status}`);
   const ev = (await res.json())?.[0];
@@ -201,10 +204,11 @@ export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<s
   if (!s.btc5_enabled) return `BTC 5-min staat uit. ${settledMsg}`;
   if (s.kill_switch || s.btc5_kill_switch) return `noodstop staat aan. ${settledMsg}`;
   const t0 = Date.now();
-  const market = new Map<number, Market | null>();
+  const market = new Map<string, Market | null>();
   let polls = 0, events: string[] = [];
   const entryWindow = Number(s.btc5_entry_window_sec ?? 60) * 1000;
   const stopBefore = Number(s.btc5_stop_before_end_sec ?? 10) * 1000;
+  const assets = (Array.isArray(s.btc5_assets) && s.btc5_assets.length ? s.btc5_assets : ASSETS).filter((a: string) => (ASSETS as readonly string[]).includes(a));
 
   // rondes van vóór deze minuut die nog op de tweede kant wachten en voorbij zijn → ongedekt
   const { data: stale } = await db.from("pm_btc5_rounds").select("*").eq("status", "first_filled").lt("end_ts", iso(Date.now() - stopBefore));
@@ -215,17 +219,28 @@ export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<s
     const nowMs = Date.now();
     const startTs = Math.floor(nowMs / 1000 / W) * W;
     try {
-      if (!market.has(startTs)) market.set(startTs, await loadMarket(startTs));
-      const m = market.get(startTs);
-      let { data: r } = await db.from("pm_btc5_rounds").select("*").eq("start_ts", iso(startTs * 1000)).maybeSingle();
-      if (!r) {
-        const ins = { slug: m?.slug ?? `btc-updown-5m-${startTs}`, start_ts: iso(startTs * 1000), end_ts: iso(m?.endTs ?? (startTs + W) * 1000),
-          market_id: m?.id ?? null, question: m?.question ?? null, status: m ? "waiting" : "skipped", note: m ? null : "markt niet gevonden op Polymarket" };
-        await db.from("pm_btc5_rounds").upsert(ins, { onConflict: "slug", ignoreDuplicates: true });
-        ({ data: r } = await db.from("pm_btc5_rounds").select("*").eq("start_ts", iso(startTs * 1000)).maybeSingle());
+      // per munt: markt + ronde van deze 5 minuten
+      // deno-lint-ignore no-explicit-any
+      const live: { m: Market; r: any }[] = [];
+      for (const a of assets) {
+        const key = `${a}:${startTs}`;
+        if (!market.has(key)) market.set(key, await loadMarket(a, startTs).catch(() => null));
+        const m = market.get(key);
+        const slug = m?.slug ?? `${a}-updown-5m-${startTs}`;
+        let { data: r } = await db.from("pm_btc5_rounds").select("*").eq("slug", slug).maybeSingle();
+        if (!r) {
+          const ins = { asset: a, slug, start_ts: iso(startTs * 1000), end_ts: iso(m?.endTs ?? (startTs + W) * 1000),
+            market_id: m?.id ?? null, question: m?.question ?? null, status: m ? "waiting" : "skipped", note: m ? null : "markt niet gevonden op Polymarket" };
+          await db.from("pm_btc5_rounds").upsert(ins, { onConflict: "slug", ignoreDuplicates: true });
+          ({ data: r } = await db.from("pm_btc5_rounds").select("*").eq("slug", slug).maybeSingle());
+        }
+        if (r && m) live.push({ m, r });
       }
-      if (r && m) {
-        const ev = await tick(db, s, agent, r, m, nowMs, startTs * 1000, entryWindow, stopBefore);
+      // één orderboek-verzoek voor alle munten tegelijk
+      const b = live.length ? await books(live.flatMap(({ m }) => [m.upToken, m.downToken])) : new Map<string, Book>();
+      const cash = await cashFree(db, s);
+      for (const { m, r } of live) {
+        const ev = await tick(db, s, agent, r, m, b, nowMs, startTs * 1000, entryWindow, stopBefore, cash);
         if (ev) events.push(ev);
       }
     } catch (e) {
@@ -235,27 +250,30 @@ export async function jobBtc5(db: SupabaseClient, s: S, agent: Agent): Promise<s
     await sleep(2000);
   }
   events = [...new Set(events)];
-  return `BTC 5-min: ${polls} prijscontroles${events.length ? ` · ${events.join(" · ")}` : ""}. ${settledMsg}`;
+  return `5-min (${assets.map((a: string) => ASSET_NL[a]).join("/")}): ${polls} prijscontroles${events.length ? ` · ${events.join(" · ")}` : ""}. ${settledMsg}`;
 }
 
 // deno-lint-ignore no-explicit-any
-async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, nowMs: number, startMs: number, entryWindow: number, stopBefore: number): Promise<string | null> {
+async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, b: Map<string, Book>, nowMs: number, startMs: number, entryWindow: number, stopBefore: number, cash: { free: number }): Promise<string | null> {
   const c = cfgOf(s, m.minOrder, m.tick);
+  const tag = `${ASSET_NL[r.asset] ?? r.asset} ${hhmm(startMs)}`;
   if (!["waiting", "first_filled"].includes(r.status) && nowMs < Date.parse(r.end_ts)) {
     // ronde al klaar (gedekt/overgeslagen): alleen nog de live koers bijhouden voor het dashboard
-    const b = await books([m.upToken, m.downToken]);
     await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), r.status);
     return null;
   }
   if (r.status === "waiting") {
     if (nowMs - startMs > entryWindow) {
       await db.from("pm_btc5_rounds").update({ status: "skipped", note: r.note ?? `geen goede instap binnen ${entryWindow / 1000} s`, updated_at: iso() }).eq("id", r.id);
-      return `${hhmm(startMs)} overgeslagen`;
+      return `${tag} overgeslagen`;
     }
     if (m.fee.kind === "unknown") return null;
-    const b = await books([m.upToken, m.downToken]);
     await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), "waiting");
-    const { data: prev } = await db.from("pm_btc5_rounds").select("first_side").not("first_side", "is", null).order("start_ts", { ascending: false }).limit(1).maybeSingle();
+    if (cash.free < c.stakeUsd + 1) {
+      await db.from("pm_btc5_rounds").update({ note: `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`, updated_at: iso() }).eq("id", r.id);
+      return null;
+    }
+    const { data: prev } = await db.from("pm_btc5_rounds").select("first_side").eq("asset", r.asset).not("first_side", "is", null).order("start_ts", { ascending: false }).limit(1).maybeSingle();
     const p = planFirst(b.get(m.upToken)?.asks ?? [], b.get(m.downToken)?.asks ?? [], m.fee, c, prev?.first_side ?? null);
     if (!p.ok) {
       await db.from("pm_btc5_rounds").update({ note: p.reason, updated_at: iso() }).eq("id", r.id);
@@ -270,14 +288,14 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
       book_first: { up: (b.get(m.upToken)?.asks ?? []).slice(0, 5), down: (b.get(m.downToken)?.asks ?? []).slice(0, 5) },
     }).eq("id", r.id).eq("status", "waiting").select("id");
     if (!upd?.length) return null;
-    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: ${p.shares} × ${NL[p.side]} gekocht à ${(p.avg * 100).toFixed(1)}¢ ($${p.cost.toFixed(2)} + $${p.fees.toFixed(2)} kosten). Wacht op ${NL[other(p.side)]} voor een paar onder $1.`);
-    return `${hhmm(startMs)} ${NL[p.side]} gekocht`;
+    cash.free -= p.cost + p.fees;
+    await agent.log("trade", `${tag}: ${p.shares} × ${NL[p.side]} gekocht à ${(p.avg * 100).toFixed(1)}¢ ($${p.cost.toFixed(2)} + $${p.fees.toFixed(2)} kosten). Wacht op ${NL[other(p.side)]} voor een paar onder $1.`);
+    return `${tag} ${NL[p.side]} gekocht`;
   }
   if (r.status === "first_filled") {
     const end = Date.parse(r.end_ts);
     if (nowMs > end - stopBefore) return await markUnhedged(db, agent, r);
     const opp = other(r.first_side as Side);
-    const b = await books([m.upToken, m.downToken]);
     await writeTick(db, r.slug, b.get(m.upToken), b.get(m.downToken), "first_filled");
     const asks = b.get(opp === "up" ? m.upToken : m.downToken)?.asks ?? [];
     // doel 95¢; vanaf 3:00 noodrem tot 98,5¢ (beter een klein verlies dan de hele inzet ongedekt)
@@ -298,8 +316,9 @@ async function tick(db: SupabaseClient, s: S, agent: Agent, r: any, m: Market, n
     }).eq("id", r.id).eq("status", "first_filled").select("*");
     if (!upd?.length) return null;
     await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
-    await agent.log("trade", `BTC 5-min ${hhmm(startMs)}: GEDEKT${isFallback ? " (noodrem)" : ""} — ${r.first_shares} × ${NL[opp]} à ${(q.avg! * 100).toFixed(1)}¢. Paar ${(q.combined! * 100).toFixed(1)}¢, verwacht netto ${q.net! >= 0 ? "+" : "−"}$${Math.abs(q.net!).toFixed(2)}.`);
-    return `${hhmm(startMs)} gedekt (${(q.combined * 100).toFixed(1)}¢)`;
+    cash.free -= q.cost! + q.fees!;
+    await agent.log("trade", `${tag}: GEDEKT${isFallback ? " (noodrem)" : ""} — ${r.first_shares} × ${NL[opp]} à ${(q.avg! * 100).toFixed(1)}¢. Paar ${(q.combined! * 100).toFixed(1)}¢, verwacht netto ${q.net! >= 0 ? "+" : "−"}$${Math.abs(q.net!).toFixed(2)}.`);
+    return `${tag} gedekt (${(q.combined * 100).toFixed(1)}¢)`;
   }
   return null;
 }
@@ -311,9 +330,9 @@ async function markUnhedged(db: SupabaseClient, agent: Agent, r: any): Promise<s
   }).eq("id", r.id).eq("status", "first_filled").select("*");
   if (upd?.length) {
     await db.from("pm_btc5_rounds").update({ audit: auditRound(upd[0]) }).eq("id", r.id);
-    await agent.log("error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))}: ONGEDEKT RISICO — ${r.first_shares} × ${NL[r.first_side as Side]} ($${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)}) blijft open tot de uitslag.`);
+    await agent.log("error", `${ASSET_NL[r.asset] ?? ""} ${hhmm(Date.parse(r.start_ts))}: ONGEDEKT RISICO — ${r.first_shares} × ${NL[r.first_side as Side]} ($${(Number(r.first_cost) + Number(r.first_fees)).toFixed(2)}) blijft open tot de uitslag.`);
   }
-  return `${hhmm(Date.parse(r.start_ts))} ongedekt`;
+  return `${ASSET_NL[r.asset] ?? ""} ${hhmm(Date.parse(r.start_ts))} ongedekt`;
 }
 
 // ---------------------------------------------------------------- afwikkelen na de uitslag
@@ -339,11 +358,24 @@ async function settle(db: SupabaseClient, agent: Agent): Promise<string> {
       if (done?.length) await db.from("pm_btc5_rounds").update({ audit: auditRound(done[0]) }).eq("id", r.id);
       n++;
       if (r.status === "unhedged") {
-        await agent.log(pnl >= 0 ? "trade" : "error", `BTC 5-min ${hhmm(Date.parse(r.start_ts))} afgewikkeld (ongedekt): uitslag ${NL[winner]} → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
+        await agent.log(pnl >= 0 ? "trade" : "error", `${ASSET_NL[r.asset] ?? ""} ${hhmm(Date.parse(r.start_ts))} afgewikkeld (ongedekt): uitslag ${NL[winner]} → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
       }
     } catch { /* volgende keer opnieuw */ }
   }
   return n ? `${n} ronde(s) afgewikkeld.` : "";
+}
+
+/** Vrij testsaldo: startbedrag + gerealiseerd resultaat sinds de reset − geld dat nu in open posities zit. */
+async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number }> {
+  const since = s.btc5_reset_at ?? "1970-01-01";
+  const { data } = await db.from("pm_btc5_rounds").select("status, pnl, first_cost, first_fees, second_cost, second_fees")
+    .gte("start_ts", since).in("status", ["first_filled", "hedged", "unhedged", "settled"]);
+  let free = Number(s.btc5_bankroll ?? 1000);
+  for (const r of data ?? []) {
+    if (r.status === "settled") free += Number(r.pnl ?? 0);
+    else free -= Number(r.first_cost ?? 0) + Number(r.first_fees ?? 0) + Number(r.second_cost ?? 0) + Number(r.second_fees ?? 0);
+  }
+  return { free };
 }
 
 async function writeTick(db: SupabaseClient, slug: string, up?: Book, down?: Book, phase?: string) {
