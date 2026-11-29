@@ -469,7 +469,9 @@ Return JSON: {"same_event": bool, "relation": "same"|"opposite"|"none", "confide
       }
       const conf = Number(v.confidence ?? 0);
       const failedCore = CORE.filter((key) => v.checks?.[key]?.ok !== true);
-      const edgeOk = v.checks?.edge_cases?.ok === true;
+      // Strict = GEEN enkel verschil in uitzonderingsregels. Sonnet zet edge_cases soms op ok terwijl het wel
+      // verschillen opsomt (bv. "Other" bij afgelasting vs. stilte bij Kalshi): dan telt het als verschil → Experimental.
+      const edgeOk = v.checks?.edge_cases?.ok === true && !(v.edge_case_differences ?? []).filter((d) => String(d).trim()).length;
       const relOk = v.relation === "same" || v.relation === "opposite";
       const minConf = Number(s.xa_match_min_confidence ?? 0.9);
       const strict = v.same_event === true && relOk && !failedCore.length && edgeOk && conf >= minConf && !v.insufficient_info;
