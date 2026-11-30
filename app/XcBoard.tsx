@@ -200,7 +200,7 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
                 <summary>
                   <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}</span>
                   <span className={`w-pill ${st[1]}`}>{st[0]}{r.mismatch ? " · ⚠ oneens" : ""}</span>
-                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}`).join(" · ") : "–"}</span>
+                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}` : "Kalshi niet gevuld → teruggedraaid").join(" · ") : "–"}</span>
                   <span className="num h-pair">{r.invested && r.pairs ? ct(N(r.invested) / N(r.pairs), 1) : "–"}</span>
                   <span className="small h-win">{r.pm_winner ? `PM ${r.pm_winner.toUpperCase()} · K ${String(r.k_result ?? "?").toUpperCase()}` : ""}</span>
                   <span className={`num h-pnl ${cls(r.pnl ?? r.net_expected)}`}>{r.pnl !== null ? usd(r.pnl, true) : r.net_expected !== null ? <span className="muted">≈ {usd(r.net_expected, true)}</span> : ""}</span>

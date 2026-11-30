@@ -27,7 +27,7 @@ export type Init = {
 const META: Record<Sid, { n: string; t: string; m: string; d: string; c: string }> = {
   "5m": { n: "1", t: "Up/Down 5 min", m: "5 min", d: "BTC · ETH · SOL · XRP — beide kanten ≤ 98,5¢", c: "#4aa8ff" },
   "15m": { n: "2", t: "Up/Down 15 min", m: "15 min", d: "zelfde regels, rondes van 15 minuten", c: "#a58bff" },
-  xa: { n: "3", t: "Poly ↔ Kalshi", m: "PM↔Kalshi", d: "JA + NEE ≤ 99¢ · winst na kosten · geen sport", c: "#22d37a" },
+  xa: { n: "3", t: "Poly ↔ Kalshi", m: "PM↔K", d: "JA + NEE ≤ 99¢ · winst na kosten · geen sport", c: "#22d37a" },
   xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", d: "Up/Down PM ↔ Kalshi · 7 munten · ≥ 1¢ winst na kosten", c: "#f5b83d" },
 };
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
