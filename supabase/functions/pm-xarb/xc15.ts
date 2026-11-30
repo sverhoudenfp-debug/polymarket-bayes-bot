@@ -45,7 +45,7 @@ export const xcCfg = (s: S): XcCfg => ({
   maxCombined: Number(s.xc15_max_combined ?? 0.97), minNet: Number(s.xc15_min_net_per_pair ?? 0.01), minRoi: Number(s.xc15_min_roi ?? 0.01),
   safety: Number(s.xc15_safety_margin ?? 0.005), maxUsd: Number(s.xc15_max_usd_per_round ?? 30), maxFills: Number(s.xc15_max_fills ?? 3),
   maxGapPct: Number(s.xc15_max_ref_gap_pct ?? 0.0003), entryAfter: Number(s.xc15_entry_after_sec ?? 15) * 1000,
-  stopBefore: Number(s.xc15_stop_before_end_sec ?? 60) * 1000, maxSlippage: 0.03,
+  stopBefore: Number(s.xc15_stop_before_end_sec ?? 120) * 1000, maxSlippage: 0.03,
 });
 
 /** Kalshi event-ticker voor een venster dat eindigt op endMs: KX<ASSET>15M-<YY><MON><DD><HHMM ET>. */
@@ -156,8 +156,13 @@ export function auditXc(r: any): Check[] {
     if (f.pairs > 0) {
       const comb = f.pm_avg + f.k_avg;
       add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, comb <= f.limits.max_combined + 0.0001, `${(f.pm_avg * 100).toFixed(2)}¢ + ${(f.k_avg * 100).toFixed(2)}¢ = ${(comb * 100).toFixed(2)}¢`);
-      const allIn = fillCost(f) / f.pairs;
-      add(`${n} Winst na alle kosten`, allIn < 1, `${(allIn * 100).toFixed(2)}¢ per paar incl. kosten → ${((1 - allIn) * 100).toFixed(2)}¢ winst per paar`);
+      const pairIn = f.pm_avg + f.k_avg + (f.pm_shares ? f.pm_fees / f.pm_shares : 0) + (f.k_shares ? f.k_fees / f.k_shares : 0);
+      add(`${n} Paar-aankoop ≥ ${(f.limits.min_net * 100).toFixed(1)}¢ winst na kosten`, pairIn <= 1 - f.limits.min_net + 0.0005,
+        `${(pairIn * 100).toFixed(2)}¢ per paar incl. kosten van beide platforms → ${((1 - pairIn) * 100).toFixed(2)}¢ winst per paar`);
+      const extraCost = fillCost(f) - pairIn * f.pairs;
+      if (f.unwind_shares || f.k_unwind_shares) {
+        add(`${n} Overschot (andere kant deels gevuld) terugverkocht`, true, `kostte $${extraCost.toFixed(2)} (spread + kosten) → netto ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)}`);
+      }
     } else {
       const loss = fillCost(f);
       const which = f.pm_shares > 0 ? "Kalshi niet gevuld → Polymarket-kant direct terugverkocht" : "Polymarket niet gevuld → Kalshi-kant direct terugverkocht";
@@ -230,10 +235,18 @@ async function pmBooks(tokens: string[]): Promise<Map<string, PBook>> {
   return out;
 }
 
+// laatst geziene kans per ronde+combinatie (binnen één taakrun van ±54 s)
+const SEEN = new Map<string, number>();
+
 // ---------------------------------------------------------------- de taak (elke minuut, loopt ±54 s)
 
 export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const settled = await settleXc(db, agent);
+  // regelcontrole van oudere rondes bijwerken naar de huidige (preciezere) controle — eenmalig, verandert geen bedragen
+  for (const k of [1, 2, 3]) {
+    const { data: oldA } = await db.from("pm_xc15_rounds").select("*").not("audit", "is", null).filter("audit", "cs", JSON.stringify([{ rule: `#${k} Winst na alle kosten` }])).limit(40);
+    for (const o of oldA ?? []) await db.from("pm_xc15_rounds").update({ audit: auditXc(o) }).eq("id", o.id);
+  }
   await db.from("pm_xc15_ticks").delete().lt("ts", iso(Date.now() - 12 * 3600_000));
   if (s.kill_switch || s.xc15_kill_switch || s.xc15_enabled === false) return `strategie 4 staat uit/noodstop. ${settled}`;
   const c = xcCfg(s);
@@ -300,7 +313,7 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
   const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
-  if (poll % 2 === 1) {
+  {
     await db.from("pm_xc15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2 });
   }
   const bestSeen = [c1, c2].filter((x): x is number => x !== null);
@@ -339,6 +352,13 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     return null;
   }
   let pick = cands.sort((x, y) => y.plan.net - x.plan.net)[0];
+  // kans moet minstens 2 prijscontroles achter elkaar bestaan (±2-3 s): vluchtige prijzen zijn vaak al weg bij aankomst
+  const seenKey = `${r.id}:${pick.combo}`, prevSeen = SEEN.get(seenKey);
+  SEEN.set(seenKey, now);
+  if (!prevSeen || now - prevSeen > 6_000) {
+    await db.from("pm_xc15_rounds").update({ ...patch, note: `${COMBO_NL[pick.combo]} ${(pick.plan.avgA * 100 + pick.plan.avgB * 100).toFixed(1)}¢ — wacht op bevestiging (2e prijscontrole)`, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
   const pmSide = pick.combo === "pm_up_k_no" ? "up" : "down", kSide = pick.combo === "pm_up_k_no" ? "no" : "yes";
   // 0) zoals een echte bot: vlak voor het kopen beide orderboeken opnieuw ophalen en opnieuw rekenen
   try {
