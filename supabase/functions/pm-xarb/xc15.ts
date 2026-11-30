@@ -23,10 +23,9 @@ export async function probe(_db: SupabaseClient): Promise<string> {
     const kj = await (await fetch(`${K}/markets?event_ticker=${evT}`)).json();
     const km = kj?.markets?.[0];
     out[a] = {
-      pm: ev ? { slug, evKeys: Object.keys(ev), eventMetadata: ev.eventMetadata ?? null, mKeys: m ? Object.keys(m) : null, desc: String(m?.description ?? "").slice(0, 600),
-        startDate: m?.eventStartTime ?? m?.startDate, endDate: m?.endDate, fee: m?.feeSchedule, outcomes: m?.outcomes } : null,
-      k: km ? { ticker: km.ticker, sub: km.yes_sub_title, floor: km.floor_strike, strike_type: km.strike_type, open: km.open_time, close: km.close_time,
-        yes_bid: km.yes_bid_dollars, yes_ask: km.yes_ask_dollars, rules: String(km.rules_primary ?? "").slice(0, 400), keys: Object.keys(km) } : { evT, err: JSON.stringify(kj).slice(0, 200) },
+      pm: m ? { fee: m.feeSchedule?.rate ?? m.feeSchedule, cfg: JSON.stringify(m.cryptoMarketConfig ?? null).slice(0, 500), cfgId: m.cryptoMarketConfigId, liq: m.liquidityNum, ask: m.bestAsk } : null,
+      ptb: a === "btc" || a === "doge" ? await fetch(`https://polymarket.com/api/crypto/crypto-price?symbol=${a.toUpperCase()}&eventStartTime=${new Date(start).toISOString()}&variant=fifteen&endDate=${new Date(end).toISOString()}`).then(async (r) => `${r.status} ${(await r.text()).slice(0, 300)}`).catch((e) => String(e)) : undefined,
+      k: km ? { t: km.ticker, floor: km.floor_strike, ya: km.yes_ask_dollars, na: km.no_ask_dollars } : evT,
     };
   }
   return JSON.stringify(out);
