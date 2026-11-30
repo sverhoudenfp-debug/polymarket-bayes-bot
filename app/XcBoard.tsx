@@ -2,6 +2,7 @@
 // Strategie 4: kruis-arbitrage 15 min — UP/DOWN op Polymarket tegenover YES/NO op Kalshi, zelfde munt en zelfde 15 minuten.
 // Alleen-lezen weergave; ververst zichzelf (live prijzen ±2 s, geschiedenis ±8 s).
 import { useEffect, useMemo, useRef, useState } from "react";
+import Hero from "./Hero";
 import LiveChart from "./LiveChart";
 import { useNewEvents } from "./Toasts";
 
@@ -134,22 +135,22 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
   const s = stats ?? ({} as XcStats);
   const bank = N(s.bankroll ?? 1000);
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
-  const kpis = [
-    { l: "Testsaldo", v: usd(N(s.balance ?? bank)), c: cls(N(s.balance ?? bank) - bank), sub: `vrij ${usd(N(s.cash_free ?? bank))} · start ${usd(bank)}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
-    { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)), sub: `${s.open_rounds ?? 0} ronde(s) wacht op uitslag` },
-    { l: "Trades", v: String(s.traded ?? 0), c: "", sub: `van ${s.rounds ?? 0} rondes bekeken · ${Math.round(N(s.pairs))} paren` },
-    { l: "Paar incl. kosten", v: ct(s.avg_all_in, 2), c: s.avg_all_in !== null && N(s.avg_all_in) < 1 ? "pos" : "", sub: `kosten betaald ${usd(N(s.fees_paid))}` },
-    { l: "Platforms oneens", v: N(s.compared) ? `${s.mismatches ?? 0}×` : "–", c: N(s.mismatches_traded) ? "neg" : "", sub: N(s.compared) ? `van ${s.compared} rondes (${((N(s.mismatches) / N(s.compared)) * 100).toFixed(1)}%) · ${s.mismatches_traded ?? 0}× met trade` : "wordt gemeten per ronde" },
+  const facts = [
+    { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)) },
+    { l: "Trades", v: `${s.traded ?? 0} · ${Math.round(N(s.pairs))} paren` },
+    { l: "Winst / verlies", v: `${s.wins ?? 0} / ${s.losses ?? 0}` },
+    { l: "Paar incl. kosten", v: ct(s.avg_all_in, 2), c: s.avg_all_in !== null && N(s.avg_all_in) < 1 ? "pos" : "" },
+    { l: "Kosten betaald", v: usd(N(s.fees_paid)) },
+    { l: "Platforms oneens", v: N(s.compared) ? `${s.mismatches ?? 0} van ${s.compared}` : "–", c: N(s.mismatches_traded) ? "neg" : "" },
   ];
+  void roi;
   const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt) && (r.fills?.length || r.mismatch));
   const settled = rounds.filter((r) => r.status === "settled" && r.settled_at).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
 
   return (
     <div className="w-board">
-      <section className="w-kpis">{kpis.map((k) => (
-        <div className="w-kpi" key={k.l}><div className="k-l">{k.l}</div><div className={`k-v ${k.c}`}>{k.v}</div><div className="k-s">{k.sub}</div></div>
-      ))}</section>
+      <Hero name="Kruis 15 min · Polymarket ↔ Kalshi" accent="#f5b83d" balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : cfg.enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!cfg.enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
@@ -183,7 +184,6 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
       <section className="x-grid">
         <Detail a={sel} r={cur[sel]} ticks={cur[sel] ? ticks[cur[sel]!.id] ?? [] : []} cfg={cfg} now={now} stat={astat.find((x) => x.asset === sel)} />
         <div className="w-col">
-          <Equity rows={settled} />
           <div className="w-card">
             <div className="c-head"><span>Per munt (sinds reset)</span></div>
             <div className="xc-mini">{XA.map((a) => { const x = astat.find((y) => y.asset === a); return (
@@ -301,21 +301,5 @@ function Chart({ ticks, start, cfg, fills, a }: { ticks: Tick[]; start: number; 
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar (Polymarket + Kalshi)</span></>,
       legend: <><span className="lg up">UP Polymarket + NO Kalshi</span><span className="lg down">DOWN Polymarket + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
     }} />
-  );
-}
-
-function Equity({ rows }: { rows: XRound[] }) {
-  let cum = 0; const pts = [0, ...rows.map((r) => (cum += N(r.pnl)))];
-  const Wd = 380, H = 90, lo = Math.min(0, ...pts), hi = Math.max(0.01, ...pts);
-  const x = (i: number) => (i / Math.max(1, pts.length - 1)) * (Wd - 8) + 4, y = (v: number) => 6 + (1 - (v - lo) / (hi - lo)) * (H - 12);
-  return (
-    <div className="w-card">
-      <div className="c-head"><span>Resultaat over tijd</span><span className={`num ${cls(cum)}`}>{usd(cum, true)}</span></div>
-      {rows.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq" preserveAspectRatio="none">
-        <line x1="0" x2={Wd} y1={y(0)} y2={y(0)} className="grid" />
-        <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`w-eq-a ${cum >= 0 ? "pos" : "neg"}`} />
-        <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`w-eq-l ${cum >= 0 ? "pos" : "neg"}`} />
-      </svg>) : <div className="muted small pad">Nog geen afgewikkelde trades.</div>}
-    </div>
   );
 }

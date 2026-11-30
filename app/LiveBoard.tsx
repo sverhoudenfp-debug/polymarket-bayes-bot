@@ -1,6 +1,7 @@
 "use client";
 // Live werkplek voor strategie 1 (5 min) en 2 (15 min): crypto Up/Down. Leest elke ±1,5 s de nieuwste koersen en rondes uit Supabase (alleen-lezen).
 import { useEffect, useMemo, useRef, useState } from "react";
+import Hero from "./Hero";
 import LiveChart from "./LiveChart";
 import { useNewEvents } from "./Toasts";
 
@@ -168,7 +169,7 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
   return (
     <>
       <div className="w-board">
-        <Kpis st={stats} cfg={cfg} />
+        <Kpis st={stats} cfg={cfg} rounds={history} />
         <div className="w-timer">
           {status}
           <span>Ronde <b className="num">{et(new Date(start).toISOString())}–{et(new Date(start + W).toISOString())} ET</b> <span className="muted">({local(new Date(start).toISOString()).slice(0, 5)} jouw tijd)</span></span>
@@ -197,7 +198,7 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
         </section>
         <section className="w-row3">
           <Feed rounds={history} now={now} />
-          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} /></div>
+          <div className="w-col"><RulesSummary rounds={history} /></div>
         </section>
         <History rounds={history} now={now} />
       </div>
@@ -206,22 +207,21 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
 }
 
 // ---------------------------------------------------------------- KPI's
-function Kpis({ st, cfg }: { st: Stats | null; cfg: Cfg }) {
+function Kpis({ st, cfg, rounds }: { st: Stats | null; cfg: Cfg; rounds: Round[] }) {
   const s = st ?? ({} as Stats);
-  const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
-  const items = [
-    { l: "Testsaldo", v: usd(N(s.balance ?? cfg.bankroll)), c: cls(N(s.balance ?? cfg.bankroll) - N(s.bankroll ?? cfg.bankroll)), sub: `vrij ${usd(N(s.cash_free ?? cfg.bankroll))} · start ${usd(N(s.bankroll ?? cfg.bankroll))}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
-    { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}%` : "–", c: "", sub: `${s.hedged ?? 0} van ${s.entered ?? 0} instappen` },
-    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: N(s.avg_combined) && N(s.avg_combined) <= cfg.target + 1e-9 ? "pos" : "", sub: `UP + DOWN · grens ≤ ${ct(cfg.target)}` },
-    { l: "Open risico", v: usd(N(s.risk_open)), c: N(s.risk_open) > 0 ? "neg" : "", sub: `${s.unhedged ?? 0}× ongedekt in totaal` },
-    { l: "ROI", v: roi === null ? "–" : `${(roi * 100).toFixed(2)}%`, c: cls(roi), sub: `${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
+  const bank = N(s.bankroll ?? cfg.bankroll);
+  const done = rounds.filter((r) => r.status === "settled" && r.settled_at && r.pnl !== null).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
+  let c = 0;
+  const pts = done.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset ?? "btc"].n} ${et(r.start_ts)} ET · ${r.was_hedged ? `gedekt ${ct(r.combined_avg)}` : "ongedekt"}` }));
+  const facts = [
+    { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}% (${s.hedged ?? 0} van ${s.entered ?? 0})` : "–" },
+    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: N(s.avg_combined) && N(s.avg_combined) <= cfg.target + 1e-9 ? "pos" : "" },
+    { l: "Winst / verlies", v: `${s.wins ?? 0} / ${s.losses ?? 0}` },
+    { l: "Ongedekt resultaat", v: usd(N(s.pnl_unhedged), true), c: cls(N(s.pnl_unhedged)) },
+    { l: "Open risico", v: usd(N(s.risk_open)), c: N(s.risk_open) > 0 ? "neg" : "" },
+    { l: "Kosten betaald", v: usd(N(s.fees_paid)) },
   ];
-  return (
-    <section className="w-kpis">{items.map((k) => (
-      <div className="w-kpi" key={k.l}><div className="k-l">{k.l}</div><div className={`k-v ${k.c}`}>{k.v}</div><div className="k-s">{k.sub}</div></div>
-    ))}</section>
-  );
+  return <Hero name={`Crypto Up/Down · ${cfg.tf === "15m" ? "15 minuten" : "5 minuten"}`} accent={cfg.tf === "15m" ? "#a58bff" : "#4aa8ff"} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts} pts={pts} />;
 }
 
 // ---------------------------------------------------------------- de lopende ronde
@@ -370,24 +370,6 @@ function Feed({ rounds, now }: { rounds: Round[]; now: number }) {
           <div><div className="w-ev-t">{e.text}</div><div className="w-ev-s">{local(e.at)} · {e.sub}</div></div>
         </li>
       ))}{!evs.length ? <li className="muted">Nog niets gebeurd.</li> : null}</ul>
-    </div>
-  );
-}
-
-function Equity({ rounds }: { rounds: Round[] }) {
-  const done = rounds.filter((r) => r.status === "settled" && r.settled_at).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
-  let cum = 0; const pts = [0, ...done.map((r) => (cum += N(r.pnl)))];
-  const Wd = 380, H = 90, lo = Math.min(0, ...pts), hi = Math.max(0.01, ...pts);
-  const x = (i: number) => (i / Math.max(1, pts.length - 1)) * (Wd - 8) + 4, y = (v: number) => 6 + (1 - (v - lo) / (hi - lo)) * (H - 12);
-  return (
-    <div className="w-card">
-      <div className="c-head"><span>Resultaat over tijd</span><span className={`num ${cls(cum)}`}>{usd(cum, true)}</span></div>
-      {done.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq" preserveAspectRatio="none">
-        <line x1="0" x2={Wd} y1={y(0)} y2={y(0)} className="grid" />
-        <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`w-eq-a ${cum >= 0 ? "pos" : "neg"}`} />
-        <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`w-eq-l ${cum >= 0 ? "pos" : "neg"}`} />
-      </svg>) : <div className="muted small pad">Nog geen afgewikkelde rondes in beeld.</div>}
-      <div className="muted small pad">laatste {done.length} afgewikkelde rondes</div>
     </div>
   );
 }

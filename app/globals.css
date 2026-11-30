@@ -755,3 +755,113 @@ html { overflow-anchor: auto; }
 .w-rules.bad .rs-big b { color: var(--amber); }
 .lc-btn { white-space: nowrap; flex: none; }
 .lc-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* =====================================================================
+   V2 — rustiger, overzichtelijker (laatste laag: overschrijft eerdere stijlen)
+   Palet: diep leisteen met zachte vlakken; groen/rood alleen voor geld; accentkleur per strategie.
+   ===================================================================== */
+:root {
+  --bg: #0d1117; --bg-2: #10151c; --panel: #141a22; --panel-2: #19202a;
+  --line: rgba(255,255,255,.06); --line-2: rgba(255,255,255,.1);
+  --text: #e8ecf1; --text-2: #9ba6b4; --muted: #6b7686;
+  --green: #3ddc97; --green-dim: rgba(61,220,151,.12); --red: #ff6b6b; --red-dim: rgba(255,107,107,.12);
+  --amber: #f5b83d; --amber-dim: rgba(245,184,61,.12);
+}
+body { background: var(--bg); background-image: none; font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+.num { font-family: var(--sans); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1, "cv11" 1; }
+.pos { color: var(--green); } .neg { color: var(--red); }
+
+/* kop */
+.w-top { background: rgba(13,17,23,.82); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); padding: 12px 28px; }
+.w-logo { border-radius: 10px; background: linear-gradient(135deg, #4aa8ff, #a58bff 50%, #f5b83d); color: #0d1117; font: 800 13px var(--sans); }
+.w-title { font: 650 15px/1.2 var(--sans); letter-spacing: 0; }
+.w-sub { font-size: 12.5px; }
+.w-pill { border-color: transparent; background: rgba(255,255,255,.05); font: 600 11.5px var(--sans); letter-spacing: 0; padding: 4px 10px; }
+.w-pill.ok, .w-pill.bad, .w-pill.warn, .w-pill.paper { border-color: transparent; }
+.w-shell { max-width: 1380px; padding: 22px 28px 56px; gap: 18px; }
+
+/* strategiekeuze: rustige segmentbalk */
+.s-tabs { gap: 6px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+.s-tab { border: 0; border-radius: 11px; background: transparent; padding: 10px 12px; }
+.s-tab:hover { background: rgba(255,255,255,.03); transform: none; }
+.s-tab.on { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.s-tab .s-n { width: 30px; height: 30px; border-radius: 9px; font: 700 13px var(--sans); }
+.s-tab .s-t { font-weight: 600; font-size: 14px; }
+.s-tab .s-b { font: 600 14px var(--sans); font-variant-numeric: tabular-nums; }
+
+/* bovenste blok per strategie */
+.hero { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: 28px; padding: 22px 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; position: relative; overflow: hidden; }
+.hero::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--acc); }
+.hero-name { color: var(--text-2); font-size: 13.5px; font-weight: 550; }
+.hero-bal { font: 650 40px/1.1 var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 6px; }
+.hero-pnl { font: 600 16px var(--sans); font-variant-numeric: tabular-nums; margin-top: 4px; color: var(--text-2); }
+.hero-pnl span { font-weight: 450; font-size: 13px; color: var(--muted); }
+.hero-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 18px; margin: 20px 0 0; }
+.hero-facts dt { color: var(--muted); font-size: 12px; }
+.hero-facts dd { margin: 1px 0 0; font-weight: 600; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.hero-r { min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.hp { position: relative; width: 100%; }
+.hp svg { display: block; cursor: crosshair; }
+.hp-zero { stroke: rgba(255,255,255,.14); stroke-dasharray: 3 4; }
+.hp-zl { fill: var(--muted); font: 10.5px var(--sans); }
+.hp-cross { stroke: rgba(255,255,255,.35); stroke-width: 1; }
+.hp-tip { position: absolute; top: 0; transform: translate(-50%, -4px); pointer-events: none; background: #1f2732; border: 1px solid var(--line-2); border-radius: 10px;
+  padding: 7px 11px; display: grid; gap: 1px; white-space: nowrap; box-shadow: 0 10px 28px rgba(0,0,0,.45); font-size: 12px; color: var(--text-2); }
+.hp-tip b { font: 700 16px var(--sans); font-variant-numeric: tabular-nums; }
+.hp-tip em { font-style: normal; font-weight: 600; }
+.hp-tl { color: var(--muted); font-size: 11.5px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+.hp-foot { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.hp-empty { color: var(--muted); font-size: 13px; padding: 40px 0; text-align: center; border: 1px dashed var(--line-2); border-radius: 12px; }
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; gap: 16px; padding: 18px 18px 14px; }
+  .hero-bal { font-size: 34px; }
+}
+
+/* kaarten en koppen */
+.w-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+.c-head { padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 14px; }
+.w-card.live { padding: 18px 20px 16px; }
+.w-card.live::before { height: 0; }
+.w-timer { border-radius: 14px; padding: 12px 16px; font-size: 13px; border-color: var(--line); }
+.w-tbar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.06); }
+.w-left { font: 650 18px var(--sans); font-variant-numeric: tabular-nums; }
+
+/* tegels en berekeningen */
+.w-tile { background: var(--bg-2); border-color: var(--line); border-radius: 14px; }
+.w-tile .t-ask { font: 650 30px/1.15 var(--sans); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.w-tile .t-side { font: 650 12.5px var(--sans); letter-spacing: 0; }
+.w-tile .t-bid, .w-tile .t-lbl { font-family: var(--sans); }
+.w-calcgrid b, .w-calcgrid .num { font: 650 17px var(--sans); font-variant-numeric: tabular-nums; }
+.w-steps li { font-family: var(--sans); }
+
+/* lijsten */
+.w-ev { padding: 10px 18px; }
+.w-ev-t { font-size: 13.5px; } .w-ev-s { font-size: 12px; color: var(--muted); }
+.h-row { border-bottom: 1px solid var(--line); }
+.h-row summary { padding: 11px 18px; font-size: 13px; }
+.h-row summary:hover, .h-row[open] summary { background: rgba(255,255,255,.025); }
+.h-time, .h-asset { font-family: var(--sans); font-weight: 600; }
+.xc-tr { padding: 10px 18px; font-size: 13.5px; }
+.xc-th { font-size: 12px; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.xc-tr .num { font-weight: 550; }
+.xc-tr b.num { font-weight: 700; }
+.xc-ref > div, .xc-mini > div, .x-funnel div { background: var(--bg-2); border-color: var(--line); border-radius: 12px; }
+.xc-ref b { font: 650 15px var(--sans); font-variant-numeric: tabular-nums; }
+.x-funnel b { font-family: var(--sans); }
+
+/* grafiek-container */
+.lc { background: var(--bg-2); border-color: var(--line); border-radius: 14px; }
+.lc-btn { font-family: var(--sans); border-color: var(--line-2); }
+.w-legend { font-size: 12px; }
+
+@media (max-width: 700px) {
+  .w-top { padding: 10px 14px; }
+  .w-shell { padding: 14px 12px 40px; gap: 14px; }
+  .s-tabs { padding: 4px; gap: 4px; border-radius: 14px; }
+  .s-tab { padding: 8px 4px; }
+  .hero-facts { gap: 10px 14px; }
+  .hero-facts dd { font-size: 13.5px; }
+  .w-tile .t-ask { font-size: 24px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

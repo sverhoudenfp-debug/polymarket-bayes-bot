@@ -2,6 +2,7 @@
 // Strategie 3: Polymarket ↔ Kalshi. Koopt JA op het ene platform en NEE op het andere voor dezelfde gebeurtenis,
 // alleen als beide samen ≤ 99¢ kosten én er na alle kosten winst overblijft. Geen sport/esports. Alleen-lezen weergave.
 import { useEffect, useState } from "react";
+import Hero from "./Hero";
 import { useNewEvents } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -100,21 +101,20 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
   const lastScan = pairs.reduce((m, p) => Math.max(m, p.price_at ? Date.parse(p.price_at) : 0), 0);
   const live = enabled && lastScan > 0 && now - lastScan < 10 * 60_000;
   const winRate = N(s.settled) ? Math.round((N(s.wins) / N(s.settled)) * 100) : null;
-  const kpis = [
-    { l: "Testsaldo", v: usd(N(s.balance ?? bank)), c: cls(N(s.balance ?? bank) - bank), sub: `vrij ${usd(N(s.cash_free ?? bank))} · start ${usd(bank)}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
-    { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)), sub: `${s.open_groups ?? 0} open nep-trade(s)` },
-    { l: "Gevolgde paren", v: String(N(s.pairs_strict) + N(s.pairs_experimental)), c: "", sub: `${s.pairs_strict ?? 0} strikt · ${s.pairs_experimental ?? 0} experimenteel` },
-    { l: "Goede kansen", v: String(s.opportunities_ok ?? 0), c: N(s.opportunities_ok) ? "pos" : "", sub: `van ${s.opportunities_seen ?? 0} bekeken` },
-    { l: "Beste paar 24u", v: ct(s.best_combined_24h), c: s.best_combined_24h !== null && N(s.best_combined_24h) <= maxCombined ? "pos" : "", sub: `grens ≤ ${ct(maxCombined)}` },
+  const facts = [
+    { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)) },
+    { l: "Open trades", v: String(s.open_groups ?? 0) },
+    { l: "Winst / verlies", v: `${s.wins ?? 0} / ${s.losses ?? 0}${winRate !== null ? ` (${winRate}%)` : ""}` },
+    { l: "Gevolgde paren", v: String(N(s.pairs_strict) + N(s.pairs_experimental)) },
+    { l: "Goede kansen", v: `${s.opportunities_ok ?? 0} van ${s.opportunities_seen ?? 0}` },
+    { l: "Beste paar 24 uur", v: ct(s.best_combined_24h), c: s.best_combined_24h !== null && N(s.best_combined_24h) <= maxCombined ? "pos" : "" },
   ];
   const settled = execs.filter((e) => e.execution_status === "settled" && e.settled_at).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
 
   return (
     <div className="w-board">
-      <section className="w-kpis">{kpis.map((k) => (
-        <div className="w-kpi" key={k.l}><div className="k-l">{k.l}</div><div className={`k-v ${k.c}`}>{k.v}</div><div className="k-s">{k.sub}</div></div>
-      ))}</section>
+      <Hero name="Polymarket ↔ Kalshi" accent="#22d37a" balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+        pts={(() => { let c = 0; return settled.map((e) => ({ t: Date.parse(e.settled_at!), v: (c += N(e.pnl)), d: N(e.pnl), label: (e.cross_market_id ? pairById.get(e.cross_market_id)?.pm_question : null) ?? undefined })); })()} />
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
@@ -158,7 +158,6 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
               <div><b>{s.groups ?? 0}</b><span>nep-trades</span></div>
             </div>
           </div>
-          <Equity rows={settled} />
           <div className="w-card w-feed">
             <div className="c-head"><span>Laatst bekeken kansen</span><span className="muted small">nieuwste boven</span></div>
             <ul>{opps.slice(0, 30).map((o) => {
@@ -206,22 +205,6 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
         {!execs.length ? <div className="pad muted small">Nog geen nep-trades sinds de reset. Zodra een paar onder {ct(maxCombined)} komt én na kosten winst geeft, koopt de bot beide kanten (paper).</div> : null}
       </div>
 
-    </div>
-  );
-}
-
-function Equity({ rows }: { rows: XExec[] }) {
-  let cum = 0; const pts = [0, ...rows.map((r) => (cum += N(r.pnl)))];
-  const Wd = 380, H = 90, lo = Math.min(0, ...pts), hi = Math.max(0.01, ...pts);
-  const x = (i: number) => (i / Math.max(1, pts.length - 1)) * (Wd - 8) + 4, y = (v: number) => 6 + (1 - (v - lo) / (hi - lo)) * (H - 12);
-  return (
-    <div className="w-card">
-      <div className="c-head"><span>Resultaat over tijd</span><span className={`num ${cls(cum)}`}>{usd(cum, true)}</span></div>
-      {rows.length ? (<svg viewBox={`0 0 ${Wd} ${H}`} className="w-eq" preserveAspectRatio="none">
-        <line x1="0" x2={Wd} y1={y(0)} y2={y(0)} className="grid" />
-        <path d={`M${x(0)},${y(0)} ` + pts.map((v, i) => `L${x(i)},${y(v)}`).join(" ") + ` L${x(pts.length - 1)},${y(0)} Z`} className={`w-eq-a ${cum >= 0 ? "pos" : "neg"}`} />
-        <path d={pts.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join(" ")} className={`w-eq-l ${cum >= 0 ? "pos" : "neg"}`} />
-      </svg>) : <div className="muted small pad">Nog geen afgewikkelde nep-trades. Deze markten lopen vaak uren tot dagen; de winst staat pas vast bij de uitslag.</div>}
     </div>
   );
 }
