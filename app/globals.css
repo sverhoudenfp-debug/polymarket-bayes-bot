@@ -685,3 +685,34 @@ html { overflow-anchor: auto; }
 .x-exec summary::-webkit-details-marker { display: none; }
 .x-exec .x-legs { padding: 6px 14px 12px; font-size: 12px; color: var(--text-2); display: grid; gap: 3px; }
 @media (max-width: 700px) { .x-exec summary { grid-template-columns: 1fr 80px; } .x-exec summary .hide-sm { display: none; } }
+
+/* =====================================================================  STRATEGIE 4: KRUIS 15 MIN */
+.x-rules.x4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .x-rules.x4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .x-rules.x4 { grid-template-columns: 1fr; } }
+.xc-table { display: grid; }
+.xc-tr { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 90px repeat(4, minmax(0, 1fr)) repeat(2, minmax(0, 1.1fr)) 90px 90px; gap: 8px; align-items: center;
+  padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12.5px; cursor: pointer; transition: background .15s; }
+.xc-tr:hover, .xc-tr.on { background: var(--panel-2); }
+.xc-tr.on { box-shadow: inset 3px 0 0 var(--blue); }
+.xc-th { cursor: default; border-top: 0; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.xc-th:hover { background: none; }
+.a-dot.sm { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 10px; font-style: normal; font-weight: 800; color: #111; vertical-align: -4px; margin-right: 4px; }
+.xc-ref { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px; }
+.xc-ref > div { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line); }
+.xc-ref b { font-size: 13.5px; }
+.xc-mini { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 12px 14px; }
+.xc-mini > div { display: grid; gap: 1px; padding: 8px 10px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line); font-size: 12.5px; }
+@media (max-width: 700px) {
+  .xc-tr { grid-template-columns: 70px 1fr 1fr; padding: 9px 12px; }
+  .xc-tr .hide-sm { display: none; }
+  .w-atabs.x7 { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  .w-atabs.x7 .w-atab { padding: 6px 2px; }
+  .w-atabs.x7 .a-name { font-size: 10px; }
+  .xc-ref { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .xc-ref b { font-size: 12px; }
+}
+.s-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.s-tab .s-short { display: none; }
+@media (max-width: 1250px) { .s-tab .s-d { display: none; } }
+@media (max-width: 900px) { .s-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); } .s-tab .s-long { display: none; } .s-tab .s-short { display: inline; } .s-tab .s-b { font-size: 12px; } }

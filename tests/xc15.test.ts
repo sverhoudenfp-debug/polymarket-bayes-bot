@@ -49,6 +49,7 @@ t("Kalshi-limiet: paar blijft ≤ 97¢ én ≥ 0 na kosten", () => {
   assert.ok(0.47 + lim <= 0.97 + 1e-9);
   assert.ok(1 - 0.47 - 0.0025 - lim - 0.07 * lim * (1 - lim) - C.safety >= 0);
 });
+t("Kalshi-limiet zonder afrondfout: PM 16¢ → Kalshi tot precies 81¢ (= 97¢)", () => assert.equal(kalshiLimit(0.16, 0.0013, 0.85, C), 0.81));
 const fill: Fill = {
   at: "2026-11-30T10:50:00Z", combo: "pm_up_k_no", pairs: 20, pm_side: "up", k_side: "no",
   pm_shares: 20, pm_avg: 0.47, pm_cost: 9.4, pm_fees: 0.04982, pm_levels: L([0.47, 20]),

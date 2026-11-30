@@ -17,7 +17,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
-import { kalshiBook, kalshiBooks, kalshiMarket, type KBook } from "./kalshi.ts";
+import { kalshiBook, kalshiMarket, type KBook } from "./kalshi.ts";
 import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
@@ -96,7 +96,7 @@ export function levelsUsed(asks: Level[], qty: number, limit = 1): Level[] {
  * het paar blijft ≤ maxCombined vóór kosten én levert na alle kosten nog ≥ 0 op. Nooit hoger dan het plan.
  */
 export function kalshiLimit(pmAvg: number, pmFeePer: number, planWorst: number, c: XcCfg): number {
-  let p = Math.min(planWorst, Math.floor((c.maxCombined - pmAvg) * 1000 + 1e-9) / 1000);
+  let p = Math.min(planWorst, Math.floor(Math.round((c.maxCombined - pmAvg) * 1e6) / 1000) / 1000);
   while (p > 0 && 1 - pmAvg - pmFeePer - p - 0.07 * p * (1 - p) - c.safety < 0) p = r4(p - 0.001);
   return p;
 }
@@ -141,10 +141,15 @@ export function auditXc(r: any): Check[] {
     add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
     add(`${n} Kosten Kalshi (7% × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
     add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares, f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
-    const comb = f.k_shares ? (f.pm_cost * (f.k_shares / f.pm_shares) + f.k_cost) / f.k_shares : 0;
-    add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, f.k_shares === 0 || comb <= f.limits.max_combined + 0.0001, `${(comb * 100).toFixed(2)}¢ per paar`);
-    const allIn = f.k_shares ? (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees) / f.k_shares : 0;
-    add(`${n} Winst na alle kosten`, f.k_shares === 0 || allIn < 1, `${(allIn * 100).toFixed(2)}¢ per paar incl. kosten → ${((1 - allIn) * 100).toFixed(2)}¢ winst per paar`);
+    if (f.k_shares > 0) {
+      const comb = f.pm_avg + f.k_avg;
+      add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, comb <= f.limits.max_combined + 0.0001, `${(f.pm_avg * 100).toFixed(2)}¢ + ${(f.k_avg * 100).toFixed(2)}¢ = ${(comb * 100).toFixed(2)}¢`);
+      const allIn = (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees) / f.k_shares;
+      add(`${n} Winst na alle kosten`, allIn < 1, `${(allIn * 100).toFixed(2)}¢ per paar incl. kosten → ${((1 - allIn) * 100).toFixed(2)}¢ winst per paar`);
+    } else {
+      const loss = f.pm_cost + f.pm_fees - f.unwind_proceeds + f.unwind_fees;
+      add(`${n} Kalshi niet gevuld → Polymarket-kant direct terugverkocht`, f.unwind_shares === f.pm_shares, `geen paar; terugverkoop kostte ${loss >= 0 ? "−" : "+"}$${Math.abs(loss).toFixed(2)} (spread + kosten)`);
+    }
     add(`${n} Startprijzen veilig`, f.gap_zone !== null, f.gap_zone === null ? "onbekend" : `"allebei verlies"-gebied ${f.gap_zone.toFixed(6)} (max ${(Number(r.max_gap_pct ?? 0.0003) * 100).toFixed(2)}% van de prijs)`);
   });
   if (r.status === "settled") {
@@ -248,7 +253,10 @@ export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         live.push({ a, pm, k, r });
       }
       if (live.length) {
-        const [pb, kb] = await Promise.all([pmBooks(live.flatMap((x) => [x.pm.up, x.pm.down])), kalshiBooks(live.map((x) => x.k.ticker))]);
+        // Kalshi per markt los opvragen (het verzamel-endpoint kan achterlopen)
+        const [pb, kbs] = await Promise.all([pmBooks(live.flatMap((x) => [x.pm.up, x.pm.down])),
+          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null)))]);
+        const kb = new Map<string, KBook>(kbs.filter((x): x is readonly [string, KBook] => !!x));
         const cash = await cashFree(db, s);
         for (const x of live) {
           const ev = await tickXc(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, polls);
@@ -310,8 +318,21 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     if (patch.note !== r.note || Object.keys(patch).length > 1) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  const pick = cands.sort((x, y) => y.plan.net - x.plan.net)[0];
+  let pick = cands.sort((x, y) => y.plan.net - x.plan.net)[0];
   const pmSide = pick.combo === "pm_up_k_no" ? "up" : "down", kSide = pick.combo === "pm_up_k_no" ? "no" : "yes";
+  // 0) zoals een echte bot: vlak voor het kopen beide orderboeken opnieuw ophalen en opnieuw rekenen
+  try {
+    const [pb2, kb2] = await Promise.all([pmBooks([pmSide === "up" ? pm.up : pm.down]), kalshiBook(k.ticker)]);
+    const b2 = pb2.get(pmSide === "up" ? pm.up : pm.down);
+    if (!b2) return null;
+    const kA2 = kSide === "no" ? kb2.noAsks : kb2.yesAsks;
+    const plan2 = planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee }, c, budget, pm.minOrder);
+    if (plan2.pairs <= 0) {
+      await db.from("pm_xc15_rounds").update({ ...patch, note: "kans verdween bij de controle vlak voor het kopen (verse orderboeken)", updated_at: iso() }).eq("id", r.id);
+      return null;
+    }
+    pick = { ...pick, plan: plan2, pmAsks: b2.asks, pmBids: b2.bids, kAsks: kA2 };
+  } catch { return null; }
   // 1) Polymarket-kant: IOC tegen het echte orderboek, tot de slechtste prijs van het plan
   const pmFill = simulateIOC(pick.pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee);
   if (pmFill.filled < pm.minOrder) return null;

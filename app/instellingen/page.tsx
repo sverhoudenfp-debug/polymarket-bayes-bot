@@ -54,6 +54,21 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 4 — Kruis 15 min: Up/Down Polymarket ↔ Kalshi (alleen paper)",
+    note: "Koopt UP op Polymarket + NO op Kalshi (of DOWN + YES) voor dezelfde munt en dezelfde 15 minuten. Alleen als het paar onder de grens blijft én er na alle kosten van beide platforms winst overblijft. Vlak voor het kopen worden beide orderboeken opnieuw opgehaald.",
+    fields: {
+      xc15_enabled: { label: "Strategie aan", help: "Elke 15 minuten, 7 munten (BTC, ETH, SOL, XRP, DOGE, HYPE, BNB).", unit: "bool" },
+      xc15_kill_switch: { label: "Noodstop kruis 15 min", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xc15_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      xc15_max_combined: { label: "Paar maximaal (vóór kosten)", help: "Polymarket-prijs + Kalshi-prijs samen. Standaard 97¢.", unit: "cents" },
+      xc15_min_net_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Na kosten van beide platforms en de veiligheidsmarge. Standaard 1¢.", unit: "cents" },
+      xc15_safety_margin: { label: "Veiligheidsmarge per paar", help: "Extra buffer bovenop de kosten. Standaard 0,5¢.", unit: "cents" },
+      xc15_max_usd_per_round: { label: "Max inzet per munt per ronde", help: "Totaal van beide kanten incl. kosten. Standaard $30.", unit: "usd" },
+      xc15_max_ref_gap_pct: { label: "Max verschil in startprijs", help: "Verschil tussen de startprijs van Polymarket en de doelprijs van Kalshi (in het nadeel). Standaard 0,03%.", unit: "pct" },
+      xc15_stop_before_end_sec: { label: "Niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 60 s (dan meten beide platforms de eindprijs).", unit: "sec" },
+    },
+  },
+  {
     title: "Algemeen",
     fields: {
       kill_switch: { label: "Algemene noodstop", help: "Aan = de bot opent nergens meer nieuwe posities.", unit: "bool" },
