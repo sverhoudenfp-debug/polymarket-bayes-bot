@@ -9,7 +9,7 @@ import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsByTicker, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook, seriesOf } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
-import { runMatching } from "./xmatch.ts";
+import { isSportText, runMatching, SPORT_TYPES } from "./xmatch.ts";
 
 type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const CLOB = "https://clob.polymarket.com";
@@ -163,6 +163,12 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   if (s.xa_allow_edge_case_diff) statuses.push("experimental"); // Experimental Arbitrage (alleen paper)
   const { data: pairs } = await db.from("pm_cross_markets").select("*").in("matching_status", statuses)
     .order("updated_at", { ascending: true }).limit(40);
+  // geen sport/esports in strategie 3: bestaande sportkoppelingen worden afgewezen
+  const sportIds = (pairs ?? []).filter((p) => SPORT_TYPES.includes(p.market_type) || /GAME-|MATCH-|SPREAD-|TOTAL-/.test(String(p.kalshi_market_id)) || isSportText(String(p.pm_question ?? ""))).map((p) => p.id);
+  if (sportIds.length) {
+    await db.from("pm_cross_markets").update({ matching_status: "rejected", reject_category: "different_type", matching_reason: "Sport/esports: strategie 3 handelt geen wedstrijden", updated_at: iso() }).in("id", sportIds);
+  }
+  pairs?.splice(0, pairs.length, ...pairs.filter((p) => !sportIds.includes(p.id)));
   if (!pairs?.length) return "nog geen gevalideerde koppelingen om te scannen";
   await agent.step(`Orderboeken ophalen voor ${pairs.length} gekoppelde markten`);
 
@@ -382,6 +388,15 @@ async function limitsBlock(db: SupabaseClient, s: S, plan: Plan, st: Strategy, t
     const add = (st.a.platform === pf ? plan.costA : 0) + (st.b.platform === pf ? plan.costB : 0);
     if (cur + add > Number(s.xa_max_platform_usd)) return `max blootstelling ${pf} ${usd(Number(s.xa_max_platform_usd))} bereikt`;
   }
+  // eigen testsaldo van strategie 3 (start + gerealiseerd sinds reset − geld in open posities)
+  const since = s.xa_reset_at ?? "1970-01-01";
+  const { data: allG } = await db.from("pm_cross_execution").select("execution_status, pnl, total_cost, total_fees").gte("created_at", since);
+  let free = Number(s.xa_bankroll ?? 1000);
+  for (const g of allG ?? []) {
+    if (g.execution_status === "settled") free += Number(g.pnl ?? 0);
+    else if (!["failed", "expired"].includes(String(g.execution_status))) free -= Number(g.total_cost ?? 0) + Number(g.total_fees ?? 0);
+  }
+  if (plan.totalCost + plan.totalFees > free) return `testsaldo te laag (${usd(free)} vrij)`;
   const start = new Date(); start.setUTCHours(0, 0, 0, 0);
   const { data: today } = await db.from("pm_cross_execution").select("pnl").eq("track", track).eq("execution_status", "settled").gte("settled_at", start.toISOString());
   const loss = (today ?? []).reduce((a, g) => a + Number(g.pnl ?? 0), 0);

@@ -27,6 +27,15 @@ export const CATS = [
 ] as const;
 type Cat = typeof CATS[number];
 const SPORTS: MType[] = ["winner", "spread", "total", "score", "draw", "half", "advance", "props"];
+// Strategie 3 handelt GEEN sport/esports (keuze eigenaar 30 nov): bij wedstrijden bestaat o.a. een gelijkspel,
+// en de regels bij uitstel/afgelasting verschillen per platform.
+export const SPORT_TYPES: MType[] = [...SPORTS, "tournament"];
+/** Series met categorie "Sports" (of esports) op Kalshi. */
+async function sportSeries(db: SupabaseClient): Promise<Set<string>> {
+  const { data } = await db.from("pm_kalshi_series").select("ticker, category").or("category.ilike.%sport%,category.ilike.%esport%");
+  return new Set((data ?? []).map((x) => String(x.ticker)));
+}
+export const isSportText = (t: string) => pmSport(t) !== null;
 // soorten zonder drempelbedrag: getallen in de vraag zijn dan meestal deel van een naam (Como 1907, 100 Thieves)
 const NO_THRESHOLD: MType[] = ["winner", "tournament", "advance", "draw", "half", "score"];
 // soorten waarbij het exacte meetmoment telt (prijs om 17:00, temperatuur op dag X, cijfer van maand Y)
@@ -89,7 +98,8 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
     const teams = pmTeams(m.question, m.outcome_yes, m.outcome_no);
     const pt = tokensOf(`${m.question} ${teams.join(" ")}`);
     return { m, pt, pn: numbersOf(m.question), type: pmType(m.question), date: pmEventDate(m.question, m.end_date), teams };
-  }).filter((x) => x.pt.length >= 1 && x.type !== "crypto_updown15");
+  }).filter((x) => x.pt.length >= 1 && x.type !== "crypto_updown15" && !SPORT_TYPES.includes(x.type) && !isSportText(x.m.question));
+  const sportSer = await sportSeries(db);
   const byId = new Map(items.map((x) => [x.m.id, x]));
 
   let combos = 0, typeRej = 0, dateRej = 0, wordRej = 0, numRej = 0;
@@ -104,6 +114,8 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
       if (!x) continue;
       const kTitle = `${r.title ?? ""} ${r.yes_sub_title ?? ""}`;
       const kt = kalshiType(r.ticker, r.title ?? "", r.yes_sub_title ?? "");
+      // geen sport aan de Kalshi-kant
+      if (SPORT_TYPES.includes(kt) || sportSer.has(seriesOf(r.ticker) ?? "") || /GAME-|MATCH-|SPREAD-|TOTAL-/.test(r.ticker)) { typeRej++; continue; }
       // 1. zelfde soort markt (wie wint ≠ exacte score ≠ handicap …)
       if (kt === "crypto_updown15" || (x.type !== "other" && kt !== "other" && x.type !== kt)) { typeRej++; continue; }
       // 2. zelfde dag (datum uit de vraag en uit de Kalshi-ticker, 1 dag speling voor tijdzones)
@@ -245,6 +257,9 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
       const pn = numbersOf(c.pm_question ?? ""), kn = numbersOf(kText);
       const end = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
       let why: [Cat, string] | null = null;
+      if (SPORT_TYPES.includes(type) || kalshiSport(`${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`) !== null || isSportText(c.pm_question ?? "")) {
+        why = ["different_type", "Sport/esports: strategie 3 handelt geen wedstrijden"];
+      }
       const kt = kalshiType(String(k.ticker ?? c.kalshi_market_id), String(k.title ?? ""), String(k.yes_sub_title ?? ""));
       const kd = kalshiEventDate(String(k.ticker ?? c.kalshi_market_id)), pd = pmEventDate(c.pm_question ?? "", c.pm_end);
       if (kt === "crypto_updown15" || (type !== "other" && kt !== "other" && type !== kt)) {

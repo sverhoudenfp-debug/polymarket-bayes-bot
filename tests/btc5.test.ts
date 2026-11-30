@@ -91,5 +91,20 @@ t("Regelcontrole: ongelijke aantallen of verkeerde winst → rood", () => {
   assert.ok(auditRound({ ...hedgedRound, pnl: 1.5 }).some((x) => !x.ok && x.rule.includes("Resultaat")));
   assert.ok(auditRound({ ...hedgedRound, second_fees: 0.1 }).some((x) => !x.ok && x.rule.includes("Kosten")));
 });
+// ---- nieuwe regel (30 nov): direct dekken zodra het paar ≤ 98,5¢ is
+const C2 = cfgOf({ btc5_target_combined: 0.985, btc5_fallback_combined: 0.985 });
+t("Nieuwe regel: 50¢ + 48¢ = 98¢ → meteen dekken (ook vóór 3:00)", () => {
+  assert.ok(planSecond(L([0.48, 500]), 20, 10, 0.25, FEE, C2).ok);
+});
+t("Nieuwe regel: 50¢ + 48,5¢ = 98,5¢ → net wel; 50¢ + 49¢ → niet", () => {
+  assert.ok(planSecond(L([0.485, 500]), 20, 10, 0.25, FEE, C2).ok);
+  assert.ok(!planSecond(L([0.49, 500]), 20, 10, 0.25, FEE, C2).ok);
+});
+t("Nieuwe regel: lager is beter — 50¢ + 40¢ = 90¢ → kopen", () => {
+  assert.ok(planSecond(L([0.40, 500]), 20, 10, 0.25, FEE, C2).ok);
+});
+t("15-min: noodrem-moment naar verhouding (3:00 van 5:00 → 9:00 van 15:00)", () => {
+  assert.equal(cfgOf({}, 5, 0.01, "15m").fallbackAfterSec, 540);
+});
 console.log(out.join("\n")); console.log(`\n${passed}/${out.filter((l) => /^[✓✗]/.test(l)).length} geslaagd`);
 if (out.some((l) => l.startsWith("✗"))) process.exit(1);
