@@ -1,9 +1,50 @@
 // Strategie 4 — Kruis-arbitrage 15 min: Polymarket Up/Down ↔ Kalshi "price up in next 15 mins?" (ALTIJD paper).
-// (probe-versie; wordt hieronder uitgebreid)
+//
+// Beide platforms hebben elke 15 minuten dezelfde vraag voor BTC, ETH, SOL, XRP, DOGE, HYPE en BNB:
+//   Polymarket  "Up"  = 60-s TWAP (Chainlink) aan het einde  ≥ prijs aan het begin
+//   Kalshi      "Yes" = 60-s gemiddelde (CF Benchmarks) aan het einde ≥ 60-s gemiddelde vóór de start ("Target Price")
+// Koop je UP op Polymarket + NO op Kalshi (of DOWN op Polymarket + YES op Kalshi), dan betaalt normaal precies één kant $1.
+// Kost dat paar inclusief ALLE kosten minder dan $1, dan is het verschil winst.
+//
+// Restrisico: de twee platforms gebruiken een andere prijsbron. Eindigt de koers vlak bij de startprijs, dan kunnen ze
+// het oneens zijn: dan winnen óf allebei (+$1 extra) óf verliezen allebei. Daarom:
+//   - alleen als de startprijzen van beide platforms bijna gelijk zijn (instelbaar, standaard ≤ 0,03% verschil), en
+//     alleen de combinatie waarbij een verschil in startprijs in ons voordeel uitvalt;
+//   - een ruime winstmarge (paar ≤ 97¢ vóór kosten én ≥ 1¢ netto per paar na kosten en veiligheidsmarge);
+//   - en we registreren bij ELKE ronde beide uitslagen, zodat het dashboard laat zien hoe vaak ze het oneens zijn.
+// Uitvoering zo echt mogelijk: eerst Polymarket (IOC tegen het echte orderboek), dan een VERS Kalshi-orderboek;
+// lukt Kalshi maar deels, dan wordt het teveel aan Polymarket-aandelen meteen terugverkocht tegen de echte biedingen.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { Agent } from "./agent.ts";
+import { gammaGet, parseArr } from "./polymarket.ts";
+import { kalshiBook, kalshiBooks, kalshiMarket, type KBook } from "./kalshi.ts";
+import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
+const CLOB = "https://clob.polymarket.com";
+const WIN = 900_000;
 export const XC_ASSETS = ["btc", "eth", "sol", "xrp", "doge", "hype", "bnb"] as const;
+export const XC_NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP", doge: "DOGE", hype: "HYPE", bnb: "BNB" };
+const KFEE: FeeModel = { kind: "kalshi", rate: 0.07, multiplier: 1 }; // series KX…15M: fee_type quadratic, multiplier 1
+// deno-lint-ignore no-explicit-any
+type S = Record<string, any>;
+type Combo = "pm_up_k_no" | "pm_down_k_yes";
+export const COMBO_NL: Record<Combo, string> = { pm_up_k_no: "UP Polymarket + NO Kalshi", pm_down_k_yes: "DOWN Polymarket + YES Kalshi" };
+const iso = (ms = Date.now()) => new Date(ms).toISOString();
+const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+const r5 = (x: number) => Math.round(x * 1e5) / 1e5;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export type XcCfg = {
+  maxCombined: number; minNet: number; minRoi: number; safety: number; maxUsd: number; maxFills: number;
+  maxGapPct: number; entryAfter: number; stopBefore: number; maxSlippage: number;
+};
+export const xcCfg = (s: S): XcCfg => ({
+  maxCombined: Number(s.xc15_max_combined ?? 0.97), minNet: Number(s.xc15_min_net_per_pair ?? 0.01), minRoi: Number(s.xc15_min_roi ?? 0.01),
+  safety: Number(s.xc15_safety_margin ?? 0.005), maxUsd: Number(s.xc15_max_usd_per_round ?? 30), maxFills: Number(s.xc15_max_fills ?? 3),
+  maxGapPct: Number(s.xc15_max_ref_gap_pct ?? 0.0003), entryAfter: Number(s.xc15_entry_after_sec ?? 15) * 1000,
+  stopBefore: Number(s.xc15_stop_before_end_sec ?? 60) * 1000, maxSlippage: 0.03,
+});
 
 /** Kalshi event-ticker voor een venster dat eindigt op endMs: KX<ASSET>15M-<YY><MON><DD><HHMM ET>. */
 export function kalshiEvent(asset: string, endMs: number): string {
@@ -12,21 +53,347 @@ export function kalshiEvent(asset: string, endMs: number): string {
   return `KX${asset.toUpperCase()}15M-${p.year}${String(p.month).toUpperCase()}${p.day}${p.hour}${p.minute}`;
 }
 
-export async function probe(_db: SupabaseClient): Promise<string> {
-  const now = Date.now(), start = Math.floor(now / 900_000) * 900_000, end = start + 900_000;
-  const out: Record<string, unknown> = { start: new Date(start).toISOString() };
-  for (const a of XC_ASSETS) {
-    const slug = `${a}-updown-15m-${start / 1000}`;
-    const ev = (await (await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`)).json())?.[0];
-    const m = ev?.markets?.[0];
-    const evT = kalshiEvent(a, end);
-    const kj = await (await fetch(`${K}/markets?event_ticker=${evT}`)).json();
-    const km = kj?.markets?.[0];
-    out[a] = {
-      pm: m ? { fee: m.feeSchedule?.rate ?? m.feeSchedule, cfg: JSON.stringify(m.cryptoMarketConfig ?? null).slice(0, 500), cfgId: m.cryptoMarketConfigId, liq: m.liquidityNum, ask: m.bestAsk } : null,
-      ptb: a === "btc" || a === "doge" ? await fetch(`https://polymarket.com/api/crypto/crypto-price?symbol=${a.toUpperCase()}&eventStartTime=${new Date(start).toISOString()}&variant=fifteen&endDate=${new Date(end).toISOString()}`).then(async (r) => `${r.status} ${(await r.text()).slice(0, 300)}`).catch((e) => String(e)) : undefined,
-      k: km ? { t: km.ticker, floor: km.floor_strike, ya: km.yes_ask_dollars, na: km.no_ask_dollars } : evT,
-    };
-  }
-  return JSON.stringify(out);
+// ---------------------------------------------------------------- pure beslislogica (getest in tests/xc15.test.ts)
+
+/**
+ * Welke combinatie(s) zijn veilig gezien de twee startprijzen?
+ * S = Polymarket-startprijs, T = Kalshi-doelprijs. Met (bijna) dezelfde eindprijs E:
+ *   UP-PM + NO-K verliest allebei als T ≤ E < S  (alleen mogelijk als T < S)
+ *   DOWN-PM + YES-K verliest allebei als S ≤ E < T (alleen mogelijk als S < T)
+ * Een combinatie mag als dat "allebei verlies"-gebied niet bestaat of kleiner is dan maxGapPct van de prijs.
+ */
+export function comboAllowed(combo: Combo, S: number | null, T: number | null, maxGapPct: number): { ok: boolean; zone: number | null; why: string } {
+  if (!S || !T) return { ok: false, zone: null, why: "startprijs van een van beide platforms nog onbekend" };
+  const zone = combo === "pm_up_k_no" ? Math.max(0, S - T) : Math.max(0, T - S);
+  const ok = zone <= maxGapPct * S + 1e-12;
+  return { ok, zone, why: ok ? "" : `startprijzen verschillen ${((zone / S) * 100).toFixed(3)}% in het nadeel van deze combinatie` };
 }
+
+export type Legs = { pm: Level[]; k: Level[]; pmFee: FeeModel };
+/** Beste plan voor één combinatie (gelijke aantallen, alle drempels, budget). */
+export function planCombo(l: Legs, c: XcCfg, budget: number, pmMinOrder: number) {
+  return planPairs({
+    a: l.pm, b: l.k, feeA: l.pmFee, feeB: KFEE, maxCombined: c.maxCombined, safety: c.safety, minProfitPerPair: c.minNet, minRoi: c.minRoi,
+    maxUsd: budget, minOrderA: pmMinOrder, minOrderB: 1, maxSlippage: c.maxSlippage,
+  });
+}
+
+/** Welke orderboekniveaus `qty` aandelen tot `limit` raken (bewijs voor het dashboard). */
+export function levelsUsed(asks: Level[], qty: number, limit = 1): Level[] {
+  const out: Level[] = [];
+  let left = qty;
+  for (const l of [...asks].filter((x) => x.price <= limit + 1e-12).sort((a, b) => a.price - b.price)) {
+    if (left <= 1e-9) break;
+    const q = Math.min(left, l.size);
+    out.push({ price: l.price, size: r4(q) });
+    left -= q;
+  }
+  return out;
+}
+
+/**
+ * Hoogste Kalshi-prijs (limiet) voor de tweede kant, gegeven wat de Polymarket-kant per aandeel kostte:
+ * het paar blijft ≤ maxCombined vóór kosten én levert na alle kosten nog ≥ 0 op. Nooit hoger dan het plan.
+ */
+export function kalshiLimit(pmAvg: number, pmFeePer: number, planWorst: number, c: XcCfg): number {
+  let p = Math.min(planWorst, Math.floor((c.maxCombined - pmAvg) * 1000 + 1e-9) / 1000);
+  while (p > 0 && 1 - pmAvg - pmFeePer - p - 0.07 * p * (1 - p) - c.safety < 0) p = r4(p - 0.001);
+  return p;
+}
+
+export type Fill = {
+  at: string; combo: Combo; pairs: number; pm_side: "up" | "down"; k_side: "yes" | "no";
+  pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Level[];
+  k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Level[];
+  unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
+  combined: number; net_expected: number; limits: { max_combined: number; min_net: number; safety: number };
+  book_pm: Level[]; book_k: Level[]; k_delay_ms: number; gap_zone: number | null;
+};
+
+/** Uitbetaling van één vulling na beide uitslagen (eventueel te veel PM-aandelen zijn al verkocht). */
+export function fillPnl(f: Fill, pmWinner: "up" | "down", kResult: "yes" | "no") {
+  const payout = (f.pm_side === pmWinner ? f.pm_shares - f.unwind_shares : 0) + (f.k_side === kResult ? f.k_shares : 0);
+  const cost = f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees;
+  return { payout: r4(payout), pnl: r4(payout - cost) };
+}
+
+// ---------------------------------------------------------------- regelcontrole per ronde
+
+export type Check = { rule: string; ok: boolean; detail: string };
+// deno-lint-ignore no-explicit-any
+export function auditXc(r: any): Check[] {
+  const out: Check[] = [];
+  const add = (rule: string, ok: boolean, detail: string) => out.push({ rule, ok, detail });
+  const fills: Fill[] = r.fills ?? [];
+  add("Zelfde 15-minutenvenster op beide platforms", Date.parse(r.k_open) === Date.parse(r.start_ts) && Date.parse(r.k_close) === Date.parse(r.end_ts),
+    `Polymarket ${r.start_ts?.slice(11, 16)}–${r.end_ts?.slice(11, 16)} UTC · Kalshi ${String(r.k_open ?? "?").slice(11, 16)}–${String(r.k_close ?? "?").slice(11, 16)} UTC`);
+  const rate = Number(r.pm_fee_rate ?? 0);
+  fills.forEach((f, i) => {
+    const n = `#${i + 1}`;
+    const sz = (l: Level[]) => l.reduce((a, x) => a + x.size, 0), cs = (l: Level[]) => l.reduce((a, x) => a + x.size * x.price, 0);
+    add(`${n} Tegengestelde uitkomsten`, (f.pm_side === "up" && f.k_side === "no") || (f.pm_side === "down" && f.k_side === "yes"), COMBO_NL[f.combo]);
+    add(`${n} Echte orderboekprijzen Polymarket`, Math.abs(sz(f.pm_levels) - f.pm_shares) < 1e-6 && Math.abs(cs(f.pm_levels) - f.pm_cost) < 0.0002,
+      `${f.pm_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${cs(f.pm_levels).toFixed(4)}`);
+    add(`${n} Echte orderboekprijzen Kalshi`, f.k_shares === 0 || (Math.abs(sz(f.k_levels) - f.k_shares) < 1e-6 && Math.abs(cs(f.k_levels) - f.k_cost) < 0.0002),
+      `${f.k_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ") || "niets gevuld"} (vers orderboek, ${f.k_delay_ms} ms later)`);
+    const pmFee = f.pm_levels.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
+    const kFee = f.k_levels.reduce((a, l) => a + (takerFee(KFEE, l.size, l.price) ?? 0), 0);
+    add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
+    add(`${n} Kosten Kalshi (7% × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
+    add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares, f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
+    const comb = f.k_shares ? (f.pm_cost * (f.k_shares / f.pm_shares) + f.k_cost) / f.k_shares : 0;
+    add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, f.k_shares === 0 || comb <= f.limits.max_combined + 0.0001, `${(comb * 100).toFixed(2)}¢ per paar`);
+    const allIn = f.k_shares ? (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees) / f.k_shares : 0;
+    add(`${n} Winst na alle kosten`, f.k_shares === 0 || allIn < 1, `${(allIn * 100).toFixed(2)}¢ per paar incl. kosten → ${((1 - allIn) * 100).toFixed(2)}¢ winst per paar`);
+    add(`${n} Startprijzen veilig`, f.gap_zone !== null, f.gap_zone === null ? "onbekend" : `"allebei verlies"-gebied ${f.gap_zone.toFixed(6)} (max ${(Number(r.max_gap_pct ?? 0.0003) * 100).toFixed(2)}% van de prijs)`);
+  });
+  if (r.status === "settled") {
+    let pay = 0, pnl = 0;
+    for (const f of fills) { const x = fillPnl(f, r.pm_winner, r.k_result); pay += x.payout; pnl += x.pnl; }
+    add("Uitslag van beide platforms", !!r.pm_winner && !!r.k_result, `Polymarket: ${String(r.pm_winner).toUpperCase()} · Kalshi: ${String(r.k_result).toUpperCase()}${r.mismatch ? " · ⚠ platforms oneens" : ""}`);
+    add("Resultaat klopt tot op de cent", Math.abs(pay - Number(r.payout)) < 0.0002 && Math.abs(pnl - Number(r.pnl)) < 0.0002, `uitbetaling $${pay.toFixed(2)} → resultaat ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(4)}`);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- markten en orderboeken
+
+type PmMarket = { id: string; slug: string; up: string; down: string; fee: FeeModel; rate: number; minOrder: number; tick: number; endMs: number };
+type KMarket = { ticker: string; target: number | null; open: string; close: string };
+type PBook = { asks: Level[]; bids: Level[] };
+
+async function loadPm(asset: string, startMs: number): Promise<PmMarket | null> {
+  const slug = `${asset}-updown-15m-${startMs / 1000}`;
+  const r = await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`Gamma ${r.status}`);
+  const m = (await r.json())?.[0]?.markets?.[0];
+  if (!m) return null;
+  const outs = parseArr(m.outcomes).map((x) => x.toLowerCase()), toks = parseArr(m.clobTokenIds);
+  const iu = outs.indexOf("up"), id = outs.indexOf("down");
+  if (iu < 0 || id < 0) return null;
+  const fs = typeof m.feeSchedule === "string" ? JSON.parse(m.feeSchedule) : m.feeSchedule;
+  const rate = m.feesEnabled === false ? 0 : Number(fs?.rate);
+  const fee: FeeModel = m.feesEnabled === false ? { kind: "none", label: "geen kosten" }
+    : Number.isFinite(rate) ? { kind: "polymarket", rate, exponent: Number(fs?.exponent ?? 1) } : { kind: "unknown", reason: "kostenschema ontbreekt" };
+  return { id: String(m.id), slug, up: toks[iu], down: toks[id], fee, rate: Number.isFinite(rate) ? rate : 0,
+    minOrder: Number(m.orderMinSize) || 5, tick: Number(m.orderPriceMinTickSize) || 0.01, endMs: Date.parse(m.endDate) || startMs + WIN };
+}
+
+async function loadK(asset: string, endMs: number): Promise<KMarket | null> {
+  const r = await fetch(`${K}/markets?event_ticker=${kalshiEvent(asset, endMs)}`, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`Kalshi ${r.status}`);
+  const m = (await r.json())?.markets?.[0];
+  if (!m) return null;
+  return { ticker: String(m.ticker), target: Number.isFinite(Number(m.floor_strike)) ? Number(m.floor_strike) : null, open: m.open_time, close: m.close_time };
+}
+
+/** Polymarket-startprijs ("price to beat") zoals de website die toont. */
+async function pmOpenPrice(asset: string, startMs: number): Promise<number | null> {
+  try {
+    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=fifteen&endDate=${iso(startMs + WIN)}`;
+    const j = await (await fetch(u, { headers: { accept: "application/json" } })).json();
+    const v = Number(j?.openPrice);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch { return null; }
+}
+
+async function pmBooks(tokens: string[]): Promise<Map<string, PBook>> {
+  const r = await fetch(`${CLOB}/books`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tokens.map((t) => ({ token_id: t }))) });
+  if (!r.ok) throw new Error(`Polymarket-orderboek ${r.status}`);
+  const out = new Map<string, PBook>();
+  const lv = (a: { price: string; size: string }[] | undefined) => (a ?? []).map((x) => ({ price: Number(x.price), size: Number(x.size) })).filter((l) => l.size > 0 && l.price > 0 && l.price < 1);
+  // deno-lint-ignore no-explicit-any
+  for (const b of (await r.json()) as any[]) out.set(String(b.asset_id), { asks: lv(b.asks).sort((a, c) => a.price - c.price), bids: lv(b.bids).sort((a, c) => c.price - a.price) });
+  return out;
+}
+
+// ---------------------------------------------------------------- de taak (elke minuut, loopt ±54 s)
+
+export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
+  const settled = await settleXc(db, agent);
+  await db.from("pm_xc15_ticks").delete().lt("ts", iso(Date.now() - 12 * 3600_000));
+  if (s.kill_switch || s.xc15_kill_switch || s.xc15_enabled === false) return `strategie 4 staat uit/noodstop. ${settled}`;
+  const c = xcCfg(s);
+  const assets: string[] = (Array.isArray(s.xc15_assets) && s.xc15_assets.length ? s.xc15_assets : [...XC_ASSETS]).filter((a: string) => (XC_ASSETS as readonly string[]).includes(a));
+  const t0 = Date.now();
+  const pmC = new Map<string, PmMarket | null>(), kC = new Map<string, KMarket | null>();
+  let polls = 0, events: string[] = [];
+  while (Date.now() - t0 < 54_000) {
+    polls++;
+    const now = Date.now(), start = Math.floor(now / WIN) * WIN, end = start + WIN;
+    try {
+      // deno-lint-ignore no-explicit-any
+      const live: { a: string; pm: PmMarket; k: KMarket; r: any }[] = [];
+      for (const a of assets) {
+        const key = `${a}:${start}`;
+        if (!pmC.has(key)) pmC.set(key, await loadPm(a, start).catch(() => null));
+        if (!kC.has(key) || !kC.get(key)) kC.set(key, await loadK(a, end).catch(() => null));
+        const pm = pmC.get(key), k = kC.get(key);
+        let { data: r } = await db.from("pm_xc15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle();
+        if (!r) {
+          await db.from("pm_xc15_rounds").upsert({
+            asset: a, start_ts: iso(start), end_ts: iso(end), pm_slug: pm?.slug ?? `${a}-updown-15m-${start / 1000}`, pm_market_id: pm?.id ?? null,
+            pm_fee_rate: pm?.rate ?? null, k_ticker: k?.ticker ?? null, k_target: k?.target ?? null, k_open: k?.open ?? null, k_close: k?.close ?? null,
+            status: pm && k ? "watching" : "no_trade", note: !pm ? "markt niet gevonden op Polymarket" : !k ? "markt niet gevonden op Kalshi" : null, max_gap_pct: c.maxGapPct,
+          }, { onConflict: "asset,start_ts", ignoreDuplicates: true });
+          ({ data: r } = await db.from("pm_xc15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle());
+        }
+        if (!r || !pm || !k) continue;
+        // startprijzen bijwerken zodra bekend
+        const patch: S = {};
+        if (!r.k_ticker) Object.assign(patch, { k_ticker: k.ticker, k_target: k.target, k_open: k.open, k_close: k.close, status: r.status === "no_trade" ? "watching" : r.status, note: null });
+        if (r.k_target === null && k.target !== null) patch.k_target = k.target;
+        if (r.pm_open_price === null && now - start > 5_000) { const op = await pmOpenPrice(a, start); if (op) patch.pm_open_price = op; }
+        if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xc15_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
+        live.push({ a, pm, k, r });
+      }
+      if (live.length) {
+        const [pb, kb] = await Promise.all([pmBooks(live.flatMap((x) => [x.pm.up, x.pm.down])), kalshiBooks(live.map((x) => x.k.ticker))]);
+        const cash = await cashFree(db, s);
+        for (const x of live) {
+          const ev = await tickXc(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, polls);
+          if (ev) events.push(ev);
+        }
+      }
+    } catch (e) {
+      events.push(`fout: ${String(e).slice(0, 120)}`);
+      await sleep(3000);
+    }
+    await sleep(2000);
+  }
+  // ronde voorbij zonder vulling → no_trade (uitslag wordt toch vastgelegd voor de statistiek)
+  await db.from("pm_xc15_rounds").update({ status: "no_trade", updated_at: iso() }).eq("status", "watching").lt("end_ts", iso());
+  events = [...new Set(events)];
+  return `Kruis 15m (${assets.map((a) => XC_NL[a]).join("/")}): ${polls} prijscontroles${events.length ? ` · ${events.join(" · ")}` : ""}. ${settled}`;
+}
+
+// deno-lint-ignore no-explicit-any
+async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: PmMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, poll: number): Promise<string | null> {
+  const up = pb.get(pm.up), dn = pb.get(pm.down), kk = kb.get(k.ticker);
+  const best = (l?: Level[]) => l?.[0]?.price ?? null;
+  const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
+  const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
+  if (poll % 2 === 1) {
+    await db.from("pm_xc15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2 });
+  }
+  const bestSeen = [c1, c2].filter((x): x is number => x !== null);
+  const patch: S = {};
+  if (bestSeen.length && (r.best_combined_seen === null || Math.min(...bestSeen) < Number(r.best_combined_seen))) patch.best_combined_seen = Math.min(...bestSeen);
+  const fills: Fill[] = r.fills ?? [];
+  const tag = `${XC_NL[a]} ${hhmm(start)}`;
+  const canTrade = ["watching", "entered"].includes(r.status) && now - start >= c.entryAfter && now <= end - c.stopBefore && fills.length < c.maxFills;
+  if (!canTrade || pm.fee.kind === "unknown" || !up || !dn || !kk) {
+    if (Object.keys(patch).length) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
+  const spent = fills.reduce((s2, f) => s2 + f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees, 0);
+  const budget = Math.min(c.maxUsd - spent, cash.free - 1);
+  if (budget < 2) {
+    if (cash.free < c.maxUsd) patch.note = `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`;
+    if (Object.keys(patch).length) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
+  // beide combinaties doorrekenen, de beste (hoogste netto winst) kiezen
+  const cands: { combo: Combo; plan: ReturnType<typeof planCombo>; gap: ReturnType<typeof comboAllowed>; pmAsks: Level[]; pmBids: Level[]; kAsks: Level[] }[] = [];
+  const notes: string[] = [];
+  for (const combo of ["pm_up_k_no", "pm_down_k_yes"] as Combo[]) {
+    const pmAsks = combo === "pm_up_k_no" ? up.asks : dn.asks, pmBids = combo === "pm_up_k_no" ? up.bids : dn.bids;
+    const kAsks = combo === "pm_up_k_no" ? kk.noAsks : kk.yesAsks;
+    const gap = comboAllowed(combo, r.pm_open_price ? Number(r.pm_open_price) : null, r.k_target ? Number(r.k_target) : null, c.maxGapPct);
+    const plan = planCombo({ pm: pmAsks, k: kAsks, pmFee: pm.fee }, c, budget, pm.minOrder);
+    if (!gap.ok) { if (plan.pairs > 0) notes.push(`${COMBO_NL[combo]}: ${gap.why}`); continue; }
+    if (plan.pairs > 0) cands.push({ combo, plan, gap, pmAsks, pmBids, kAsks });
+  }
+  if (!cands.length) {
+    const lo = bestSeen.length ? Math.min(...bestSeen) : null;
+    patch.note = notes[0] ?? (lo === null ? "geen aanbod" : `beste paar nu ${(lo * 100).toFixed(1)}¢ — na kosten nog geen ${(c.minNet * 100).toFixed(1)}¢ winst per paar`);
+    if (patch.note !== r.note || Object.keys(patch).length > 1) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
+  const pick = cands.sort((x, y) => y.plan.net - x.plan.net)[0];
+  const pmSide = pick.combo === "pm_up_k_no" ? "up" : "down", kSide = pick.combo === "pm_up_k_no" ? "no" : "yes";
+  // 1) Polymarket-kant: IOC tegen het echte orderboek, tot de slechtste prijs van het plan
+  const pmFill = simulateIOC(pick.pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee);
+  if (pmFill.filled < pm.minOrder) return null;
+  // 2) Kalshi-kant: VERS orderboek (zoals in het echt een fractie later), IOC tot de slechtste prijs van het plan
+  const tK = Date.now();
+  const fresh = await kalshiBook(k.ticker).catch(() => kk);
+  const kDelay = Date.now() - tK;
+  const kAsks = kSide === "no" ? fresh.noAsks : fresh.yesAsks;
+  const kLim = kalshiLimit(pmFill.cost / pmFill.filled, pmFill.fees / pmFill.filled, pick.plan.worstB, c);
+  const kFill = kLim > 0 ? simulateIOC(kAsks, pmFill.filled, kLim, KFEE) : { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
+  // 3) te veel PM-aandelen (Kalshi deels gevuld) → meteen terugverkopen tegen de echte biedingen
+  const extra = pmFill.filled - kFill.filled;
+  const unwind = extra > 0 ? simulateSell(pick.pmBids, extra, pm.fee) : { sold: 0, proceeds: 0, fees: 0 };
+  const f: Fill = {
+    at: iso(), combo: pick.combo, pairs: kFill.filled, pm_side: pmSide, k_side: kSide,
+    pm_shares: pmFill.filled, pm_avg: r4(pmFill.avg), pm_cost: r4(pmFill.cost), pm_fees: r5(pmFill.fees), pm_levels: levelsUsed(pick.pmAsks, pmFill.filled, pick.plan.worstA),
+    k_shares: kFill.filled, k_avg: r4(kFill.avg), k_cost: r4(kFill.cost), k_fees: r4(kFill.fees), k_levels: levelsUsed(kAsks, kFill.filled, kLim),
+    unwind_shares: Math.floor(unwind.sold + 1e-9), unwind_proceeds: r4(unwind.proceeds), unwind_fees: r5(unwind.fees),
+    combined: kFill.filled ? r4((pmFill.cost / pmFill.filled) + kFill.avg) : 0, net_expected: 0,
+    limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
+    book_pm: pick.pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kDelay, gap_zone: pick.gap.zone,
+  };
+  // verwacht: één kant betaalt $1 per paar
+  f.net_expected = r4(f.pairs - (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees));
+  const all = [...fills, f];
+  const tot = (g: (x: Fill) => number) => r4(all.reduce((s2, x) => s2 + g(x), 0));
+  const { data: upd } = await db.from("pm_xc15_rounds").update({
+    ...patch, status: "entered", fills: all, pairs: tot((x) => x.pairs), invested: tot((x) => x.pm_cost + x.pm_fees + x.k_cost + x.k_fees - x.unwind_proceeds + x.unwind_fees),
+    fees: tot((x) => x.pm_fees + x.k_fees + x.unwind_fees), net_expected: tot((x) => x.net_expected), first_entry_at: r.first_entry_at ?? f.at, note: null, updated_at: iso(),
+  }).eq("id", r.id).eq("updated_at", r.updated_at).select("*");
+  if (!upd?.length) return null; // tegelijk door een ander proces gewijzigd: niets dubbel
+  await db.from("pm_xc15_rounds").update({ audit: auditXc(upd[0]) }).eq("id", r.id);
+  cash.free -= f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees;
+  await agent.log("trade", `${tag} kruis-arbitrage: ${f.pairs} paren ${COMBO_NL[f.combo]} — PM ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.unwind_shares ? ` (Kalshi deels gevuld: ${f.unwind_shares} PM-aandelen terugverkocht)` : ""}.`);
+  return `${tag} ${f.pairs} paren à ${(f.combined * 100).toFixed(1)}¢`;
+}
+
+// ---------------------------------------------------------------- afwikkelen (alle rondes: ook zonder trade, voor de statistiek)
+
+async function settleXc(db: SupabaseClient, agent: Agent): Promise<string> {
+  const { data: open } = await db.from("pm_xc15_rounds").select("*").in("status", ["entered", "no_trade", "watching"]).is("settled_at", null)
+    .lt("end_ts", iso(Date.now() - 45_000)).gt("end_ts", iso(Date.now() - 3 * 86400_000)).order("end_ts", { ascending: true }).limit(20);
+  let n = 0;
+  for (const r of open ?? []) {
+    try {
+      let pmW = r.pm_winner as "up" | "down" | null, kR = r.k_result as "yes" | "no" | null;
+      if (!pmW && r.pm_market_id) {
+        const [mk] = await gammaGet(`/markets/${r.pm_market_id}`);
+        if (mk?.closed) {
+          const outs = parseArr(mk.outcomes).map((x) => x.toLowerCase()), prices = parseArr(mk.outcomePrices).map(Number);
+          const wi = prices.findIndex((p) => p >= 0.99);
+          if (wi >= 0 && ["up", "down"].includes(outs[wi])) pmW = outs[wi] as "up" | "down";
+        }
+      }
+      if (!kR && r.k_ticker) {
+        const km = await kalshiMarket(r.k_ticker);
+        if (km && ["yes", "no"].includes(km.result)) kR = km.result;
+      }
+      const patch: S = { pm_winner: pmW, k_result: kR };
+      if (pmW && kR) {
+        patch.mismatch = (pmW === "up") !== (kR === "yes");
+        patch.settled_at = iso();
+        if (r.status === "entered" || (r.fills ?? []).length) {
+          let pay = 0, pnl = 0;
+          for (const f of r.fills ?? []) { const x = fillPnl(f, pmW, kR); pay += x.payout; pnl += x.pnl; }
+          Object.assign(patch, { status: "settled", payout: r4(pay), pnl: r4(pnl) });
+          if (patch.mismatch) await agent.log(pnl >= 0 ? "trade" : "error", `${XC_NL[r.asset]} ${hhmm(Date.parse(r.start_ts))}: platforms ONEENS (PM ${pmW.toUpperCase()}, Kalshi ${kR.toUpperCase()}) → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
+        } else patch.status = "no_trade";
+        n++;
+      }
+      const { data: upd } = await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id).select("*");
+      if (patch.status === "settled" && upd?.[0]) await db.from("pm_xc15_rounds").update({ audit: auditXc(upd[0]) }).eq("id", r.id);
+    } catch { /* volgende keer */ }
+  }
+  return n ? `${n} uitslag(en) vastgelegd.` : "";
+}
+
+async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number }> {
+  const { data } = await db.from("pm_xc15_rounds").select("status, pnl, invested").gte("start_ts", s.xc15_reset_at ?? "1970-01-01").in("status", ["entered", "settled"]);
+  let free = Number(s.xc15_bankroll ?? 1000);
+  for (const r of data ?? []) free += r.status === "settled" ? Number(r.pnl ?? 0) : -Number(r.invested ?? 0);
+  return { free };
+}
+
+const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) + " ET";

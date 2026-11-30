@@ -1,0 +1,71 @@
+// Strategie 4: kruis-arbitrage 15 min (Polymarket ↔ Kalshi). Uitvoeren: npx tsx tests/xc15.test.ts
+import assert from "node:assert/strict";
+import { auditXc, comboAllowed, fillPnl, type Fill, kalshiEvent, kalshiLimit, planCombo, xcCfg } from "../supabase/functions/pm-xarb/xc15.ts";
+import type { FeeModel, Level } from "../supabase/functions/pm-xarb/xmath.ts";
+
+const BTC: FeeModel = { kind: "polymarket", rate: 0.05, exponent: 1 }, ETH: FeeModel = { kind: "polymarket", rate: 0.01, exponent: 1 };
+const C = xcCfg({});
+const L = (...xs: [number, number][]): Level[] => xs.map(([price, size]) => ({ price, size }));
+let passed = 0; const out: string[] = [];
+const t = (name: string, fn: () => void) => { try { fn(); passed++; out.push(`✓ ${name}`); } catch (e) { out.push(`✗ ${name}\n    ${(e as Error).message}`); } };
+
+t("Kalshi-ticker: venster 10:45–11:00 UTC (30 nov) = KXBTC15M-26NOV300600", () => {
+  assert.equal(kalshiEvent("btc", Date.parse("2026-11-30T11:00:00Z")), "KXBTC15M-26NOV300600");
+  assert.equal(kalshiEvent("doge", Date.parse("2026-11-29T09:15:00Z")), "KXDOGE15M-26NOV290415");
+});
+t("Standaardregels: paar ≤ 97¢, ≥ 1¢ netto, 0,5¢ marge, max $30 per ronde", () => {
+  assert.equal(C.maxCombined, 0.97); assert.equal(C.minNet, 0.01); assert.equal(C.safety, 0.005); assert.equal(C.maxUsd, 30);
+});
+t("Startprijzen gelijk-ish (BTC $59.582,87 vs $59.582,14): beide combinaties toegestaan", () => {
+  assert.ok(comboAllowed("pm_up_k_no", 59582.87, 59582.14, C.maxGapPct).ok);
+  assert.ok(comboAllowed("pm_down_k_yes", 59582.87, 59582.14, C.maxGapPct).ok);
+});
+t("Startprijzen ver uit elkaar: alleen de gunstige combinatie", () => {
+  // Kalshi-doel $60 hoger dan PM-start → DOWN-PM + YES-K kan allebei verliezen (zone $60 = 0,1%)
+  assert.ok(comboAllowed("pm_up_k_no", 59582, 59642, C.maxGapPct).ok);
+  assert.ok(!comboAllowed("pm_down_k_yes", 59582, 59642, C.maxGapPct).ok);
+});
+t("Startprijs onbekend → niet handelen", () => assert.ok(!comboAllowed("pm_up_k_no", null, 59582, C.maxGapPct).ok));
+t("User-voorbeeld: UP 50¢ + NO 48¢ = 98¢ → NIET (na kosten geen winst bij BTC)", () => {
+  const p = planCombo({ pm: L([0.5, 200]), k: L([0.48, 200]), pmFee: BTC }, C, 30, 5);
+  assert.equal(p.pairs, 0);
+});
+t("ETH: UP 47¢ + NO 48¢ = 95¢ → wel; winst na kosten ≥ 1¢ per paar", () => {
+  const p = planCombo({ pm: L([0.47, 200]), k: L([0.48, 200]), pmFee: ETH }, C, 30, 5);
+  assert.ok(p.pairs >= 5);
+  assert.ok(p.netPerPair >= 0.01);
+  out.push(`    → ${p.pairs} paren, kosten $${p.totalFees.toFixed(2)}, netto $${p.net.toFixed(2)} (${(p.netPerPair * 100).toFixed(2)}¢/paar)`);
+});
+t("BTC: 46¢ + 49¢ = 95¢ → wel (PM-kosten 5% tellen mee)", () => {
+  const p = planCombo({ pm: L([0.46, 200]), k: L([0.49, 200]), pmFee: BTC }, C, 30, 5);
+  assert.ok(p.pairs > 0, "verwacht een plan");
+});
+t("Budget max $30 per ronde", () => {
+  const p = planCombo({ pm: L([0.45, 1000]), k: L([0.45, 1000]), pmFee: ETH }, C, 30, 5);
+  assert.ok(p.totalCost + p.totalFees <= 30.01);
+});
+t("Kalshi-limiet: paar blijft ≤ 97¢ én ≥ 0 na kosten", () => {
+  const lim = kalshiLimit(0.47, 0.0025, 0.55, C);
+  assert.ok(0.47 + lim <= 0.97 + 1e-9);
+  assert.ok(1 - 0.47 - 0.0025 - lim - 0.07 * lim * (1 - lim) - C.safety >= 0);
+});
+const fill: Fill = {
+  at: "2026-11-30T10:50:00Z", combo: "pm_up_k_no", pairs: 20, pm_side: "up", k_side: "no",
+  pm_shares: 20, pm_avg: 0.47, pm_cost: 9.4, pm_fees: 0.04982, pm_levels: L([0.47, 20]),
+  k_shares: 20, k_avg: 0.48, k_cost: 9.6, k_fees: 0.35, k_levels: L([0.48, 20]),
+  unwind_shares: 0, unwind_proceeds: 0, unwind_fees: 0, combined: 0.95, net_expected: 0.60018,
+  limits: { max_combined: 0.97, min_net: 0.01, safety: 0.005 }, book_pm: [], book_k: [], k_delay_ms: 300, gap_zone: 0.73,
+};
+t("Afwikkeling normaal: PM UP wint, Kalshi NO verliest → +$0.60", () => {
+  const x = fillPnl(fill, "up", "yes"); assert.equal(x.payout, 20); assert.equal(x.pnl, 0.6002);
+});
+t("Platforms oneens (PM DOWN, Kalshi YES) → beide kanten verliezen", () => assert.equal(fillPnl(fill, "down", "yes").payout, 0));
+t("Platforms oneens (PM UP, Kalshi NO) → beide kanten winnen", () => assert.equal(fillPnl(fill, "up", "no").payout, 40));
+t("Regelcontrole: echte vulling slaagt op alle regels", () => {
+  const r = { start_ts: "2026-11-30T10:45:00Z", end_ts: "2026-11-30T11:00:00Z", k_open: "2026-11-30T10:45:00Z", k_close: "2026-11-30T11:00:00Z", pm_fee_rate: 0.01, fills: [fill], status: "entered" };
+  const a = auditXc(r); const bad = a.filter((c) => !c.ok);
+  assert.equal(bad.length, 0, bad.map((b) => `${b.rule}: ${b.detail}`).join("; "));
+});
+
+console.log(out.join("\n")); console.log(`\n${passed}/${out.filter((l) => /^[✓✗]/.test(l)).length} geslaagd`);
+if (out.some((l) => l.startsWith("✗"))) process.exit(1);
