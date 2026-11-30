@@ -103,6 +103,9 @@ export function kalshiLimit(pmAvg: number, pmFeePer: number, planWorst: number, 
   return p;
 }
 
+export type Rehedge = { platform: "pm" | "k"; shares: number; avg: number; cost: number; fees: number; levels: Level[]; delay_ms: number; all_in: number; unwind_alt: number | null };
+export const REHEDGE_CAP = 1.01; // paar incl. alle kosten maximaal $1,01 (hooguit 1¢ verlies per paar)
+
 export type Fill = {
   at: string; combo: Combo; pairs: number; pm_side: "up" | "down"; k_side: "yes" | "no";
   pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Level[];
@@ -111,17 +114,52 @@ export type Fill = {
   // te veel Kalshi-contracten (Polymarket deels gevuld) → op Kalshi terugverkocht
   k_unwind_shares?: number; k_unwind_proceeds?: number; k_unwind_fees?: number;
   simultaneous?: boolean; pm_delay_ms?: number;
+  // tweede poging: lukte één kant niet (helemaal), dan meteen de andere kant alsnog kopen als dat goedkoper is dan terugverkopen
+  pairs_first?: number; rehedge?: Rehedge | null; rehedge_note?: string;
   combined: number; net_expected: number; limits: { max_combined: number; min_net: number; safety: number };
   book_pm: Level[]; book_k: Level[]; k_delay_ms: number; gap_zone: number | null;
 };
 
 /** Netto uitgegeven voor één vulling: beide aankopen + kosten − opbrengst van terugverkopen + kosten daarvan. */
-export const fillCost = (f: Fill) => f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees - (f.k_unwind_proceeds ?? 0) + (f.k_unwind_fees ?? 0);
-export const fillFees = (f: Fill) => f.pm_fees + f.k_fees + f.unwind_fees + (f.k_unwind_fees ?? 0);
+export const fillCost = (f: Fill) => f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees - (f.k_unwind_proceeds ?? 0) + (f.k_unwind_fees ?? 0)
+  + (f.rehedge ? f.rehedge.cost + f.rehedge.fees : 0);
+export const fillFees = (f: Fill) => f.pm_fees + f.k_fees + f.unwind_fees + (f.k_unwind_fees ?? 0) + (f.rehedge?.fees ?? 0);
+/** Wat de bot na de vulling (incl. tweede poging en terugverkoop) aan elke kant overhoudt. */
+export const holdings = (f: Fill) => ({
+  pm: f.pm_shares - f.unwind_shares + (f.rehedge?.platform === "pm" ? f.rehedge.shares : 0),
+  k: f.k_shares - (f.k_unwind_shares ?? 0) + (f.rehedge?.platform === "k" ? f.rehedge.shares : 0),
+});
+
+/**
+ * Hoogste prijs voor de ontbrekende kant zodat het paar incl. ALLE kosten ≤ cap blijft.
+ * haveAllIn = wat de gevulde kant per aandeel kostte incl. kosten; feeRate/mult = kostenformule van de te kopen kant.
+ */
+export function rehedgeLimit(haveAllIn: number, fee: FeeModel, cap = REHEDGE_CAP): number {
+  const unit = (p: number) => fee.kind === "kalshi" ? fee.multiplier * fee.rate * p * (1 - p) : fee.kind === "polymarket" ? fee.rate * p * (1 - p) : 0;
+  let p = Math.min(0.99, Math.floor((cap - haveAllIn) * 1000 + 1e-9) / 1000);
+  while (p > 0 && haveAllIn + p + unit(p) > cap + 1e-9) p = r4(p - 0.001);
+  return p;
+}
+
+/**
+ * Kies de goedkoopste afhandeling voor `extra` aandelen zonder partner:
+ * A) de andere kant alsnog kopen (tot rehedgeLimit), B) terugverkopen tegen de biedingen.
+ * Geeft de hoeveelheid die via A gaat (rest via B) en beide verliezen per aandeel.
+ */
+export function chooseRehedge(extra: number, haveAllIn: number, otherAsks: Level[], otherFee: FeeModel, minOrder: number, ownBids: Level[], ownFee: FeeModel) {
+  const lim = rehedgeLimit(haveAllIn, otherFee);
+  const h = lim > 0 && extra >= minOrder ? simulateIOC(otherAsks, extra, lim, otherFee) : { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
+  const hedgeLoss = h.filled ? haveAllIn + (h.cost + h.fees) / h.filled - 1 : Infinity; // per paar (negatief = winst)
+  const u = simulateSell(ownBids, extra, ownFee);
+  const unwindLoss = u.sold ? haveAllIn - (u.proceeds - u.fees) / u.sold : Infinity; // per aandeel
+  const useHedge = h.filled >= minOrder && hedgeLoss <= unwindLoss;
+  return { lim, h: useHedge ? h : null, hedgeLoss, unwindLoss };
+}
 
 /** Uitbetaling van één vulling na beide uitslagen (eventueel overschot is al terugverkocht). */
 export function fillPnl(f: Fill, pmWinner: "up" | "down", kResult: "yes" | "no") {
-  const payout = (f.pm_side === pmWinner ? f.pm_shares - f.unwind_shares : 0) + (f.k_side === kResult ? f.k_shares - (f.k_unwind_shares ?? 0) : 0);
+  const h = holdings(f);
+  const payout = (f.pm_side === pmWinner ? h.pm : 0) + (f.k_side === kResult ? h.k : 0);
   return { payout: r4(payout), pnl: r4(payout - fillCost(f)) };
 }
 
@@ -150,24 +188,33 @@ export function auditXc(r: any): Check[] {
     add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
     add(`${n} Kosten Kalshi (7% × ${kM} × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
     if (f.simultaneous) add(`${n} Beide orders tegelijk verstuurd`, true, `Polymarket ${f.pm_delay_ms ?? "?"} ms · Kalshi ${f.k_delay_ms} ms (zelfde moment, verse orderboeken)`);
-    const ku = f.k_unwind_shares ?? 0;
-    add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares - ku,
-      f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : ku ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${ku} Kalshi terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
-    if (f.pairs > 0) {
+    const ku = f.k_unwind_shares ?? 0, hold = holdings(f), rh = f.rehedge ?? null;
+    const pf = f.pairs_first ?? (rh ? f.pairs - rh.shares : f.pairs);
+    add(`${n} Gelijke aantallen`, Math.abs(hold.pm - hold.k) < 1e-6,
+      `${hold.pm} Polymarket = ${hold.k} Kalshi${f.unwind_shares ? ` (${f.unwind_shares} PM terugverkocht)` : ""}${ku ? ` (${ku} Kalshi terugverkocht)` : ""}${rh ? ` (${rh.shares} ${rh.platform === "k" ? "Kalshi" : "Polymarket"} alsnog gekocht)` : ""}`);
+    if (pf > 0) {
       const comb = f.pm_avg + f.k_avg;
       add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, comb <= f.limits.max_combined + 0.0001, `${(f.pm_avg * 100).toFixed(2)}¢ + ${(f.k_avg * 100).toFixed(2)}¢ = ${(comb * 100).toFixed(2)}¢`);
       const pairIn = f.pm_avg + f.k_avg + (f.pm_shares ? f.pm_fees / f.pm_shares : 0) + (f.k_shares ? f.k_fees / f.k_shares : 0);
       add(`${n} Paar-aankoop ≥ ${(f.limits.min_net * 100).toFixed(1)}¢ winst na kosten`, pairIn <= 1 - f.limits.min_net + 0.0005,
         `${(pairIn * 100).toFixed(2)}¢ per paar incl. kosten van beide platforms → ${((1 - pairIn) * 100).toFixed(2)}¢ winst per paar`);
-      const extraCost = fillCost(f) - pairIn * f.pairs;
-      if (f.unwind_shares || f.k_unwind_shares) {
-        add(`${n} Overschot (andere kant deels gevuld) terugverkocht`, true, `kostte $${extraCost.toFixed(2)} (spread + kosten) → netto ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)}`);
-      }
-    } else {
-      const loss = fillCost(f);
-      const which = f.pm_shares > 0 ? "Kalshi niet gevuld → Polymarket-kant direct terugverkocht" : "Polymarket niet gevuld → Kalshi-kant direct terugverkocht";
-      add(`${n} ${which}`, f.unwind_shares === f.pm_shares && (f.k_unwind_shares ?? 0) === f.k_shares, `geen paar; terugverkoop kostte ${loss >= 0 ? "−" : "+"}$${Math.abs(loss).toFixed(2)} (spread + kosten)`);
     }
+    if (rh) {
+      const rate2 = rh.platform === "pm" ? rate : 0;
+      const cs2 = rh.levels.reduce((a2, l) => a2 + l.size * l.price, 0), sz2 = rh.levels.reduce((a2, l) => a2 + l.size, 0);
+      const fee2 = rh.platform === "pm" ? rh.levels.reduce((a2, l) => a2 + r5(l.size * rate2 * l.price * (1 - l.price)), 0)
+        : rh.levels.reduce((a2, l) => a2 + (takerFee(kFeeOf(r.k_fee_multiplier ?? 1), l.size, l.price) ?? 0), 0);
+      add(`${n} Tweede poging: ${rh.platform === "k" ? "Kalshi" : "Polymarket"} alsnog gekocht (echt orderboek, ${rh.delay_ms} ms later)`,
+        Math.abs(sz2 - rh.shares) < 1e-6 && Math.abs(cs2 - rh.cost) < 0.0002 && Math.abs(fee2 - rh.fees) < 0.0002,
+        `${rh.levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} + $${fee2.toFixed(rh.platform === "pm" ? 5 : 2)} kosten`);
+      add(`${n} Tweede poging: paar incl. kosten ≤ $${REHEDGE_CAP.toFixed(2)}`, rh.all_in <= REHEDGE_CAP + 0.0005, `${(rh.all_in * 100).toFixed(2)}¢ per paar → ${rh.all_in <= 1 ? "+" : "−"}${(Math.abs(1 - rh.all_in) * 100).toFixed(2)}¢ per paar`);
+      add(`${n} Tweede poging: goedkoper dan terugverkopen`, rh.unwind_alt === null || rh.all_in - 1 <= rh.unwind_alt + 0.0005,
+        `alsnog kopen ${((rh.all_in - 1) * 100).toFixed(2)}¢ vs terugverkopen ${rh.unwind_alt === null ? "niet mogelijk" : `${(rh.unwind_alt * 100).toFixed(2)}¢`} per aandeel`);
+    }
+    if (f.unwind_shares || ku) {
+      add(`${n} Overschot terugverkocht tegen de echte biedingen`, true, `${f.unwind_shares ? `${f.unwind_shares} PM voor $${f.unwind_proceeds.toFixed(2)}` : ""}${ku ? `${ku} Kalshi voor $${(f.k_unwind_proceeds ?? 0).toFixed(2)}` : ""}${f.rehedge_note && !rh ? ` — ${f.rehedge_note}` : ""}`);
+    }
+    add(`${n} Netto verwacht na alle kosten`, true, `${f.pairs} paren → ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)}`);
     add(`${n} Startprijzen veilig`, f.gap_zone !== null, f.gap_zone === null ? "onbekend" : `"allebei verlies"-gebied ${f.gap_zone.toFixed(6)} (max ${(Number(r.max_gap_pct ?? 0.0003) * 100).toFixed(2)}% van de prijs)`);
   });
   if (r.status === "settled") {
@@ -397,19 +444,46 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     await db.from("pm_xc15_rounds").update({ ...patch, note: "beide orders niet gevuld (prijs was al weg) — niets gekocht", updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  // 2) overschot aan één kant (de andere kant deels/niet gevuld) → meteen terugverkopen tegen de echte biedingen
-  const pairs = Math.min(pmFill.filled, kFill.filled);
-  const extraPm = pmFill.filled - pairs, extraK = kFill.filled - pairs;
-  const unwind = extraPm > 0 ? simulateSell(pmBids, extraPm, pm.fee) : { sold: 0, proceeds: 0, fees: 0 };
-  const kUnwind = extraK > 0 ? simulateSell(kBids, extraK, k.fee) : { sold: 0, proceeds: 0, fees: 0 };
+  // 2) overschot aan één kant (de andere kant deels/niet gevuld):
+  //    tweede poging — verse orderboeken van beide platforms, dan de GOEDKOOPSTE van:
+  //    A) de ontbrekende kant alsnog kopen (paar incl. alle kosten ≤ $1,01), B) het overschot terugverkopen.
+  const pairsFirst = Math.min(pmFill.filled, kFill.filled);
+  const extraPm = pmFill.filled - pairsFirst, extraK = kFill.filled - pairsFirst;
+  let rh: Rehedge | null = null, rhNote = "";
+  let unwind = { sold: 0, proceeds: 0, fees: 0 }, kUnwind = { sold: 0, proceeds: 0, fees: 0 };
+  if (extraPm > 0 || extraK > 0) {
+    const t2 = Date.now();
+    const [pm2, k2] = await Promise.all([pmBooks([pmTok]).then((m) => m.get(pmTok) ?? null).catch(() => null), kalshiBook(k.ticker).catch(() => null)]);
+    const d2 = Date.now() - t2;
+    const pmA2 = pm2?.asks ?? [], pmB2 = pm2?.bids ?? pmBids;
+    const kA2 = k2 ? (kSide === "no" ? k2.noAsks : k2.yesAsks) : [], kB2 = k2 ? (kSide === "no" ? k2.noBids : k2.yesBids) : kBids;
+    if (extraPm > 0) {
+      const have = (pmFill.cost + pmFill.fees) / pmFill.filled;
+      const ch = chooseRehedge(extraPm, have, kA2, k.fee, 1, pmB2, pm.fee);
+      if (ch.h) rh = { platform: "k", shares: r4(ch.h.filled), avg: r4(ch.h.avg), cost: r4(ch.h.cost), fees: r4(ch.h.fees), levels: levelsUsed(kA2, ch.h.filled, ch.lim), delay_ms: d2, all_in: r4(have + (ch.h.cost + ch.h.fees) / ch.h.filled), unwind_alt: Number.isFinite(ch.unwindLoss) ? r4(ch.unwindLoss) : null };
+      const rest = r4(extraPm - (rh?.shares ?? 0));
+      if (rest > 0) unwind = simulateSell(pmB2, rest, pm.fee);
+      rhNote = rh ? `Kalshi alsnog gekocht: ${rh.shares} × ${(rh.avg * 100).toFixed(1)}¢ (paar incl. kosten ${(rh.all_in * 100).toFixed(1)}¢)${rest > 0 ? `, ${rest} terugverkocht` : ""}`
+        : `terugverkopen was goedkoper (${Number.isFinite(ch.unwindLoss) ? `${(ch.unwindLoss * 100).toFixed(1)}¢` : "–"} per aandeel) dan alsnog kopen (${Number.isFinite(ch.hedgeLoss) ? `${(ch.hedgeLoss * 100).toFixed(1)}¢` : "niet mogelijk ≤ $1,01"})`;
+    } else {
+      const have = (kFill.cost + kFill.fees) / kFill.filled;
+      const ch = chooseRehedge(extraK, have, pmA2, pm.fee, pm.minOrder, kB2, k.fee);
+      if (ch.h) rh = { platform: "pm", shares: r4(ch.h.filled), avg: r4(ch.h.avg), cost: r4(ch.h.cost), fees: r5(ch.h.fees), levels: levelsUsed(pmA2, ch.h.filled, ch.lim), delay_ms: d2, all_in: r4(have + (ch.h.cost + ch.h.fees) / ch.h.filled), unwind_alt: Number.isFinite(ch.unwindLoss) ? r4(ch.unwindLoss) : null };
+      const rest = r4(extraK - (rh?.shares ?? 0));
+      if (rest > 0) kUnwind = simulateSell(kB2, rest, k.fee);
+      rhNote = rh ? `Polymarket alsnog gekocht: ${rh.shares} × ${(rh.avg * 100).toFixed(1)}¢ (paar incl. kosten ${(rh.all_in * 100).toFixed(1)}¢)${rest > 0 ? `, ${rest} terugverkocht` : ""}`
+        : `terugverkopen was goedkoper (${Number.isFinite(ch.unwindLoss) ? `${(ch.unwindLoss * 100).toFixed(1)}¢` : "–"} per aandeel) dan alsnog kopen (${Number.isFinite(ch.hedgeLoss) ? `${(ch.hedgeLoss * 100).toFixed(1)}¢` : "niet mogelijk ≤ $1,01"})`;
+    }
+  }
+  const pairs = r4(pairsFirst + (rh?.shares ?? 0));
   const f: Fill = {
-    at: iso(), combo: pick.combo, pairs, pm_side: pmSide, k_side: kSide,
+    at: iso(), combo: pick.combo, pairs, pairs_first: pairsFirst, rehedge: rh, rehedge_note: rhNote || undefined, pm_side: pmSide, k_side: kSide,
     pm_shares: pmFill.filled, pm_avg: r4(pmFill.avg), pm_cost: r4(pmFill.cost), pm_fees: r5(pmFill.fees), pm_levels: levelsUsed(pmAsks, pmFill.filled, pick.plan.worstA),
     k_shares: kFill.filled, k_avg: r4(kFill.avg), k_cost: r4(kFill.cost), k_fees: r4(kFill.fees), k_levels: levelsUsed(kAsks, kFill.filled, kLim),
     unwind_shares: Math.floor(unwind.sold + 1e-9), unwind_proceeds: r4(unwind.proceeds), unwind_fees: r5(unwind.fees),
     k_unwind_shares: Math.floor(kUnwind.sold + 1e-9), k_unwind_proceeds: r4(kUnwind.proceeds), k_unwind_fees: r4(kUnwind.fees),
     simultaneous: true, pm_delay_ms: pmArr,
-    combined: pairs ? r4(pmFill.avg + kFill.avg) : 0, net_expected: 0,
+    combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
     book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: pick.gap.zone,
   };
@@ -424,7 +498,7 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   if (!upd?.length) return null; // tegelijk door een ander proces gewijzigd: niets dubbel
   await db.from("pm_xc15_rounds").update({ audit: auditXc(upd[0]) }).eq("id", r.id);
   cash.free -= fillCost(f);
-  await agent.log("trade", `${tag} kruis-arbitrage: ${f.pairs} paren ${COMBO_NL[f.combo]} — PM ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.unwind_shares ? ` (Kalshi deels gevuld: ${f.unwind_shares} PM-aandelen terugverkocht)` : ""}${f.k_unwind_shares ? ` (Polymarket deels gevuld: ${f.k_unwind_shares} Kalshi-contracten terugverkocht)` : ""}. Beide orders tegelijk verstuurd.`);
+  await agent.log("trade", `${tag} kruis-arbitrage: ${f.pairs} paren ${COMBO_NL[f.combo]} — PM ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.unwind_shares ? ` (Kalshi deels gevuld: ${f.unwind_shares} PM-aandelen terugverkocht)` : ""}${f.k_unwind_shares ? ` (Polymarket deels gevuld: ${f.k_unwind_shares} Kalshi-contracten terugverkocht)` : ""}${f.rehedge_note ? ` Tweede poging: ${f.rehedge_note}.` : ""} Beide orders tegelijk verstuurd.`);
   return `${tag} ${f.pairs} paren à ${(f.combined * 100).toFixed(1)}¢`;
 }
 

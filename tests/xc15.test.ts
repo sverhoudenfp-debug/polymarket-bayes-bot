@@ -1,6 +1,6 @@
 // Strategie 4: kruis-arbitrage 15 min (Polymarket ↔ Kalshi). Uitvoeren: npx tsx tests/xc15.test.ts
 import assert from "node:assert/strict";
-import { auditXc, comboAllowed, fillPnl, type Fill, kalshiEvent, kalshiLimit, planCombo, xcCfg } from "../supabase/functions/pm-xarb/xc15.ts";
+import { auditXc, chooseRehedge, comboAllowed, holdings, rehedgeLimit, fillPnl, type Fill, kalshiEvent, kalshiLimit, planCombo, xcCfg } from "../supabase/functions/pm-xarb/xc15.ts";
 import { type FeeModel, type Level, takerFee } from "../supabase/functions/pm-xarb/xmath.ts";
 
 const BTC: FeeModel = { kind: "polymarket", rate: 0.05, exponent: 1 }, ETH: FeeModel = { kind: "polymarket", rate: 0.01, exponent: 1 };
@@ -92,6 +92,40 @@ t("Tegelijk verstuurd, Polymarket deels gevuld: overschot Kalshi terugverkocht e
   const a = auditXc(r);
   assert.ok(a.some((c) => c.rule.includes("tegelijk verstuurd") && c.ok));
   assert.ok(a.find((c) => c.rule.includes("Gelijke aantallen"))!.ok);
+});
+const KF: FeeModel = { kind: "kalshi", rate: 0.07, multiplier: 1 };
+t("Tweede poging: limiet houdt paar incl. kosten ≤ $1,01", () => {
+  const have = 0.7718, lim = rehedgeLimit(have, KF);
+  assert.ok(have + lim + 0.07 * lim * (1 - lim) <= 1.01 + 1e-9);
+  assert.ok(have + (lim + 0.001) + 0.07 * (lim + 0.001) * (1 - lim - 0.001) > 1.01);
+});
+t("Tweede poging (BNB van vandaag): Kalshi 22¢ alsnog kopen i.p.v. terugverkopen voor 40¢", () => {
+  const ch = chooseRehedge(31, 0.7718, L([0.22, 27.04], [0.23, 50]), KF, 1, L([0.40, 100]), ETH);
+  assert.ok(ch.h && ch.h.filled === 27); // 27 à 22¢ binnen $1,01; 23¢ zou erboven komen → rest (4) terugverkopen
+  assert.ok(ch.hedgeLoss < ch.unwindLoss);
+  out.push(`    → alsnog kopen ${(ch.hedgeLoss * 100).toFixed(1)}¢/paar vs terugverkopen ${(ch.unwindLoss * 100).toFixed(1)}¢/aandeel`);
+});
+t("Tweede poging: te duur (> $1,01) → terugverkopen", () => {
+  const ch = chooseRehedge(20, 0.5, L([0.56, 100]), KF, 1, L([0.49, 100]), ETH);
+  assert.equal(ch.h, null);
+});
+t("Tweede poging: terugverkopen goedkoper → terugverkopen", () => {
+  const ch = chooseRehedge(20, 0.5, L([0.505, 100]), KF, 1, L([0.499, 100]), ETH);
+  assert.equal(ch.h, null);
+});
+t("Tweede poging: Polymarket-kant onder minimum (5) → terugverkopen", () => {
+  const ch = chooseRehedge(3, 0.5, L([0.4, 100]), ETH, 5, L([0.45, 100]), KF);
+  assert.equal(ch.h, null);
+});
+t("Afrekening met tweede poging: aantallen en uitbetaling kloppen", () => {
+  const f3: Fill = { ...fill, pairs: 20, pairs_first: 0, k_shares: 0, k_cost: 0, k_fees: 0, k_levels: [], k_avg: 0,
+    rehedge: { platform: "k", shares: 20, avg: 0.5, cost: 10, fees: 0.35, levels: L([0.5, 20]), delay_ms: 150, all_in: 0.9909, unwind_alt: 0.03 } };
+  assert.deepEqual(holdings(f3), { pm: 20, k: 20 });
+  const x = fillPnl(f3, "down", "no"); // Kalshi NO wint
+  assert.equal(x.payout, 20);
+  assert.equal(x.pnl, Number((20 - (9.4 + 0.04982 + 10 + 0.35)).toFixed(4)));
+  const a = auditXc({ start_ts: "2026-11-30T10:45:00Z", end_ts: "2026-11-30T11:00:00Z", k_open: "2026-11-30T10:45:00Z", k_close: "2026-11-30T11:00:00Z", pm_fee_rate: 0.01, fills: [f3], status: "entered" });
+  const bad = a.filter((c) => !c.ok); assert.equal(bad.length, 0, bad.map((b) => b.rule + ": " + b.detail).join("; "));
 });
 console.log(out.join("\n")); console.log(`\n${passed}/${out.filter((l) => /^[✓✗]/.test(l)).length} geslaagd`);
 if (out.some((l) => l.startsWith("✗"))) process.exit(1);
