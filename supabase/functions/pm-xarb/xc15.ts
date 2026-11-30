@@ -17,7 +17,7 @@
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
-import { kalshiBook, kalshiMarket, type KBook } from "./kalshi.ts";
+import { kalshiBook, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
 import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
@@ -25,7 +25,8 @@ const CLOB = "https://clob.polymarket.com";
 const WIN = 900_000;
 export const XC_ASSETS = ["btc", "eth", "sol", "xrp", "doge", "hype", "bnb"] as const;
 export const XC_NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP", doge: "DOGE", hype: "HYPE", bnb: "BNB" };
-const KFEE: FeeModel = { kind: "kalshi", rate: 0.07, multiplier: 1 }; // series KX…15M: fee_type quadratic, multiplier 1
+// Kalshi-kosten komen per munt uit de series-gegevens (fee_type + fee_multiplier van KX<MUNT>15M); nooit aangenomen.
+const kFeeOf = (mult: number | null | undefined): FeeModel => ({ kind: "kalshi", rate: 0.07, multiplier: mult === null || mult === undefined ? 1 : Number(mult) });
 // deno-lint-ignore no-explicit-any
 type S = Record<string, any>;
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
@@ -69,11 +70,11 @@ export function comboAllowed(combo: Combo, S: number | null, T: number | null, m
   return { ok, zone, why: ok ? "" : `startprijzen verschillen ${((zone / S) * 100).toFixed(3)}% in het nadeel van deze combinatie` };
 }
 
-export type Legs = { pm: Level[]; k: Level[]; pmFee: FeeModel };
+export type Legs = { pm: Level[]; k: Level[]; pmFee: FeeModel; kFee?: FeeModel };
 /** Beste plan voor één combinatie (gelijke aantallen, alle drempels, budget). */
 export function planCombo(l: Legs, c: XcCfg, budget: number, pmMinOrder: number) {
   return planPairs({
-    a: l.pm, b: l.k, feeA: l.pmFee, feeB: KFEE, maxCombined: c.maxCombined, safety: c.safety, minProfitPerPair: c.minNet, minRoi: c.minRoi,
+    a: l.pm, b: l.k, feeA: l.pmFee, feeB: l.kFee ?? kFeeOf(1), maxCombined: c.maxCombined, safety: c.safety, minProfitPerPair: c.minNet, minRoi: c.minRoi,
     maxUsd: budget, minOrderA: pmMinOrder, minOrderB: 1, maxSlippage: c.maxSlippage,
   });
 }
@@ -95,9 +96,9 @@ export function levelsUsed(asks: Level[], qty: number, limit = 1): Level[] {
  * Hoogste Kalshi-prijs (limiet) voor de tweede kant, gegeven wat de Polymarket-kant per aandeel kostte:
  * het paar blijft ≤ maxCombined vóór kosten én levert na alle kosten nog ≥ 0 op. Nooit hoger dan het plan.
  */
-export function kalshiLimit(pmAvg: number, pmFeePer: number, planWorst: number, c: XcCfg): number {
+export function kalshiLimit(pmAvg: number, pmFeePer: number, planWorst: number, c: XcCfg, kMult = 1): number {
   let p = Math.min(planWorst, Math.floor(Math.round((c.maxCombined - pmAvg) * 1e6) / 1000) / 1000);
-  while (p > 0 && 1 - pmAvg - pmFeePer - p - 0.07 * p * (1 - p) - c.safety < 0) p = r4(p - 0.001);
+  while (p > 0 && 1 - pmAvg - pmFeePer - p - 0.07 * kMult * p * (1 - p) - c.safety < 0) p = r4(p - 0.001);
   return p;
 }
 
@@ -137,9 +138,10 @@ export function auditXc(r: any): Check[] {
     add(`${n} Echte orderboekprijzen Kalshi`, f.k_shares === 0 || (Math.abs(sz(f.k_levels) - f.k_shares) < 1e-6 && Math.abs(cs(f.k_levels) - f.k_cost) < 0.0002),
       `${f.k_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ") || "niets gevuld"} (vers orderboek, ${f.k_delay_ms} ms later)`);
     const pmFee = f.pm_levels.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
-    const kFee = f.k_levels.reduce((a, l) => a + (takerFee(KFEE, l.size, l.price) ?? 0), 0);
+    const kM = r.k_fee_multiplier === null || r.k_fee_multiplier === undefined ? 1 : Number(r.k_fee_multiplier);
+    const kFee = f.k_levels.reduce((a, l) => a + (takerFee(kFeeOf(kM), l.size, l.price) ?? 0), 0);
     add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
-    add(`${n} Kosten Kalshi (7% × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
+    add(`${n} Kosten Kalshi (7% × ${kM} × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
     add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares, f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
     if (f.k_shares > 0) {
       const comb = f.pm_avg + f.k_avg;
@@ -164,7 +166,7 @@ export function auditXc(r: any): Check[] {
 // ---------------------------------------------------------------- markten en orderboeken
 
 type PmMarket = { id: string; slug: string; up: string; down: string; fee: FeeModel; rate: number; minOrder: number; tick: number; endMs: number };
-type KMarket = { ticker: string; target: number | null; open: string; close: string };
+type KMarket = { ticker: string; target: number | null; open: string; close: string; fee: FeeModel; mult: number | null };
 type PBook = { asks: Level[]; bids: Level[] };
 
 async function loadPm(asset: string, startMs: number): Promise<PmMarket | null> {
@@ -184,12 +186,17 @@ async function loadPm(asset: string, startMs: number): Promise<PmMarket | null> 
     minOrder: Number(m.orderMinSize) || 5, tick: Number(m.orderPriceMinTickSize) || 0.01, endMs: Date.parse(m.endDate) || startMs + WIN };
 }
 
-async function loadK(asset: string, endMs: number): Promise<KMarket | null> {
+async function loadK(db: SupabaseClient, asset: string, endMs: number): Promise<KMarket | null> {
   const r = await fetch(`${K}/markets?event_ticker=${kalshiEvent(asset, endMs)}`, { headers: { accept: "application/json" } });
   if (!r.ok) throw new Error(`Kalshi ${r.status}`);
   const m = (await r.json())?.markets?.[0];
   if (!m) return null;
-  return { ticker: String(m.ticker), target: Number.isFinite(Number(m.floor_strike)) ? Number(m.floor_strike) : null, open: m.open_time, close: m.close_time };
+  // kostenschema van deze Kalshi-serie (bijgehouden door de synchronisatie); ontbreekt het → niet handelen
+  const { data: ser } = await db.from("pm_kalshi_series").select("fee_type, fee_multiplier").eq("ticker", `KX${asset.toUpperCase()}15M`).maybeSingle();
+  const mult = ser?.fee_multiplier === null || ser?.fee_multiplier === undefined ? null : Number(ser.fee_multiplier);
+  const fee = ser ? kalshiFeeModel(ser.fee_type, mult) : { kind: "unknown" as const, reason: "Kalshi-kostenschema onbekend" };
+  return { ticker: String(m.ticker), target: Number.isFinite(Number(m.floor_strike)) ? Number(m.floor_strike) : null, open: m.open_time, close: m.close_time,
+    fee, mult: fee.kind === "kalshi" ? fee.multiplier : null };
 }
 
 /** Polymarket-startprijs ("price to beat") zoals de website die toont. */
@@ -232,13 +239,13 @@ export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<s
       for (const a of assets) {
         const key = `${a}:${start}`;
         if (!pmC.has(key)) pmC.set(key, await loadPm(a, start).catch(() => null));
-        if (!kC.has(key) || !kC.get(key)) kC.set(key, await loadK(a, end).catch(() => null));
+        if (!kC.has(key) || !kC.get(key)) kC.set(key, await loadK(db, a, end).catch(() => null));
         const pm = pmC.get(key), k = kC.get(key);
         let { data: r } = await db.from("pm_xc15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle();
         if (!r) {
           await db.from("pm_xc15_rounds").upsert({
             asset: a, start_ts: iso(start), end_ts: iso(end), pm_slug: pm?.slug ?? `${a}-updown-15m-${start / 1000}`, pm_market_id: pm?.id ?? null,
-            pm_fee_rate: pm?.rate ?? null, k_ticker: k?.ticker ?? null, k_target: k?.target ?? null, k_open: k?.open ?? null, k_close: k?.close ?? null,
+            pm_fee_rate: pm?.rate ?? null, k_fee_multiplier: k?.mult ?? null, k_ticker: k?.ticker ?? null, k_target: k?.target ?? null, k_open: k?.open ?? null, k_close: k?.close ?? null,
             status: pm && k ? "watching" : "no_trade", note: !pm ? "markt niet gevonden op Polymarket" : !k ? "markt niet gevonden op Kalshi" : null, max_gap_pct: c.maxGapPct,
           }, { onConflict: "asset,start_ts", ignoreDuplicates: true });
           ({ data: r } = await db.from("pm_xc15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle());
@@ -246,6 +253,7 @@ export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         if (!r || !pm || !k) continue;
         // startprijzen bijwerken zodra bekend
         const patch: S = {};
+        if (r.k_fee_multiplier === null && k.mult !== null) patch.k_fee_multiplier = k.mult;
         if (!r.k_ticker) Object.assign(patch, { k_ticker: k.ticker, k_target: k.target, k_open: k.open, k_close: k.close, status: r.status === "no_trade" ? "watching" : r.status, note: null });
         if (r.k_target === null && k.target !== null) patch.k_target = k.target;
         if (r.pm_open_price === null && now - start > 5_000) { const op = await pmOpenPrice(a, start); if (op) patch.pm_open_price = op; }
@@ -290,7 +298,8 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   const fills: Fill[] = r.fills ?? [];
   const tag = `${XC_NL[a]} ${hhmm(start)}`;
   const canTrade = ["watching", "entered"].includes(r.status) && now - start >= c.entryAfter && now <= end - c.stopBefore && fills.length < c.maxFills;
-  if (!canTrade || pm.fee.kind === "unknown" || !up || !dn || !kk) {
+  if (!canTrade || pm.fee.kind === "unknown" || k.fee.kind !== "kalshi" || !up || !dn || !kk) {
+    if (canTrade && (pm.fee.kind === "unknown" || k.fee.kind !== "kalshi")) patch.note = "kostenschema van een platform onbekend — niet handelen";
     if (Object.keys(patch).length) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
@@ -308,7 +317,7 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     const pmAsks = combo === "pm_up_k_no" ? up.asks : dn.asks, pmBids = combo === "pm_up_k_no" ? up.bids : dn.bids;
     const kAsks = combo === "pm_up_k_no" ? kk.noAsks : kk.yesAsks;
     const gap = comboAllowed(combo, r.pm_open_price ? Number(r.pm_open_price) : null, r.k_target ? Number(r.k_target) : null, c.maxGapPct);
-    const plan = planCombo({ pm: pmAsks, k: kAsks, pmFee: pm.fee }, c, budget, pm.minOrder);
+    const plan = planCombo({ pm: pmAsks, k: kAsks, pmFee: pm.fee, kFee: k.fee }, c, budget, pm.minOrder);
     if (!gap.ok) { if (plan.pairs > 0) notes.push(`${COMBO_NL[combo]}: ${gap.why}`); continue; }
     if (plan.pairs > 0) cands.push({ combo, plan, gap, pmAsks, pmBids, kAsks });
   }
@@ -326,7 +335,7 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     const b2 = pb2.get(pmSide === "up" ? pm.up : pm.down);
     if (!b2) return null;
     const kA2 = kSide === "no" ? kb2.noAsks : kb2.yesAsks;
-    const plan2 = planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee }, c, budget, pm.minOrder);
+    const plan2 = planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee, kFee: k.fee }, c, budget, pm.minOrder);
     if (plan2.pairs <= 0) {
       await db.from("pm_xc15_rounds").update({ ...patch, note: "kans verdween bij de controle vlak voor het kopen (verse orderboeken)", updated_at: iso() }).eq("id", r.id);
       return null;
@@ -341,8 +350,8 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   const fresh = await kalshiBook(k.ticker).catch(() => kk);
   const kDelay = Date.now() - tK;
   const kAsks = kSide === "no" ? fresh.noAsks : fresh.yesAsks;
-  const kLim = kalshiLimit(pmFill.cost / pmFill.filled, pmFill.fees / pmFill.filled, pick.plan.worstB, c);
-  const kFill = kLim > 0 ? simulateIOC(kAsks, pmFill.filled, kLim, KFEE) : { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
+  const kLim = kalshiLimit(pmFill.cost / pmFill.filled, pmFill.fees / pmFill.filled, pick.plan.worstB, c, k.mult ?? 1);
+  const kFill = kLim > 0 ? simulateIOC(kAsks, pmFill.filled, kLim, k.fee) : { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
   // 3) te veel PM-aandelen (Kalshi deels gevuld) → meteen terugverkopen tegen de echte biedingen
   const extra = pmFill.filled - kFill.filled;
   const unwind = extra > 0 ? simulateSell(pick.pmBids, extra, pm.fee) : { sold: 0, proceeds: 0, fees: 0 };

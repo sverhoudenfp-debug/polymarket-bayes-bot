@@ -29,7 +29,7 @@ export type Stats = {
   tf: Tf; reset_at: string; bankroll: number; balance: number; cash_free: number;
   rounds: number; skipped: number; entered: number; hedged: number; unhedged: number; waiting_second: number; settled: number;
   pnl: number; pnl_hedged: number; pnl_unhedged: number; wins: number; losses: number; invested_settled: number;
-  risk_open: number; avg_combined: number | null;
+  risk_open: number; avg_combined: number | null; fees_paid?: number;
 };
 type Tick = { id: number; slug: string; ts: string; up_ask: number | null; down_ask: number | null; up_bid: number | null; down_bid: number | null };
 export type Cfg = {
@@ -204,7 +204,7 @@ function Kpis({ st, cfg }: { st: Stats | null; cfg: Cfg }) {
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
   const items = [
     { l: "Testsaldo", v: usd(N(s.balance ?? cfg.bankroll)), c: cls(N(s.balance ?? cfg.bankroll) - N(s.bankroll ?? cfg.bankroll)), sub: `vrij ${usd(N(s.cash_free ?? cfg.bankroll))} · start ${usd(N(s.bankroll ?? cfg.bankroll))}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `gedekt ${usd(N(s.pnl_hedged), true)} · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
+    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
     { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}%` : "–", c: "", sub: `${s.hedged ?? 0} van ${s.entered ?? 0} instappen` },
     { l: "Gem. paarprijs", v: ct(s.avg_combined), c: N(s.avg_combined) && N(s.avg_combined) <= cfg.target + 1e-9 ? "pos" : "", sub: `UP + DOWN · grens ≤ ${ct(cfg.target)}` },
     { l: "Open risico", v: usd(N(s.risk_open)), c: N(s.risk_open) > 0 ? "neg" : "", sub: `${s.unhedged ?? 0}× ongedekt in totaal` },

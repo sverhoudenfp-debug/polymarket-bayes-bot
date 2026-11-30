@@ -8,7 +8,7 @@
 //      een volledig ongedekte inzet). Gedekt = één kant betaalt hoe dan ook $1.
 //   4. Lukt dat niet vóór het einde, dan staat de eerste aankoop als ONGEDEKT RISICO geregistreerd (koersrisico).
 //   5. Na de uitslag wordt alles afgewikkeld en de winst/het verlies vastgelegd.
-// Alleen echte, uitvoerbare ask-prijzen uit het orderboek; kosten = 5% × p × (1 − p) per aandeel (feeSchedule van de markt).
+// Alleen echte, uitvoerbare ask-prijzen uit het orderboek; kosten = tarief × p × (1 − p) per aandeel, tarief uit de feeSchedule van elke markt (BTC 5%, overige 1%).
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
@@ -129,7 +129,7 @@ export function auditRound(r: any): Check[] {
   const l1: Level[] = r.first_levels ?? [], l2: Level[] = r.second_levels ?? [];
   add("Alleen echte orderboekprijzen (1e kant)", l1.length > 0 && Math.abs(sizeOf(l1) - Number(r.first_shares)) < 1e-6 && Math.abs(costOf(l1) - Number(r.first_cost)) < 0.0002,
     l1.length ? `${l1.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${costOf(l1).toFixed(4)}` : "geen orderboekniveaus opgeslagen");
-  add("Kosten volgens Polymarket-formule (1e kant)", Math.abs(feeOf(l1) - Number(r.first_fees)) < 0.0002, `5%×p×(1−p)×aantal = $${feeOf(l1).toFixed(5)}`);
+  add("Kosten volgens Polymarket-formule (1e kant)", Math.abs(feeOf(l1) - Number(r.first_fees)) < 0.0002, `${+(rate * 100).toFixed(2)}% × p × (1−p) × aantal (tarief van deze markt) = $${feeOf(l1).toFixed(5)}`);
   if (r.second_side) {
     add("Zelfde 5-minutenmarkt", true, r.slug);
     add("Andere kant gekocht", r.second_side !== r.first_side, `${NL[r.first_side as Side]} + ${NL[r.second_side as Side]}`);

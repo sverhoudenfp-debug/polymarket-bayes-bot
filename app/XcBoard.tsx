@@ -125,7 +125,7 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
   const kpis = [
     { l: "Testsaldo", v: usd(N(s.balance ?? bank)), c: cls(N(s.balance ?? bank) - bank), sub: `vrij ${usd(N(s.cash_free ?? bank))} · start ${usd(bank)}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `${s.wins ?? 0} winst · ${s.losses ?? 0} verlies${roi !== null ? ` · ROI ${(roi * 100).toFixed(2)}%` : ""}` },
+    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
     { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)), sub: `${s.open_rounds ?? 0} ronde(s) wacht op uitslag` },
     { l: "Trades", v: String(s.traded ?? 0), c: "", sub: `van ${s.rounds ?? 0} rondes bekeken · ${Math.round(N(s.pairs))} paren` },
     { l: "Paar incl. kosten", v: ct(s.avg_all_in, 2), c: s.avg_all_in !== null && N(s.avg_all_in) < 1 ? "pos" : "", sub: `kosten betaald ${usd(N(s.fees_paid))}` },
@@ -224,8 +224,8 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
       </div>
 
       <p className="w-foot">
-        Prijzen: echte orderboeken van Polymarket (CLOB) en Kalshi, elke ±2 s. Kosten: Polymarket volgens de feeSchedule van de markt (BTC 5%, overige 1% × p × (1 − p) per aandeel),
-        Kalshi 7% × P × (1 − P) per contract, naar boven afgerond op centen. Uitslag: Polymarket via Chainlink (60-s TWAP), Kalshi via CF Benchmarks (60-s gemiddelde).
+        Prijzen: echte orderboeken van Polymarket (CLOB) en Kalshi, elke ±2 s. Kosten per uitgevoerde transactie (kopen én terugverkopen apart): Polymarket aandelen × tarief van die markt × p × (1 − p), afgerond op 5 decimalen;
+        Kalshi 0,07 × multiplier van de serie × contracten × P × (1 − P), naar boven afgerond op hele centen. Alleen over wat echt gevuld is. Uitslag: Polymarket via Chainlink (60-s TWAP), Kalshi via CF Benchmarks (60-s gemiddelde).
         Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
       </p>
     </div>

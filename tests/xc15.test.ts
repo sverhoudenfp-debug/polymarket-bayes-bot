@@ -1,7 +1,7 @@
 // Strategie 4: kruis-arbitrage 15 min (Polymarket ↔ Kalshi). Uitvoeren: npx tsx tests/xc15.test.ts
 import assert from "node:assert/strict";
 import { auditXc, comboAllowed, fillPnl, type Fill, kalshiEvent, kalshiLimit, planCombo, xcCfg } from "../supabase/functions/pm-xarb/xc15.ts";
-import type { FeeModel, Level } from "../supabase/functions/pm-xarb/xmath.ts";
+import { type FeeModel, type Level, takerFee } from "../supabase/functions/pm-xarb/xmath.ts";
 
 const BTC: FeeModel = { kind: "polymarket", rate: 0.05, exponent: 1 }, ETH: FeeModel = { kind: "polymarket", rate: 0.01, exponent: 1 };
 const C = xcCfg({});
@@ -50,6 +50,19 @@ t("Kalshi-limiet: paar blijft ≤ 97¢ én ≥ 0 na kosten", () => {
   assert.ok(1 - 0.47 - 0.0025 - lim - 0.07 * lim * (1 - lim) - C.safety >= 0);
 });
 t("Kalshi-limiet zonder afrondfout: PM 16¢ → Kalshi tot precies 81¢ (= 97¢)", () => assert.equal(kalshiLimit(0.16, 0.0013, 0.85, C), 0.81));
+t("Kalshi-multiplier van de serie telt mee: zelfde prijzen, multiplier 2 → hogere kosten, minder winst", () => {
+  const legs = { pm: L([0.46, 200]), k: L([0.49, 200]), pmFee: ETH };
+  const a = planCombo({ ...legs, kFee: { kind: "kalshi", rate: 0.07, multiplier: 1 } }, C, 30, 5);
+  const b = planCombo({ ...legs, kFee: { kind: "kalshi", rate: 0.07, multiplier: 2 } }, C, 30, 5);
+  assert.ok(a.pairs > 0 && (b.pairs === 0 || b.netPerPair < a.netPerPair));
+  assert.ok(kalshiLimit(0.46, 0.0025, 0.6, C, 2) <= kalshiLimit(0.46, 0.0025, 0.6, C, 1));
+});
+t("Voorbeeld uit je uitleg: 100 contracten à 50¢ op Kalshi = $1,75; 100 aandelen à 50¢ bij 7% op Polymarket = $1,75", () => {
+  assert.equal(takerFee({ kind: "kalshi", rate: 0.07, multiplier: 1 }, 100, 0.5), 1.75);
+  assert.equal(takerFee({ kind: "polymarket", rate: 0.07, exponent: 1 }, 100, 0.5), 1.75);
+  assert.equal(takerFee({ kind: "kalshi", rate: 0.07, multiplier: 1 }, 3, 0.5), 0.06); // 0,0525 → naar boven 6¢
+  assert.equal(takerFee({ kind: "polymarket", rate: 0.01, exponent: 1 }, 7, 0.47), 0.01744); // 0,017437 → 5 decimalen
+});
 const fill: Fill = {
   at: "2026-11-30T10:50:00Z", combo: "pm_up_k_no", pairs: 20, pm_side: "up", k_side: "no",
   pm_shares: 20, pm_avg: 0.47, pm_cost: 9.4, pm_fees: 0.04982, pm_levels: L([0.47, 20]),

@@ -15,7 +15,7 @@ async function get<T>(path: string): Promise<T | null> {
 export type XaStats = {
   reset_at: string; bankroll: number; balance: number; cash_free: number; pairs_strict: number; pairs_experimental: number; candidates: number;
   opportunities_seen: number; opportunities_ok: number; groups: number; open_groups: number; settled: number; wins: number; losses: number;
-  pnl: number; expected_open: number; invested_settled: number; avg_combined: number | null; best_combined_24h: number | null;
+  pnl: number; expected_open: number; invested_settled: number; avg_combined: number | null; best_combined_24h: number | null; fees_paid?: number;
 };
 export type XPair = {
   id: number; pm_question: string | null; kalshi_title: string | null; kalshi_market_id: string; polymarket_market_id: string;
@@ -94,7 +94,7 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
   const winRate = N(s.settled) ? Math.round((N(s.wins) / N(s.settled)) * 100) : null;
   const kpis = [
     { l: "Testsaldo", v: usd(N(s.balance ?? bank)), c: cls(N(s.balance ?? bank) - bank), sub: `vrij ${usd(N(s.cash_free ?? bank))} · start ${usd(bank)}` },
-    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `${s.wins ?? 0} winst · ${s.losses ?? 0} verlies${winRate !== null ? ` · ${winRate}%` : ""}` },
+    { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `na ${usd(N(s.fees_paid))} kosten · ${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
     { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)), sub: `${s.open_groups ?? 0} open nep-trade(s)` },
     { l: "Gevolgde paren", v: String(N(s.pairs_strict) + N(s.pairs_experimental)), c: "", sub: `${s.pairs_strict ?? 0} strikt · ${s.pairs_experimental ?? 0} experimenteel` },
     { l: "Goede kansen", v: String(s.opportunities_ok ?? 0), c: N(s.opportunities_ok) ? "pos" : "", sub: `van ${s.opportunities_seen ?? 0} bekeken` },
