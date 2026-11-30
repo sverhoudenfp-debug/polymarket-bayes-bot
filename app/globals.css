@@ -716,3 +716,42 @@ html { overflow-anchor: auto; }
 .s-tab .s-short { display: none; }
 @media (max-width: 1250px) { .s-tab .s-d { display: none; } }
 @media (max-width: 900px) { .s-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); } .s-tab .s-long { display: none; } .s-tab .s-short { display: inline; } .s-tab .s-b { font-size: 12px; } }
+
+/* =====================================================================  LIVE-GRAFIEK (gedeeld) */
+.lc { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(180deg, var(--bg-2), #090b0e); padding: 6px 8px 2px; }
+.lc-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px; }
+.lc-title { font-size: 11.5px; color: var(--text-2); }
+.lc-title.big { font-size: 14px; color: var(--text); font-weight: 600; }
+.lc-btn { all: unset; cursor: pointer; font: 600 11px var(--mono); color: var(--text-2); padding: 4px 9px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); transition: color .15s, border-color .15s; }
+.lc-btn:hover { color: var(--text); border-color: var(--blue); }
+.lc-box { width: 100%; }
+.lc-svg { display: block; overflow: visible; }
+.lc-grid { stroke: var(--line); stroke-width: 1; }
+.lc-ax { fill: var(--muted); font: 10px var(--mono); }
+.lc-lbl { font: 600 10.5px var(--mono); paint-order: stroke; stroke: #07080a; stroke-width: 3px; }
+.lc-val { font: 700 11px var(--mono); }
+.lc-mk { fill: var(--text); font: 600 11px var(--mono); paint-order: stroke; stroke: #000; stroke-width: 3px; }
+.lc-now { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 2 3; opacity: .8; }
+.lc-ping { opacity: .3; transform-box: fill-box; transform-origin: center; animation: ping 1.8s ease-out infinite; }
+.lc-modal { position: fixed; inset: 0; z-index: 80; background: rgba(3,4,6,.82); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 18px; animation: wfade .18s ease; }
+.lc-modal-in { width: min(1500px, 100%); background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px; padding: 12px 14px 8px; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+@media (max-width: 700px) { .lc-modal { padding: 6px; } .lc-modal-in { padding: 8px; border-radius: 12px; } }
+
+/* =====================================================================  MELDINGEN (per venster) */
+.toasts { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 90; display: grid; gap: 8px; width: min(560px, calc(100vw - 20px)); pointer-events: none; }
+.toast { pointer-events: auto; display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 12px;
+  background: rgba(15,18,21,.96); border: 1px solid var(--line-2); box-shadow: 0 12px 36px rgba(0,0,0,.5); backdrop-filter: blur(8px); animation: tin .28s cubic-bezier(.2,.9,.3,1.2); }
+.toast.out { animation: tout .25s ease forwards; }
+.toast .ti { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font: 800 14px var(--mono); color: #071; background: var(--green-dim); }
+.toast.buy .ti { background: rgba(74,168,255,.16); color: var(--blue); } .toast.win .ti { background: var(--green-dim); color: var(--green); }
+.toast.loss .ti { background: var(--red-dim); color: var(--red); } .toast.warn .ti { background: var(--amber-dim); color: var(--amber); }
+.toast.buy { border-color: rgba(74,168,255,.45); } .toast.win { border-color: rgba(34,211,122,.5); } .toast.loss { border-color: rgba(255,92,92,.5); } .toast.warn { border-color: rgba(245,184,61,.5); }
+.toast .tt { font-weight: 650; font-size: 13px; } .toast .ts { color: var(--text-2); font-size: 11.5px; }
+.toast .tv { font: 700 15px var(--mono); } .toast.win .tv { color: var(--green); } .toast.loss .tv { color: var(--red); }
+.toast button { all: unset; cursor: pointer; color: var(--muted); padding: 0 2px 0 6px; font-size: 14px; }
+@keyframes tin { from { opacity: 0; transform: translateY(-14px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes tout { to { opacity: 0; transform: translateY(-10px); } }
+.rs-big { font-size: 13px; } .rs-big b { font-size: 18px; color: var(--green); }
+.w-rules.bad .rs-big b { color: var(--amber); }
+.lc-btn { white-space: nowrap; flex: none; }
+.lc-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

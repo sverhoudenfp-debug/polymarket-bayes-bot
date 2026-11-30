@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import LiveBoard, { type AssetStat, type Cfg, type Round, type Stats } from "./LiveBoard";
 import CrossBoard, { type XaStats, type XExec, type XOpp, type XPair } from "./CrossBoard";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
+import { ToastProvider } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -80,16 +81,17 @@ export default function Workspace(init: Init) {
                 <span className="s-n" style={{ background: m.c }}>{m.n}</span>
                 <span className="s-t"><span className="s-long">{m.t}</span><span className="s-short">{m.m}</span></span>
                 <span className="s-b num">{usd(b)}<small className={d > 0 ? "pos" : d < 0 ? "neg" : "muted"}>{usd(d, true)}</small></span>
-                <span className="s-d">{m.d}</span>
               </button>
             );
           })}
         </nav>
+        <ToastProvider key={sel}>
         {sel === "5m" ? <LiveBoard key="5m" cfg={init.cfg5} stats={st("5m")} initialRounds={init.rounds5} initialAssetStats={init.astats.filter((a) => a.tf === "5m")} /> : null}
         {sel === "15m" ? <LiveBoard key="15m" cfg={init.cfg15} stats={st("15m")} initialRounds={init.rounds15} initialAssetStats={init.astats.filter((a) => a.tf === "15m")} /> : null}
         {sel === "xa" ? <CrossBoard stats={xa} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
           init={{ pairs: init.cross.pairs, opps: init.cross.opps, execs: init.cross.execs }} /> : null}
         {sel === "xc" ? <XcBoard stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
+        </ToastProvider>
       </main>
     </>
   );

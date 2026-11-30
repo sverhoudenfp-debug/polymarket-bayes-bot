@@ -1,6 +1,8 @@
 "use client";
 // Live werkplek voor strategie 1 (5 min) en 2 (15 min): crypto Up/Down. Leest elke ±1,5 s de nieuwste koersen en rondes uit Supabase (alleen-lezen).
 import { useEffect, useMemo, useRef, useState } from "react";
+import LiveChart from "./LiveChart";
+import { useNewEvents } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -118,7 +120,7 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
             }
           }
         } else setOnline(false);
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1000));
       }
     };
     loop();
@@ -147,6 +149,15 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
   const anyTick = Object.values(ticks).flat().reduce((m, t) => Math.max(m, Date.parse(t.ts)), 0);
   const botLive = cfg.enabled && !cfg.kill && anyTick > 0 && now - anyTick < 20_000;
   const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
+  const tfn = cfg.tf === "15m" ? "15 min" : "5 min";
+  useNewEvents(history, (r) => {
+    const n = `${AS[r.asset ?? "btc"].n} ${tfn}`, out: [string, { kind: "buy" | "win" | "loss" | "warn"; title: string; sub?: string; value?: string }][] = [];
+    if (r.first_at && r.first_side) out.push([`${r.id}a`, { kind: "buy", title: `${n}: ${SIDE[r.first_side]} gekocht`, sub: `${r.first_shares} × ${ct(r.first_avg)} · ${usd(N(r.first_cost) + N(r.first_fees))} incl. kosten` }]);
+    if (r.second_at && r.second_side) out.push([`${r.id}b`, { kind: "buy", title: `${n}: gedekt met ${SIDE[r.second_side]}`, sub: `paar ${ct(r.combined_avg)} · verwacht na kosten`, value: usd(N(r.net_expected) + N(r.safety_used) * N(r.first_shares), true) }]);
+    if (r.status === "unhedged") out.push([`${r.id}u`, { kind: "warn", title: `${n}: ongedekt`, sub: `${SIDE[r.first_side!]} blijft open tot de uitslag` }]);
+    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}`, sub: `${SIDE[r.winner!]} won`, value: usd(r.pnl, true) }]);
+    return out;
+  }, now > 0);
   const start = Math.floor(now / W) * W, left = start + W - now;
 
   if (!now) return <div className="w-boot"><span className="w-logo">{cfg.tf}</span> Strategie laden…</div>;
@@ -186,13 +197,9 @@ export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg
         </section>
         <section className="w-row3">
           <Feed rounds={history} now={now} />
-          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} cfg={cfg} /></div>
+          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} /></div>
         </section>
         <History rounds={history} now={now} />
-        <p className="w-foot">
-          Koersen: Polymarket CLOB-orderboek (beste vraagprijs), elke ±2 s. Kosten per markt volgens Polymarket: BTC 5% × p × (1 − p), ETH/SOL/XRP 1% × p × (1 − p) per aandeel.
-          Uitslag: zoals Polymarket de markt afwikkelt (Chainlink). Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
-        </p>
       </div>
     </>
   );
@@ -274,7 +281,7 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
               {isTarget ? (() => {
                 const lim = fbPhase ? N(r.fallback_price ?? cfg.fallback - N(r.first_avg)) : N(r.target_price ?? cfg.target - N(r.first_avg));
                 return <div className={`t-badge tgt ${fbPhase ? "fb" : ""}`}>{fbPhase ? "🛟 noodrem" : "🎯 dekt"} direct bij ≤ {ct(lim)} {ask ? <span className="muted">· {Number(ask) <= lim + 1e-9 ? "nu binnen" : `nog ${((Number(ask) - lim) * 100).toFixed(1)}¢`}</span> : null}
-                  {hasFb(cfg) && !fbPhase ? <div className="muted small">vanaf {mmss(cfg.fallbackSec * 1000)} noodrem ≤ {ct(r.fallback_price ?? cfg.fallback - N(r.first_avg))}</div> : <div className="muted small">zodat UP + DOWN ≤ {ct(cfg.target)}; lager is altijd goed</div>}</div>;
+                  {hasFb(cfg) && !fbPhase ? <div className="muted small">vanaf {mmss(cfg.fallbackSec * 1000)} noodrem ≤ {ct(r.fallback_price ?? cfg.fallback - N(r.first_avg))}</div> : null}</div>;
               })() : null}
             </div>
           );
@@ -284,7 +291,7 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
       <Chart ticks={ticks} r={r} now={now} cfg={cfg} />
 
       <div className="w-calc">
-        {r.status === "waiting" ? <div className="w-note">Instap in de eerste {mmss(cfg.entrySec * 1000)} min: goedkoopste kant, {ct(cfg.minFirst, 0)}–{ct(cfg.maxFirst, 0)}, ±{usd(cfg.stake)}.{r.note ? <span className="muted"> Nu: {r.note}</span> : null}</div> : null}
+        {r.status === "waiting" ? <div className="w-note">Zoekt instap…{r.note ? <span className="muted"> {r.note}</span> : null}</div> : null}
         {r.status === "skipped" ? <div className="w-note muted">Overgeslagen: {r.note ?? "geen goede instap"}. Volgende ronde over {mmss(Date.parse(r.end_ts) - now)}.</div> : null}
         {nowCalc ? (
           <div className="w-calcgrid">
@@ -315,52 +322,29 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
 }
 
 // ---------------------------------------------------------------- grafiek
-function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; cfg: Cfg }) {
-  const start = Date.parse(r.start_ts);
-  const W = cfg.win * 1000, Wd = 600, H = 190, P = { l: 34, r: 10, t: 12, b: 22 };
-  const pts = ticks.filter((t) => t.up_ask !== null || t.down_ask !== null);
-  const vals = pts.flatMap((t) => [t.up_ask, t.down_ask].filter((v): v is number => v !== null).map(Number));
-  if (r.target_price) vals.push(Number(r.target_price));
-  if (r.fallback_price) vals.push(Number(r.fallback_price));
-  const lo = Math.max(0, Math.min(0.35, ...vals) - 0.03), hi = Math.min(1, Math.max(0.65, ...vals) + 0.03);
-  const x = (ms: number) => P.l + ((ms - start) / W) * (Wd - P.l - P.r);
-  const y = (p: number) => P.t + (1 - (p - lo) / (hi - lo)) * (H - P.t - P.b);
-  const path = (k: "up_ask" | "down_ask") => pts.filter((t) => t[k] !== null).map((t, i) => `${i ? "L" : "M"}${x(Date.parse(t.ts)).toFixed(1)},${y(Number(t[k])).toFixed(1)}`).join(" ");
-  const grid = [0.3, 0.4, 0.5, 0.6, 0.7].filter((g) => g > lo && g < hi);
-  const nowX = Math.min(x(now), Wd - P.r);
-  const mark = (at: string | null, p: number | null, side: Side | null, label: string) => {
-    if (!at || p === null || !side) return null;
-    const cx = x(Date.parse(at)), cy = y(Number(p));
-    return (<g className={`mk ${side}`}>
-      <circle cx={cx} cy={cy} r="11" className="pulse" /><circle cx={cx} cy={cy} r="5" className="dotc" />
-      <text x={cx + 9} y={cy - 9} className="mk-t">{label} {SIDE[side]} {(Number(p) * 100).toFixed(1)}¢</text>
-    </g>);
-  };
+const GREEN = "#22d37a", RED = "#ff5c5c", AMBER = "#f5b83d";
+function Chart({ ticks, r, cfg }: { ticks: Tick[]; r: Round; now: number; cfg: Cfg }) {
+  const start = Date.parse(r.start_ts), W = cfg.win * 1000;
+  const pt = (k: "up_ask" | "down_ask") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   const opp = r.first_side ? other(r.first_side) : null;
+  const lines = [];
+  if (r.target_price && opp && !r.second_side) lines.push({ v: Number(r.target_price), label: `dekt ${SIDE[opp]} bij ≤ ${ct(r.target_price)}`, color: opp === "up" ? GREEN : RED, to: hasFb(cfg) ? start + cfg.fallbackSec * 1000 : undefined, align: "start" as const });
+  if (hasFb(cfg) && r.fallback_price && opp && !r.second_side) lines.push({ v: Number(r.fallback_price), label: `noodrem ≤ ${ct(r.fallback_price)}`, color: AMBER, from: start + cfg.fallbackSec * 1000 });
+  const markers = [];
+  if (r.first_at && r.first_avg !== null && r.first_side) markers.push({ t: Date.parse(r.first_at), v: Number(r.first_avg), color: r.first_side === "up" ? GREEN : RED, label: `① ${SIDE[r.first_side]} ${ct(r.first_avg)}` });
+  if (r.second_at && r.second_avg !== null && r.second_side) markers.push({ t: Date.parse(r.second_at), v: Number(r.second_avg), color: r.second_side === "up" ? GREEN : RED, label: `② ${SIDE[r.second_side]} ${ct(r.second_avg)}` });
+  const zones = [
+    { from: start, to: start + cfg.entrySec * 1000, color: "rgba(74,168,255,.07)" },
+    ...(hasFb(cfg) ? [{ from: start + cfg.fallbackSec * 1000, to: start + W - cfg.stopSec * 1000, color: "rgba(245,184,61,.06)" }] : []),
+    { from: start + W - cfg.stopSec * 1000, to: start + W, color: "rgba(255,92,92,.08)" },
+  ];
   return (
-    <div className="w-chart">
-      <svg viewBox={`0 0 ${Wd} ${H}`} preserveAspectRatio="none">
-        <rect x={x(start)} y={P.t} width={x(start + cfg.entrySec * 1000) - x(start)} height={H - P.t - P.b} className="zone entry" />
-        {hasFb(cfg) ? <rect x={x(start + cfg.fallbackSec * 1000)} y={P.t} width={x(start + W - cfg.stopSec * 1000) - x(start + cfg.fallbackSec * 1000)} height={H - P.t - P.b} className="zone fb" /> : null}
-        <rect x={x(start + W - cfg.stopSec * 1000)} y={P.t} width={x(start + W) - x(start + W - cfg.stopSec * 1000)} height={H - P.t - P.b} className="zone stop" />
-        {grid.map((g) => (<g key={g}><line x1={P.l} x2={Wd - P.r} y1={y(g)} y2={y(g)} className="grid" /><text x={P.l - 6} y={y(g) + 3} className="ax" textAnchor="end">{Math.round(g * 100)}¢</text></g>))}
-        {Array.from({ length: 6 }, (_, i) => (i * cfg.win) / 5).map((s) => <text key={s} x={x(start + s * 1000)} y={H - 6} className="ax" textAnchor={s === cfg.win ? "end" : "middle"}>{s === 0 ? "start" : `${s / 60}:00`}</text>)}
-        {r.target_price && opp && !r.second_side ? (<g>
-          <line x1={x(start)} x2={hasFb(cfg) ? x(start + cfg.fallbackSec * 1000) : Wd - P.r} y1={y(Number(r.target_price))} y2={y(Number(r.target_price))} className={`target ${opp}`} />
-          <text x={x(start) + 4} y={y(Number(r.target_price)) - 5} className={`ax tgt ${opp}`}>dekt {SIDE[opp]} bij ≤ {(Number(r.target_price) * 100).toFixed(1)}¢</text>
-          {hasFb(cfg) && r.fallback_price ? (<>
-            <line x1={x(start + cfg.fallbackSec * 1000)} x2={Wd - P.r} y1={y(Number(r.fallback_price))} y2={y(Number(r.fallback_price))} className="target fb" />
-            <text x={Wd - P.r - 4} y={y(Number(r.fallback_price)) - 5} textAnchor="end" className="ax tgt fb">noodrem ≤ {(Number(r.fallback_price) * 100).toFixed(1)}¢</text>
-          </>) : null}
-        </g>) : null}
-        <path d={path("up_ask")} className="ln up" />
-        <path d={path("down_ask")} className="ln down" />
-        {now < start + W ? <line x1={nowX} x2={nowX} y1={P.t} y2={H - P.b} className="now" /> : null}
-        {mark(r.first_at, r.first_avg, r.first_side, "①")}
-        {mark(r.second_at, r.second_avg, r.second_side, "②")}
-      </svg>
-      <div className="w-legend"><span className="lg up">UP koopprijs</span><span className="lg down">DOWN koopprijs</span><span className="lg zone-e">instapvenster</span>{hasFb(cfg) ? <span className="lg zone-f">noodrem (≤ {ct(cfg.fallback)})</span> : null}<span className="lg zone-s">stopzone</span></div>
-    </div>
+    <LiveChart height={270} spec={{
+      start, win: cfg.win, minSpan: 0.3, zones, lines, markers,
+      series: [{ key: `u${r.id}`, label: "UP", color: GREEN, pts: pt("up_ask") }, { key: `d${r.id}`, label: "DOWN", color: RED, pts: pt("down_ask") }],
+      title: <><b>{AS[r.asset ?? "btc"].full}</b> <span className="muted">· koopprijs UP en DOWN · {et(r.start_ts)}–{et(r.end_ts)} ET</span></>,
+      legend: <><span className="lg up">UP</span><span className="lg down">DOWN</span><span className="lg zone-e">instapvenster</span>{hasFb(cfg) ? <span className="lg zone-f">noodrem</span> : null}<span className="lg zone-s">stopzone</span></>,
+    }} />
   );
 }
 
@@ -408,7 +392,7 @@ function Equity({ rounds }: { rounds: Round[] }) {
   );
 }
 
-function RulesSummary({ rounds, cfg }: { rounds: Round[]; cfg: Cfg }) {
+function RulesSummary({ rounds }: { rounds: Round[] }) {
   const checked = rounds.filter((r) => r.audit?.length);
   const all = checked.flatMap((r) => r.audit!);
   const bad = all.filter((c) => !c.ok);
@@ -417,9 +401,8 @@ function RulesSummary({ rounds, cfg }: { rounds: Round[]; cfg: Cfg }) {
     <div className={`w-card w-rules ${bad.length ? "bad" : "ok"}`}>
       <div className="c-head"><span>Regelcontrole</span><span className={`w-pill ${bad.length ? "bad" : "ok"}`}>{bad.length ? `${bad.length} afwijking(en)` : "alles klopt"}</span></div>
       <div className="pad small">
-        <b>{all.length - bad.length}/{all.length}</b> controles geslaagd over <b>{checked.length}</b> rondes: echte orderboekprijzen, kosten volgens de formule van Polymarket,
-        zelfde markt, andere kant, exact evenveel aandelen, paar ≤ {ct(cfg.target)} (lager mag altijd){hasFb(cfg) ? ` of noodrem ≤ ${ct(cfg.fallback)} pas na ${mmss(cfg.fallbackSec * 1000)}` : ""}, uitslag van Polymarket en het resultaat tot op de cent.
-        {legacy ? <div className="muted">{legacy} oudere ronde(s) van vóór deze controle hebben geen orderboekbewijs opgeslagen.</div> : null}
+        <div className="rs-big"><b className="num">{all.length - bad.length}/{all.length}</b> <span className="muted">controles geslaagd · {checked.length} rondes</span></div>
+        {legacy ? <div className="muted">{legacy} oudere ronde(s) zonder orderboekbewijs.</div> : null}
         {bad.slice(0, 5).map((c, i) => <div key={i} className="neg">✕ {c.rule}: {c.detail}</div>)}
       </div>
     </div>

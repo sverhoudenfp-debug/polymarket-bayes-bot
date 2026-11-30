@@ -2,6 +2,8 @@
 // Strategie 4: kruis-arbitrage 15 min — UP/DOWN op Polymarket tegenover YES/NO op Kalshi, zelfde munt en zelfde 15 minuten.
 // Alleen-lezen weergave; ververst zichzelf (live prijzen ±2 s, geschiedenis ±8 s).
 import { useEffect, useMemo, useRef, useState } from "react";
+import LiveChart from "./LiveChart";
+import { useNewEvents } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -90,7 +92,7 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
             }
           }
         }
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 1000));
       }
     })();
     return () => { stop = true; };
@@ -119,6 +121,15 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
   const lastTick = Object.values(ticks).flat().reduce((m, t) => Math.max(m, Date.parse(t.ts)), 0);
   const live = cfg.enabled && lastTick > 0 && now - lastTick < 20_000;
 
+  const evRounds = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
+  useNewEvents(evRounds, (r) => {
+    const n = `${AS[r.asset].n} 15 min`, out: [string, { kind: "buy" | "win" | "loss" | "warn"; title: string; sub?: string; value?: string }][] = [];
+    (r.fills ?? []).forEach((f, i) => out.push([`${r.id}f${i}`, f.pairs > 0
+      ? { kind: "buy", title: `${n}: ${f.pairs} paren gekocht`, sub: `${f.combo === "pm_up_k_no" ? "UP Polymarket + NO Kalshi" : "DOWN Polymarket + YES Kalshi"} · ${ct(f.pm_avg)} + ${ct(f.k_avg)} = ${ct(f.combined)}`, value: usd(f.net_expected, true) }
+      : { kind: "warn", title: `${n}: andere kant niet gevuld`, sub: "teruggedraaid tegen de echte biedprijs", value: usd(f.net_expected, true) }]));
+    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}${r.mismatch ? " (platforms oneens)" : ""}`, sub: `Polymarket ${String(r.pm_winner).toUpperCase()} · Kalshi ${String(r.k_result).toUpperCase()}`, value: usd(r.pnl, true) }]);
+    return out;
+  }, now > 0);
   if (!now) return <div className="w-boot"><span className="w-logo">4</span> Strategie laden…</div>;
   const s = stats ?? ({} as XcStats);
   const bank = N(s.bankroll ?? 1000);
@@ -146,13 +157,6 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
         <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entryAfter / W) * 100}%` }} /><em className="stop" style={{ left: `${(1 - cfg.stopBefore / W) * 100}%` }} /></div>
         <b className="num w-left">{mmss(left)}</b>
       </div>
-
-      <section className="x-rules x4">
-        <div className="x-rule"><b>✓ Paar ≤ {ct(cfg.maxCombined)}</b><span>UP op het ene + NO/YES op het andere platform, vóór kosten. Lager is beter.</span></div>
-        <div className="x-rule"><b>✓ ≥ {ct(cfg.minNet)} winst per paar</b><span>Ná kosten van Polymarket én Kalshi, plus {ct(cfg.safety)} veiligheidsmarge.</span></div>
-        <div className="x-rule"><b>✓ Startprijzen gelijk</b><span>Max {(cfg.maxGapPct * 100).toFixed(2)}% verschil in het nadeel; anders wordt die combinatie overgeslagen.</span></div>
-        <div className="x-rule"><b>✓ Echt uitvoerbaar</b><span>Max {usd(cfg.maxUsd)} per munt per ronde. Beide orders tegelijk verstuurd; lukt één kant maar deels, dan wordt het overschot direct terugverkocht.</span></div>
-      </section>
 
       <div className="w-card">
         <div className="c-head"><span>Alle munten nu</span><span className="muted small">klik op een munt voor de grafiek</span></div>
@@ -224,11 +228,6 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
         </div>
       </div>
 
-      <p className="w-foot">
-        Prijzen: echte orderboeken van Polymarket (CLOB) en Kalshi, elke ±2 s. Kosten per uitgevoerde transactie (kopen én terugverkopen apart): Polymarket aandelen × tarief van die markt × p × (1 − p), afgerond op 5 decimalen;
-        Kalshi 0,07 × multiplier van de serie × contracten × P × (1 − P), naar boven afgerond op hele centen. Alleen over wat echt gevuld is. Uitslag: Polymarket via Chainlink (60-s TWAP), Kalshi via CF Benchmarks (60-s gemiddelde).
-        Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
-      </p>
     </div>
   );
 }
@@ -274,7 +273,7 @@ function Detail({ a, r, ticks, cfg, now, stat }: { a: A; r?: XRound; ticks: Tick
         })}
       </div>
 
-      <Chart ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} />
+      <Chart ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
       <div className="w-calc">
         {r?.fills?.length ? r.fills.map((f, i) => (
           <div key={i} className="w-calcgrid done">
@@ -290,31 +289,18 @@ function Detail({ a, r, ticks, cfg, now, stat }: { a: A; r?: XRound; ticks: Tick
   );
 }
 
-function Chart({ ticks, start, cfg, now, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[] }) {
-  const Wd = 600, H = 200, P = { l: 36, r: 10, t: 12, b: 22 };
-  const lo = 0.85, hi = 1.15;
-  const x = (ms: number) => P.l + ((ms - start) / W) * (Wd - P.l - P.r);
-  const y = (p: number) => P.t + (1 - (Math.max(lo, Math.min(hi, p)) - lo) / (hi - lo)) * (H - P.t - P.b);
-  const path = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t, i) => `${i ? "L" : "M"}${x(Date.parse(t.ts)).toFixed(1)},${y(Number(t[k])).toFixed(1)}`).join(" ");
+function Chart({ ticks, start, cfg, fills, a }: { ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
+  const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
-    <div className="w-chart">
-      <svg viewBox={`0 0 ${Wd} ${H}`} preserveAspectRatio="none">
-        <rect x={x(start + W - cfg.stopBefore)} y={P.t} width={x(start + W) - x(start + W - cfg.stopBefore)} height={H - P.t - P.b} className="zone stop" />
-        <rect x={P.l} y={y(cfg.maxCombined)} width={Wd - P.l - P.r} height={y(lo) - y(cfg.maxCombined)} className="zone entry" />
-        {[0.9, 0.95, 1, 1.05, 1.1].map((g) => (<g key={g}><line x1={P.l} x2={Wd - P.r} y1={y(g)} y2={y(g)} className="grid" /><text x={P.l - 6} y={y(g) + 3} className="ax" textAnchor="end">{Math.round(g * 100)}¢</text></g>))}
-        <line x1={P.l} x2={Wd - P.r} y1={y(cfg.maxCombined)} y2={y(cfg.maxCombined)} className="target fb" />
-        <text x={Wd - P.r - 4} y={y(cfg.maxCombined) - 5} textAnchor="end" className="ax tgt fb">koopgrens ≤ {(cfg.maxCombined * 100).toFixed(0)}¢</text>
-        {[0, 3, 6, 9, 12, 15].map((m) => <text key={m} x={x(start + m * 60_000)} y={H - 6} className="ax" textAnchor={m === 15 ? "end" : "middle"}>{m === 0 ? "start" : `${m}:00`}</text>)}
-        <path d={path("c_up_no")} className="ln up" />
-        <path d={path("c_down_yes")} className="ln down" />
-        {now < start + W ? <line x1={Math.min(x(now), Wd - P.r)} x2={Math.min(x(now), Wd - P.r)} y1={P.t} y2={H - P.b} className="now" /> : null}
-        {fills.map((f, i) => (<g key={i} className={`mk ${f.combo === "pm_up_k_no" ? "up" : "down"}`}>
-          <circle cx={x(Date.parse(f.at))} cy={y(f.combined)} r="11" className="pulse" /><circle cx={x(Date.parse(f.at))} cy={y(f.combined)} r="5" className="dotc" />
-          <text x={x(Date.parse(f.at)) + 9} y={y(f.combined) - 9} className="mk-t">{f.pairs}× {(f.combined * 100).toFixed(1)}¢</text>
-        </g>))}
-      </svg>
-      <div className="w-legend"><span className="lg up">UP PM + NO Kalshi</span><span className="lg down">DOWN PM + YES Kalshi</span><span className="lg zone-e">koopzone</span><span className="lg zone-s">stopzone</span></div>
-    </div>
+    <LiveChart height={280} spec={{
+      start, win: 900, minSpan: 0.2,
+      zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.08)" }],
+      lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1", color: "#5f6b78", align: "start" }],
+      markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c", label: `${f.pairs}× ${ct(f.combined)}` })),
+      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no") }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes") }],
+      title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar (Polymarket + Kalshi)</span></>,
+      legend: <><span className="lg up">UP Polymarket + NO Kalshi</span><span className="lg down">DOWN Polymarket + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
+    }} />
   );
 }
 

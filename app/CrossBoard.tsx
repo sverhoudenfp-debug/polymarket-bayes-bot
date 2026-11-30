@@ -2,6 +2,7 @@
 // Strategie 3: Polymarket ↔ Kalshi. Koopt JA op het ene platform en NEE op het andere voor dezelfde gebeurtenis,
 // alleen als beide samen ≤ 99¢ kosten én er na alle kosten winst overblijft. Geen sport/esports. Alleen-lezen weergave.
 import { useEffect, useState } from "react";
+import { useNewEvents } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -84,6 +85,13 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
     return () => clearInterval(t);
   }, [resetAt]);
 
+  useNewEvents(execs, (e) => {
+    const out: [string, { kind: "buy" | "win" | "loss" | "warn"; title: string; sub?: string; value?: string }][] = [];
+    const q = (e.cross_market_id ? pairs.find((p) => p.id === e.cross_market_id)?.pm_question : null) ?? `paar #${e.cross_market_id}`;
+    out.push([`${e.group_id}n`, { kind: "buy", title: `Nep-trade: ${e.hedged_pairs ?? 0} paren gekocht`, sub: q.slice(0, 80), value: usd(N(e.expected_payout) - N(e.total_cost) - N(e.total_fees), true) }]);
+    if (e.execution_status === "settled") out.push([`${e.group_id}s`, { kind: N(e.pnl) >= 0 ? "win" : "loss", title: N(e.pnl) >= 0 ? "Winst" : "Verlies", sub: q.slice(0, 80), value: usd(e.pnl, true) }]);
+    return out;
+  }, now > 0);
   if (!now) return <div className="w-boot"><span className="w-logo">PK</span> Strategie laden…</div>;
 
   const s = stats ?? ({} as XaStats);
@@ -114,12 +122,6 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
         <span />
         <span className="muted small">{s.candidates ?? 0} in de wachtrij</span>
       </div>
-
-      <section className="x-rules">
-        <div className="x-rule"><b>✓ Geen sport of esports</b><span>Bij wedstrijden kan het gelijkspel worden; dan verliezen beide kanten. Die markten slaat de bot altijd over.</span></div>
-        <div className="x-rule"><b>✓ JA + NEE samen ≤ {ct(maxCombined)}</b><span>Bijvoorbeeld JA 49,4¢ + NEE 49,5¢ = 98,9¢. Hoe lager, hoe beter. Eén van beide betaalt altijd $1 uit.</span></div>
-        <div className="x-rule"><b>✓ Winst ná alle kosten</b><span>Kosten van Polymarket én Kalshi tellen mee. Minimaal {ct(minProfit)} per paar en {(minRoi * 100).toFixed(1)}% rendement, anders niet.</span></div>
-      </section>
 
       <section className="x-grid">
         <div className="w-card">
@@ -204,10 +206,6 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
         {!execs.length ? <div className="pad muted small">Nog geen nep-trades sinds de reset. Zodra een paar onder {ct(maxCombined)} komt én na kosten winst geeft, koopt de bot beide kanten (paper).</div> : null}
       </div>
 
-      <p className="w-foot">
-        Prijzen: echte orderboeken van Polymarket (CLOB) en Kalshi. Kosten: Polymarket volgens de feeSchedule van de markt, Kalshi 7% × P × (1 − P) per contract, afgerond naar boven.
-        Uitslag zoals beide platforms de markt afwikkelen. Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
-      </p>
     </div>
   );
 }
