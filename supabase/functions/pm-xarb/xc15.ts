@@ -12,8 +12,9 @@
 //     alleen de combinatie waarbij een verschil in startprijs in ons voordeel uitvalt;
 //   - een ruime winstmarge (paar ≤ 97¢ vóór kosten én ≥ 1¢ netto per paar na kosten en veiligheidsmarge);
 //   - en we registreren bij ELKE ronde beide uitslagen, zodat het dashboard laat zien hoe vaak ze het oneens zijn.
-// Uitvoering zo echt mogelijk: eerst Polymarket (IOC tegen het echte orderboek), dan een VERS Kalshi-orderboek;
-// lukt Kalshi maar deels, dan wordt het teveel aan Polymarket-aandelen meteen terugverkocht tegen de echte biedingen.
+// Uitvoering zo echt mogelijk: beide orders worden TEGELIJK verstuurd (IOC, vaste limietprijzen) en gevuld tegen de
+// orderboeken zoals die op dat moment zijn; lukt één kant maar deels, dan wordt het overschot aan de andere kant meteen
+// terugverkocht tegen de echte biedingen (met kosten).
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
@@ -107,15 +108,21 @@ export type Fill = {
   pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Level[];
   k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Level[];
   unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
+  // te veel Kalshi-contracten (Polymarket deels gevuld) → op Kalshi terugverkocht
+  k_unwind_shares?: number; k_unwind_proceeds?: number; k_unwind_fees?: number;
+  simultaneous?: boolean; pm_delay_ms?: number;
   combined: number; net_expected: number; limits: { max_combined: number; min_net: number; safety: number };
   book_pm: Level[]; book_k: Level[]; k_delay_ms: number; gap_zone: number | null;
 };
 
-/** Uitbetaling van één vulling na beide uitslagen (eventueel te veel PM-aandelen zijn al verkocht). */
+/** Netto uitgegeven voor één vulling: beide aankopen + kosten − opbrengst van terugverkopen + kosten daarvan. */
+export const fillCost = (f: Fill) => f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees - (f.k_unwind_proceeds ?? 0) + (f.k_unwind_fees ?? 0);
+export const fillFees = (f: Fill) => f.pm_fees + f.k_fees + f.unwind_fees + (f.k_unwind_fees ?? 0);
+
+/** Uitbetaling van één vulling na beide uitslagen (eventueel overschot is al terugverkocht). */
 export function fillPnl(f: Fill, pmWinner: "up" | "down", kResult: "yes" | "no") {
-  const payout = (f.pm_side === pmWinner ? f.pm_shares - f.unwind_shares : 0) + (f.k_side === kResult ? f.k_shares : 0);
-  const cost = f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees;
-  return { payout: r4(payout), pnl: r4(payout - cost) };
+  const payout = (f.pm_side === pmWinner ? f.pm_shares - f.unwind_shares : 0) + (f.k_side === kResult ? f.k_shares - (f.k_unwind_shares ?? 0) : 0);
+  return { payout: r4(payout), pnl: r4(payout - fillCost(f)) };
 }
 
 // ---------------------------------------------------------------- regelcontrole per ronde
@@ -136,21 +143,25 @@ export function auditXc(r: any): Check[] {
     add(`${n} Echte orderboekprijzen Polymarket`, Math.abs(sz(f.pm_levels) - f.pm_shares) < 1e-6 && Math.abs(cs(f.pm_levels) - f.pm_cost) < 0.0002,
       `${f.pm_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${cs(f.pm_levels).toFixed(4)}`);
     add(`${n} Echte orderboekprijzen Kalshi`, f.k_shares === 0 || (Math.abs(sz(f.k_levels) - f.k_shares) < 1e-6 && Math.abs(cs(f.k_levels) - f.k_cost) < 0.0002),
-      `${f.k_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ") || "niets gevuld"} (vers orderboek, ${f.k_delay_ms} ms later)`);
+      `${f.k_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ") || "niets gevuld"} (vers orderboek${f.simultaneous ? "" : `, ${f.k_delay_ms} ms later`})`);
     const pmFee = f.pm_levels.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
     const kM = r.k_fee_multiplier === null || r.k_fee_multiplier === undefined ? 1 : Number(r.k_fee_multiplier);
     const kFee = f.k_levels.reduce((a, l) => a + (takerFee(kFeeOf(kM), l.size, l.price) ?? 0), 0);
     add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
     add(`${n} Kosten Kalshi (7% × ${kM} × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
-    add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares, f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
-    if (f.k_shares > 0) {
+    if (f.simultaneous) add(`${n} Beide orders tegelijk verstuurd`, true, `Polymarket ${f.pm_delay_ms ?? "?"} ms · Kalshi ${f.k_delay_ms} ms (zelfde moment, verse orderboeken)`);
+    const ku = f.k_unwind_shares ?? 0;
+    add(`${n} Gelijke aantallen`, f.pm_shares - f.unwind_shares === f.k_shares - ku,
+      f.unwind_shares ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${f.unwind_shares} PM terugverkocht` : ku ? `${f.pm_shares} PM, ${f.k_shares} Kalshi → ${ku} Kalshi terugverkocht` : `${f.k_shares} = ${f.pm_shares}`);
+    if (f.pairs > 0) {
       const comb = f.pm_avg + f.k_avg;
       add(`${n} Paar ≤ ${(f.limits.max_combined * 100).toFixed(1)}¢ (vóór kosten)`, comb <= f.limits.max_combined + 0.0001, `${(f.pm_avg * 100).toFixed(2)}¢ + ${(f.k_avg * 100).toFixed(2)}¢ = ${(comb * 100).toFixed(2)}¢`);
-      const allIn = (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees) / f.k_shares;
+      const allIn = fillCost(f) / f.pairs;
       add(`${n} Winst na alle kosten`, allIn < 1, `${(allIn * 100).toFixed(2)}¢ per paar incl. kosten → ${((1 - allIn) * 100).toFixed(2)}¢ winst per paar`);
     } else {
-      const loss = f.pm_cost + f.pm_fees - f.unwind_proceeds + f.unwind_fees;
-      add(`${n} Kalshi niet gevuld → Polymarket-kant direct terugverkocht`, f.unwind_shares === f.pm_shares, `geen paar; terugverkoop kostte ${loss >= 0 ? "−" : "+"}$${Math.abs(loss).toFixed(2)} (spread + kosten)`);
+      const loss = fillCost(f);
+      const which = f.pm_shares > 0 ? "Kalshi niet gevuld → Polymarket-kant direct terugverkocht" : "Polymarket niet gevuld → Kalshi-kant direct terugverkocht";
+      add(`${n} ${which}`, f.unwind_shares === f.pm_shares && (f.k_unwind_shares ?? 0) === f.k_shares, `geen paar; terugverkoop kostte ${loss >= 0 ? "−" : "+"}$${Math.abs(loss).toFixed(2)} (spread + kosten)`);
     }
     add(`${n} Startprijzen veilig`, f.gap_zone !== null, f.gap_zone === null ? "onbekend" : `"allebei verlies"-gebied ${f.gap_zone.toFixed(6)} (max ${(Number(r.max_gap_pct ?? 0.0003) * 100).toFixed(2)}% van de prijs)`);
   });
@@ -303,7 +314,7 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     if (Object.keys(patch).length) await db.from("pm_xc15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  const spent = fills.reduce((s2, f) => s2 + f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees, 0);
+  const spent = fills.reduce((s2, f) => s2 + fillCost(f), 0);
   const budget = Math.min(c.maxUsd - spent, cash.free - 1);
   if (budget < 2) {
     if (cash.free < c.maxUsd) patch.note = `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`;
@@ -342,40 +353,58 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     }
     pick = { ...pick, plan: plan2, pmAsks: b2.asks, pmBids: b2.bids, kAsks: kA2 };
   } catch { return null; }
-  // 1) Polymarket-kant: IOC tegen het echte orderboek, tot de slechtste prijs van het plan
-  const pmFill = simulateIOC(pick.pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee);
-  if (pmFill.filled < pm.minOrder) return null;
-  // 2) Kalshi-kant: VERS orderboek (zoals in het echt een fractie later), IOC tot de slechtste prijs van het plan
-  const tK = Date.now();
-  const fresh = await kalshiBook(k.ticker).catch(() => kk);
-  const kDelay = Date.now() - tK;
-  const kAsks = kSide === "no" ? fresh.noAsks : fresh.yesAsks;
-  const kLim = kalshiLimit(pmFill.cost / pmFill.filled, pmFill.fees / pmFill.filled, pick.plan.worstB, c, k.mult ?? 1);
-  const kFill = kLim > 0 ? simulateIOC(kAsks, pmFill.filled, kLim, k.fee) : { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
-  // 3) te veel PM-aandelen (Kalshi deels gevuld) → meteen terugverkopen tegen de echte biedingen
-  const extra = pmFill.filled - kFill.filled;
-  const unwind = extra > 0 ? simulateSell(pick.pmBids, extra, pm.fee) : { sold: 0, proceeds: 0, fees: 0 };
+  // 1) BEIDE orders tegelijk versturen (IOC, "koop direct of annuleer") met vooraf vaste limietprijzen:
+  //    Polymarket tot de slechtste prijs van het plan; Kalshi zo dat het paar ≤ grens blijft én na kosten ≥ 0 oplevert.
+  //    Beide worden gevuld tegen het orderboek zoals dat is op het moment dat de order aankomt (verse, gelijktijdige opvraging).
+  const planPmAvg = pick.plan.pairs ? pick.plan.costA / pick.plan.pairs : 0, planPmFee = pick.plan.pairs ? pick.plan.feesA / pick.plan.pairs : 0;
+  const kLim = kalshiLimit(planPmAvg, planPmFee, pick.plan.worstB, c, k.mult ?? 1);
+  if (kLim <= 0) return null;
+  const tSend = Date.now();
+  let pmArr = 0, kArr = 0;
+  const pmTok = pmSide === "up" ? pm.up : pm.down;
+  const [pmNow, kNow] = await Promise.all([
+    pmBooks([pmTok]).then((m) => { pmArr = Date.now() - tSend; return m.get(pmTok) ?? null; }).catch(() => null),
+    kalshiBook(k.ticker).then((b) => { kArr = Date.now() - tSend; return b; }).catch(() => null),
+  ]);
+  // lukt een opvraging niet, dan telt die order als "niet gevuld" (zoals een order die niet aankomt)
+  const pmAsks = pmNow?.asks ?? [], pmBids = pmNow?.bids ?? pick.pmBids;
+  const kAsks = kNow ? (kSide === "no" ? kNow.noAsks : kNow.yesAsks) : [];
+  const kBids = kNow ? (kSide === "no" ? kNow.noBids : kNow.yesBids) : (kSide === "no" ? kk.noBids : kk.yesBids);
+  const none = { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
+  const pmFill = pmAsks.length ? simulateIOC(pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee) : none;
+  const kFill = kAsks.length ? simulateIOC(kAsks, pick.plan.pairs, kLim, k.fee) : none;
+  if (pmFill.filled === 0 && kFill.filled === 0) {
+    await db.from("pm_xc15_rounds").update({ ...patch, note: "beide orders niet gevuld (prijs was al weg) — niets gekocht", updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
+  // 2) overschot aan één kant (de andere kant deels/niet gevuld) → meteen terugverkopen tegen de echte biedingen
+  const pairs = Math.min(pmFill.filled, kFill.filled);
+  const extraPm = pmFill.filled - pairs, extraK = kFill.filled - pairs;
+  const unwind = extraPm > 0 ? simulateSell(pmBids, extraPm, pm.fee) : { sold: 0, proceeds: 0, fees: 0 };
+  const kUnwind = extraK > 0 ? simulateSell(kBids, extraK, k.fee) : { sold: 0, proceeds: 0, fees: 0 };
   const f: Fill = {
-    at: iso(), combo: pick.combo, pairs: kFill.filled, pm_side: pmSide, k_side: kSide,
-    pm_shares: pmFill.filled, pm_avg: r4(pmFill.avg), pm_cost: r4(pmFill.cost), pm_fees: r5(pmFill.fees), pm_levels: levelsUsed(pick.pmAsks, pmFill.filled, pick.plan.worstA),
+    at: iso(), combo: pick.combo, pairs, pm_side: pmSide, k_side: kSide,
+    pm_shares: pmFill.filled, pm_avg: r4(pmFill.avg), pm_cost: r4(pmFill.cost), pm_fees: r5(pmFill.fees), pm_levels: levelsUsed(pmAsks, pmFill.filled, pick.plan.worstA),
     k_shares: kFill.filled, k_avg: r4(kFill.avg), k_cost: r4(kFill.cost), k_fees: r4(kFill.fees), k_levels: levelsUsed(kAsks, kFill.filled, kLim),
     unwind_shares: Math.floor(unwind.sold + 1e-9), unwind_proceeds: r4(unwind.proceeds), unwind_fees: r5(unwind.fees),
-    combined: kFill.filled ? r4((pmFill.cost / pmFill.filled) + kFill.avg) : 0, net_expected: 0,
+    k_unwind_shares: Math.floor(kUnwind.sold + 1e-9), k_unwind_proceeds: r4(kUnwind.proceeds), k_unwind_fees: r4(kUnwind.fees),
+    simultaneous: true, pm_delay_ms: pmArr,
+    combined: pairs ? r4(pmFill.avg + kFill.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
-    book_pm: pick.pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kDelay, gap_zone: pick.gap.zone,
+    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: pick.gap.zone,
   };
   // verwacht: één kant betaalt $1 per paar
-  f.net_expected = r4(f.pairs - (f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees));
+  f.net_expected = r4(f.pairs - fillCost(f));
   const all = [...fills, f];
   const tot = (g: (x: Fill) => number) => r4(all.reduce((s2, x) => s2 + g(x), 0));
   const { data: upd } = await db.from("pm_xc15_rounds").update({
-    ...patch, status: "entered", fills: all, pairs: tot((x) => x.pairs), invested: tot((x) => x.pm_cost + x.pm_fees + x.k_cost + x.k_fees - x.unwind_proceeds + x.unwind_fees),
-    fees: tot((x) => x.pm_fees + x.k_fees + x.unwind_fees), net_expected: tot((x) => x.net_expected), first_entry_at: r.first_entry_at ?? f.at, note: null, updated_at: iso(),
+    ...patch, status: "entered", fills: all, pairs: tot((x) => x.pairs), invested: tot((x) => fillCost(x)),
+    fees: tot((x) => fillFees(x)), net_expected: tot((x) => x.net_expected), first_entry_at: r.first_entry_at ?? f.at, note: null, updated_at: iso(),
   }).eq("id", r.id).eq("updated_at", r.updated_at).select("*");
   if (!upd?.length) return null; // tegelijk door een ander proces gewijzigd: niets dubbel
   await db.from("pm_xc15_rounds").update({ audit: auditXc(upd[0]) }).eq("id", r.id);
-  cash.free -= f.pm_cost + f.pm_fees + f.k_cost + f.k_fees - f.unwind_proceeds + f.unwind_fees;
-  await agent.log("trade", `${tag} kruis-arbitrage: ${f.pairs} paren ${COMBO_NL[f.combo]} — PM ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.unwind_shares ? ` (Kalshi deels gevuld: ${f.unwind_shares} PM-aandelen terugverkocht)` : ""}.`);
+  cash.free -= fillCost(f);
+  await agent.log("trade", `${tag} kruis-arbitrage: ${f.pairs} paren ${COMBO_NL[f.combo]} — PM ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.unwind_shares ? ` (Kalshi deels gevuld: ${f.unwind_shares} PM-aandelen terugverkocht)` : ""}${f.k_unwind_shares ? ` (Polymarket deels gevuld: ${f.k_unwind_shares} Kalshi-contracten terugverkocht)` : ""}. Beide orders tegelijk verstuurd.`);
   return `${tag} ${f.pairs} paren à ${(f.combined * 100).toFixed(1)}¢`;
 }
 

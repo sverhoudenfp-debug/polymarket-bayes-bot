@@ -28,7 +28,7 @@ const COMBO: Record<Combo, string> = { pm_up_k_no: "UP Polymarket + NO Kalshi", 
 type Fill = {
   at: string; combo: Combo; pairs: number; pm_side: string; k_side: string; pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Lv[];
   k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Lv[]; unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
-  combined: number; net_expected: number; k_delay_ms: number;
+  combined: number; net_expected: number; k_delay_ms: number; simultaneous?: boolean; k_unwind_shares?: number; k_unwind_proceeds?: number;
 };
 export type XRound = {
   id: number; asset: A; start_ts: string; end_ts: string; pm_slug: string | null; pm_fee_rate: number | null; pm_open_price: number | null;
@@ -151,7 +151,7 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
         <div className="x-rule"><b>✓ Paar ≤ {ct(cfg.maxCombined)}</b><span>UP op het ene + NO/YES op het andere platform, vóór kosten. Lager is beter.</span></div>
         <div className="x-rule"><b>✓ ≥ {ct(cfg.minNet)} winst per paar</b><span>Ná kosten van Polymarket én Kalshi, plus {ct(cfg.safety)} veiligheidsmarge.</span></div>
         <div className="x-rule"><b>✓ Startprijzen gelijk</b><span>Max {(cfg.maxGapPct * 100).toFixed(2)}% verschil in het nadeel; anders wordt die combinatie overgeslagen.</span></div>
-        <div className="x-rule"><b>✓ Echt uitvoerbaar</b><span>Max {usd(cfg.maxUsd)} per munt per ronde. Polymarket eerst, dan een vers Kalshi-orderboek; overschot direct terugverkocht.</span></div>
+        <div className="x-rule"><b>✓ Echt uitvoerbaar</b><span>Max {usd(cfg.maxUsd)} per munt per ronde. Beide orders tegelijk verstuurd; lukt één kant maar deels, dan wordt het overschot direct terugverkocht.</span></div>
       </section>
 
       <div className="w-card">
@@ -209,8 +209,9 @@ export default function XcBoard({ stats, cfg, initialRounds }: { stats: XcStats 
                 <div className="h-detail">
                   {(r.fills ?? []).map((f, i) => (
                     <div key={i} className="small" style={{ marginBottom: 6 }}>
-                      <b>#{i + 1} {local(f.at)}</b> — {COMBO[f.combo]}: PM {f.pm_shares} × {ct(f.pm_avg)} ({usd(f.pm_cost)} + {usd(f.pm_fees)} kosten) · Kalshi {f.k_shares} × {ct(f.k_avg)} ({usd(f.k_cost)} + {usd(f.k_fees)} kosten, {f.k_delay_ms} ms later)
-                      {f.unwind_shares ? <> · {f.unwind_shares} PM terugverkocht voor {usd(f.unwind_proceeds)}</> : null} → verwacht {usd(f.net_expected, true)}
+                      <b>#{i + 1} {local(f.at)}</b> — {COMBO[f.combo]}: PM {f.pm_shares} × {ct(f.pm_avg)} ({usd(f.pm_cost)} + {usd(f.pm_fees)} kosten) · Kalshi {f.k_shares} × {ct(f.k_avg)} ({usd(f.k_cost)} + {usd(f.k_fees)} kosten{f.simultaneous ? ", tegelijk verstuurd" : `, ${f.k_delay_ms} ms later`})
+                      {f.unwind_shares ? <> · {f.unwind_shares} PM terugverkocht voor {usd(f.unwind_proceeds)}</> : null}
+                      {f.k_unwind_shares ? <> · {f.k_unwind_shares} Kalshi terugverkocht voor {usd(f.k_unwind_proceeds ?? 0)}</> : null} → verwacht {usd(f.net_expected, true)}
                     </div>
                   ))}
                   {a.length ? <ul className="w-checks">{a.map((x, i) => <li key={i} className={x.ok ? "ok" : "bad"}><b>{x.ok ? "✓" : "✕"} {x.rule}</b><span>{x.detail}</span></li>)}</ul> : null}

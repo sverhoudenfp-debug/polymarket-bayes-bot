@@ -81,5 +81,17 @@ t("Regelcontrole: echte vulling slaagt op alle regels", () => {
   assert.equal(bad.length, 0, bad.map((b) => `${b.rule}: ${b.detail}`).join("; "));
 });
 
+t("Tegelijk verstuurd, Polymarket deels gevuld: overschot Kalshi terugverkocht en correct verrekend", () => {
+  const f2: Fill = { ...fill, pairs: 15, pm_shares: 15, pm_cost: 7.05, pm_fees: 0.03737, pm_levels: L([0.47, 15]),
+    k_shares: 20, k_cost: 9.6, k_fees: 0.35, k_levels: L([0.48, 20]), k_unwind_shares: 5, k_unwind_proceeds: 2.25, k_unwind_fees: 0.09,
+    simultaneous: true, pm_delay_ms: 120, k_delay_ms: 140 };
+  const x = fillPnl(f2, "up", "yes"); // PM UP wint 15 × $1; Kalshi NO verliest
+  assert.equal(x.payout, 15);
+  assert.equal(x.pnl, Number((15 - (7.05 + 0.03737 + 9.6 + 0.35 - 2.25 + 0.09)).toFixed(4)));
+  const r = { start_ts: "2026-11-30T10:45:00Z", end_ts: "2026-11-30T11:00:00Z", k_open: "2026-11-30T10:45:00Z", k_close: "2026-11-30T11:00:00Z", pm_fee_rate: 0.01, fills: [f2], status: "entered" };
+  const a = auditXc(r);
+  assert.ok(a.some((c) => c.rule.includes("tegelijk verstuurd") && c.ok));
+  assert.ok(a.find((c) => c.rule.includes("Gelijke aantallen"))!.ok);
+});
 console.log(out.join("\n")); console.log(`\n${passed}/${out.filter((l) => /^[✓✗]/.test(l)).length} geslaagd`);
 if (out.some((l) => l.startsWith("✗"))) process.exit(1);
