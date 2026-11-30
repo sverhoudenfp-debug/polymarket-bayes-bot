@@ -1,27 +1,45 @@
-// BTC 5-minuten workspace. De server haalt de eerste gegevens op; daarna ververst LiveBoard zichzelf elke ±1,5 s.
+// Drie strategieën, elk met eigen testsaldo. De server haalt de eerste gegevens op; daarna ververst alles zichzelf.
 import { q, type Settings } from "@/lib/db";
-import LiveBoard, { type AssetStat, type Cfg, type Round, type Stats } from "./LiveBoard";
+import type { AssetStat, Cfg, Round, Stats } from "./LiveBoard";
+import type { XaStats, XExec, XOpp, XPair } from "./CrossBoard";
+import Workspace, { type Sid } from "./Workspace";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<{ s?: string }> }) {
+  const sp = await searchParams;
+  const sel: Sid = sp.s === "15m" || sp.s === "xa" ? sp.s : "5m";
   const settingsRows = await q<Settings>("pm_settings", "select=*");
   const s = (settingsRows[0] ?? {}) as Record<string, unknown>;
-  const resetAt = String(s.btc5_reset_at ?? "1970-01-01T00:00:00Z");
-  const [current, since, stats, astats] = await Promise.all([
-    q<Round>("pm_btc5_rounds", "select=*&order=start_ts.desc&limit=8"),
-    q<Round>("pm_btc5_rounds", `select=*&start_ts=gte.${encodeURIComponent(resetAt)}&order=start_ts.desc&limit=200`),
-    q<Stats>("pm_btc5_stats", "select=*"),
-    q<AssetStat>("pm_btc5_asset_stats", "select=*"),
+  const reset5 = String(s.btc5_reset_at ?? "1970-01-01T00:00:00Z"), reset15 = String(s.btc15_reset_at ?? reset5), resetXa = String(s.xa_reset_at ?? reset5);
+  const enc = encodeURIComponent;
+  const [r5, r15, updown, astats, xa, pairs, opps, execs] = await Promise.all([
+    q<Round>("pm_btc5_rounds", `select=*&tf=eq.5m&start_ts=gte.${enc(reset5)}&order=start_ts.desc&limit=200`),
+    q<Round>("pm_btc5_rounds", `select=*&tf=eq.15m&start_ts=gte.${enc(reset15)}&order=start_ts.desc&limit=200`),
+    q<Stats>("pm_updown_stats", "select=*"),
+    q<AssetStat>("pm_updown_asset_stats", "select=*"),
+    q<XaStats>("pm_xa_stats", "select=*"),
+    q<XPair>("pm_cross_markets", "select=id,pm_question,kalshi_title,kalshi_market_id,polymarket_market_id,matching_status,market_type,best_combined,price_at,pm_end,kalshi_close&matching_status=in.(approved,ai_checked,experimental)&order=best_combined.asc.nullslast&limit=80"),
+    q<XOpp>("pm_cross_opportunities", `select=*&last_seen=gte.${enc(resetXa)}&order=last_seen.desc&limit=60`),
+    q<XExec>("pm_cross_execution", `select=*,pm_cross_trades(*)&created_at=gte.${enc(resetXa)}&order=created_at.desc&limit=200`),
   ]);
-  const rounds = [...new Map([...since, ...current].map((r) => [r.id, r])).values()].sort((a, b) => Date.parse(b.start_ts) - Date.parse(a.start_ts));
-  const cfg: Cfg = {
+  const base = {
     stake: Number(s.btc5_stake_usd ?? 10), minNet: Number(s.btc5_min_net_per_pair ?? 0.02), safety: Number(s.btc5_safety_margin ?? 0.005),
     maxFirst: Number(s.btc5_max_first_price ?? 0.6), minFirst: Number(s.btc5_min_first_price ?? 0.4),
-    target: Number(s.btc5_target_combined ?? 0.95), fallback: Number(s.btc5_fallback_combined ?? 0.985), fallbackSec: Number(s.btc5_fallback_after_sec ?? 180),
-    entrySec: Number(s.btc5_entry_window_sec ?? 60), stopSec: Number(s.btc5_stop_before_end_sec ?? 10),
-    resetAt, bankroll: Number(s.btc5_bankroll ?? 1000),
-    enabled: s.btc5_enabled !== false, kill: !!s.btc5_kill_switch || !!s.kill_switch,
+    target: Number(s.btc5_target_combined ?? 0.985), fallback: Number(s.btc5_fallback_combined ?? 0.985),
+    kill: !!s.kill_switch,
   };
-  return <LiveBoard initialRounds={rounds} initialStats={stats[0] ?? null} initialAssetStats={astats} cfg={cfg} />;
+  const fb = Number(s.btc5_fallback_after_sec ?? 180);
+  const cfg5: Cfg = {
+    ...base, tf: "5m", win: 300, fallbackSec: fb, entrySec: Number(s.btc5_entry_window_sec ?? 60), stopSec: Number(s.btc5_stop_before_end_sec ?? 10),
+    resetAt: reset5, bankroll: Number(s.btc5_bankroll ?? 1000), enabled: s.btc5_enabled !== false, kill: base.kill || !!s.btc5_kill_switch,
+  };
+  const cfg15: Cfg = {
+    ...base, tf: "15m", win: 900, fallbackSec: Math.round(fb * 3), entrySec: Number(s.btc15_entry_window_sec ?? 180), stopSec: Number(s.btc15_stop_before_end_sec ?? 30),
+    resetAt: reset15, bankroll: Number(s.btc15_bankroll ?? 1000), enabled: s.btc15_enabled !== false, kill: base.kill || !!s.btc15_kill_switch,
+  };
+  return (
+    <Workspace sel={sel} updown={updown} xa={xa[0] ?? null} cfg5={cfg5} cfg15={cfg15} rounds5={r5} rounds15={r15} astats={astats}
+      cross={{ pairs, opps, execs, maxCombined: Number(s.xa_max_combined ?? 0.99), minProfit: Number(s.xa_min_profit_per_pair ?? 0.005), minRoi: Number(s.xa_min_roi ?? 0.005), enabled: !!s.xa_enabled && !s.xa_kill_switch && !s.kill_switch }} />
+  );
 }

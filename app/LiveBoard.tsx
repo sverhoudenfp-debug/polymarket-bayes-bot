@@ -1,10 +1,9 @@
 "use client";
-// Live werkplek voor de BTC 5-minuten strategie. Leest elke ±1,5 s de nieuwste koersen en rondes uit Supabase (alleen-lezen).
+// Live werkplek voor strategie 1 (5 min) en 2 (15 min): crypto Up/Down. Leest elke ±1,5 s de nieuwste koersen en rondes uit Supabase (alleen-lezen).
 import { useEffect, useMemo, useRef, useState } from "react";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const W = 300_000;
 
 type Side = "up" | "down";
 export type Asset = "btc" | "eth" | "sol" | "xrp";
@@ -25,18 +24,19 @@ export type Round = {
   was_hedged: boolean | null; winner: Side | null; payout: number | null; pnl: number | null; resolution: string | null; settled_at: string | null;
   note: string | null; audit: Check[] | null; updated_at: string;
 };
+export type Tf = "5m" | "15m";
 export type Stats = {
-  reset_at: string; bankroll: number; balance: number; cash_free: number; fallback: number;
+  tf: Tf; reset_at: string; bankroll: number; balance: number; cash_free: number;
   rounds: number; skipped: number; entered: number; hedged: number; unhedged: number; waiting_second: number; settled: number;
   pnl: number; pnl_hedged: number; pnl_unhedged: number; wins: number; losses: number; invested_settled: number;
-  expected_open: number; risk_open: number; avg_combined: number | null; rounds_24h: number; hedged_24h: number; pnl_24h: number;
+  risk_open: number; avg_combined: number | null;
 };
 type Tick = { id: number; slug: string; ts: string; up_ask: number | null; down_ask: number | null; up_bid: number | null; down_bid: number | null };
 export type Cfg = {
   stake: number; minNet: number; safety: number; maxFirst: number; minFirst: number; entrySec: number; stopSec: number; enabled: boolean; kill: boolean;
-  target: number; fallback: number; fallbackSec: number; resetAt: string; bankroll: number;
+  target: number; fallback: number; fallbackSec: number; resetAt: string; bankroll: number; tf: Tf; win: number;
 };
-export type AssetStat = { asset: Asset; entered: number; hedged: number; unhedged: number; pnl: number };
+export type AssetStat = { tf: Tf; asset: Asset; entered: number; hedged: number; unhedged: number; pnl: number };
 
 async function get<T>(path: string): Promise<T | null> {
   try {
@@ -60,11 +60,14 @@ const et = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { timeZone
 const local = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const feeOf = (rate: number, p: number) => rate * p * (1 - p);
+// alleen een aparte "noodrem" als die grens hoger ligt dan de normale grens (nu allebei 98,5¢ → één regel)
+const hasFb = (c: Cfg) => c.fallback > c.target + 1e-9;
+const limitAt = (c: Cfg, secIn: number) => (hasFb(c) && secIn >= c.fallbackSec ? c.fallback : c.target);
 
 // ---------------------------------------------------------------- hoofdcomponent
-export default function LiveBoard({ initialRounds, initialStats, initialAssetStats, cfg }: { initialRounds: Round[]; initialStats: Stats | null; initialAssetStats: AssetStat[]; cfg: Cfg }) {
+export default function LiveBoard({ initialRounds, stats, initialAssetStats, cfg }: { initialRounds: Round[]; stats: Stats | null; initialAssetStats: AssetStat[]; cfg: Cfg }) {
+  const W = cfg.win * 1000, TF = `tf=eq.${cfg.tf}`;
   const [rounds, setRounds] = useState<Round[]>(initialRounds);
-  const [stats, setStats] = useState<Stats | null>(initialStats);
   const [astats, setAstats] = useState<AssetStat[]>(initialAssetStats);
   const [ticks, setTicks] = useState<Record<string, Tick[]>>({});
   // pas na het laden in de browser de klok starten (voorkomt hydration-verschillen en een "sprong" bij openen)
@@ -96,7 +99,7 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
     });
     const loop = async () => {
       while (!stop) {
-        const top = await get<Round[]>("pm_btc5_rounds?select=*&order=start_ts.desc&limit=8");
+        const top = await get<Round[]>(`pm_btc5_rounds?select=*&${TF}&order=start_ts.desc&limit=8`);
         if (top) {
           setOnline(true);
           merge(top);
@@ -120,54 +123,45 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
     };
     loop();
     return () => { stop = true; };
-  }, []);
+  }, [TF]);
 
   // traag: geschiedenis + totalen
   useEffect(() => {
-    const t = setInterval(async () => {
-      const [rs, st, as] = await Promise.all([
-        get<Round[]>(`pm_btc5_rounds?select=*&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=start_ts.desc&limit=200`),
-        get<Stats[]>("pm_btc5_stats?select=*"), get<AssetStat[]>("pm_btc5_asset_stats?select=*"),
+    const slow = async () => {
+      const [rs, as] = await Promise.all([
+        get<Round[]>(`pm_btc5_rounds?select=*&${TF}&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=start_ts.desc&limit=200`),
+        get<AssetStat[]>(`pm_updown_asset_stats?select=*&${TF}`),
       ]);
       if (rs) setRounds((prev) => {
         const map = new Map(rs.map((r) => [r.id, r]));
         for (const r of prev) if (!map.has(r.id) && Date.parse(r.end_ts) > Date.now() - 60_000) map.set(r.id, r);
         return [...map.values()].sort((a, b) => Date.parse(b.start_ts) - Date.parse(a.start_ts));
       });
-      if (st?.[0]) setStats(st[0]);
       if (as) setAstats(as);
-    }, 8000);
+    };
+    slow();
+    const t = setInterval(slow, 8000);
     return () => clearInterval(t);
-  }, [cfg.resetAt]);
+  }, [cfg.resetAt, TF]);
 
   const anyTick = Object.values(ticks).flat().reduce((m, t) => Math.max(m, Date.parse(t.ts)), 0);
   const botLive = cfg.enabled && !cfg.kill && anyTick > 0 && now - anyTick < 20_000;
   const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
   const start = Math.floor(now / W) * W, left = start + W - now;
 
-  if (!now) return <div className="w-boot"><span className="w-logo">5m</span> Workspace laden…</div>;
+  if (!now) return <div className="w-boot"><span className="w-logo">{cfg.tf}</span> Strategie laden…</div>;
+  const status = <span className={`w-pill fixed ${botLive ? "ok" : cfg.kill || !cfg.enabled ? "bad" : "warn"}`}>
+    <i className={`w-dot ${botLive ? "live" : ""}`} />{!cfg.enabled ? "UIT" : cfg.kill ? "NOODSTOP" : botLive ? "LIVE" : online ? "WACHT" : "OFFLINE"}
+  </span>;
 
   return (
     <>
-      <header className="w-top">
-        <div className="w-brand">
-          <span className="w-logo">5m</span>
-          <div><div className="w-title">UP/DOWN WORKSPACE</div><div className="w-sub">Polymarket · BTC · ETH · SOL · XRP · <span className="hide-sm">beide kanten onder $1</span></div></div>
-        </div>
-        <div className="w-right">
-          <span className="w-pill paper">PAPER</span>
-          <span className={`w-pill fixed ${botLive ? "ok" : cfg.kill || !cfg.enabled ? "bad" : "warn"}`}>
-            <i className={`w-dot ${botLive ? "live" : ""}`} />{!cfg.enabled ? "UIT" : cfg.kill ? "NOODSTOP" : botLive ? "LIVE" : online ? "WACHT" : "OFFLINE"}
-          </span>
-          <a className="w-pill link" href="/instellingen">⚙ instellingen</a>
-        </div>
-      </header>
-
-      <main className="w-shell">
-        <Kpis st={stats} />
+      <div className="w-board">
+        <Kpis st={stats} cfg={cfg} />
         <div className="w-timer">
+          {status}
           <span>Ronde <b className="num">{et(new Date(start).toISOString())}–{et(new Date(start + W).toISOString())} ET</b> <span className="muted">({local(new Date(start).toISOString()).slice(0, 5)} jouw tijd)</span></span>
-          <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entrySec * 1000 / W) * 100}%` }} /><em className="fb" style={{ left: `${(cfg.fallbackSec * 1000 / W) * 100}%` }} /></div>
+          <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entrySec * 1000 / W) * 100}%` }} />{hasFb(cfg) ? <em className="fb" style={{ left: `${(cfg.fallbackSec * 1000 / W) * 100}%` }} /> : null}<em className="stop" style={{ left: `${(1 - cfg.stopSec * 1000 / W) * 100}%` }} /></div>
           <b className="num w-left">{mmss(left)}</b>
         </div>
         <nav className="w-atabs" aria-label="Kies munt">
@@ -192,27 +186,27 @@ export default function LiveBoard({ initialRounds, initialStats, initialAssetSta
         </section>
         <section className="w-row3">
           <Feed rounds={history} now={now} />
-          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} /></div>
+          <div className="w-col"><Equity rounds={history} /><RulesSummary rounds={history} cfg={cfg} /></div>
         </section>
         <History rounds={history} now={now} />
         <p className="w-foot">
           Koersen: Polymarket CLOB-orderboek (beste vraagprijs), elke ±2 s. Kosten per markt volgens Polymarket: BTC 5% × p × (1 − p), ETH/SOL/XRP 1% × p × (1 − p) per aandeel.
           Uitslag: zoals Polymarket de markt afwikkelt (Chainlink). Alles is paper trading met een testsaldo; er worden geen echte orders geplaatst.
         </p>
-      </main>
+      </div>
     </>
   );
 }
 
 // ---------------------------------------------------------------- KPI's
-function Kpis({ st }: { st: Stats | null }) {
+function Kpis({ st, cfg }: { st: Stats | null; cfg: Cfg }) {
   const s = st ?? ({} as Stats);
   const roi = N(s.invested_settled) > 0 ? N(s.pnl) / N(s.invested_settled) : null;
   const items = [
-    { l: "Testsaldo", v: usd(N(s.balance ?? 1000)), c: cls(N(s.balance ?? 1000) - N(s.bankroll ?? 1000)), sub: `vrij ${usd(N(s.cash_free ?? 1000))} · start ${usd(N(s.bankroll ?? 1000))}` },
+    { l: "Testsaldo", v: usd(N(s.balance ?? cfg.bankroll)), c: cls(N(s.balance ?? cfg.bankroll) - N(s.bankroll ?? cfg.bankroll)), sub: `vrij ${usd(N(s.cash_free ?? cfg.bankroll))} · start ${usd(N(s.bankroll ?? cfg.bankroll))}` },
     { l: "Netto resultaat", v: usd(N(s.pnl), true), c: cls(N(s.pnl)), sub: `gedekt ${usd(N(s.pnl_hedged), true)} · ongedekt ${usd(N(s.pnl_unhedged), true)}` },
     { l: "Gedekt", v: N(s.entered) ? `${Math.round((N(s.hedged) / N(s.entered)) * 100)}%` : "–", c: "", sub: `${s.hedged ?? 0} van ${s.entered ?? 0} instappen` },
-    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: "", sub: `UP + DOWN · ${s.fallback ?? 0}× via noodrem` },
+    { l: "Gem. paarprijs", v: ct(s.avg_combined), c: N(s.avg_combined) && N(s.avg_combined) <= cfg.target + 1e-9 ? "pos" : "", sub: `UP + DOWN · grens ≤ ${ct(cfg.target)}` },
     { l: "Open risico", v: usd(N(s.risk_open)), c: N(s.risk_open) > 0 ? "neg" : "", sub: `${s.unhedged ?? 0}× ongedekt in totaal` },
     { l: "ROI", v: roi === null ? "–" : `${(roi * 100).toFixed(2)}%`, c: cls(roi), sub: `${s.wins ?? 0} winst · ${s.losses ?? 0} verlies` },
   ];
@@ -225,22 +219,21 @@ function Kpis({ st }: { st: Stats | null }) {
 
 // ---------------------------------------------------------------- de lopende ronde
 function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[]; now: number; cfg: Cfg; stat?: AssetStat; sel: boolean }) {
-  const start = Date.parse(r.start_ts), end = Date.parse(r.end_ts);
-  void end;
+  const start = Date.parse(r.start_ts);
   const t = ticks[ticks.length - 1];
   const rate = N(r.fee_rate ?? 0.05) || 0.05;
   const first = r.first_side, opp = first ? other(first) : null;
   const oppAsk = opp ? (opp === "up" ? t?.up_ask : t?.down_ask) : null;
 
   // wat zou het paar NU opleveren als de bot de andere kant koopt tegen de beste prijs?
-  const fbPhase = now - start >= cfg.fallbackSec * 1000;
+  const fbPhase = hasFb(cfg) && now - start >= cfg.fallbackSec * 1000;
   const nowCalc = useMemo(() => {
     if (!first || r.second_side || oppAsk === null || oppAsk === undefined) return null;
     const n = N(r.first_shares), q = Number(oppAsk);
     const cost = N(r.first_cost) + N(r.first_fees) + n * q + n * feeOf(rate, q);
     const combined = N(r.first_avg) + q;
-    return { q, combined, net: n - cost, limit: fbPhase ? cfg.fallback : cfg.target };
-  }, [first, r, oppAsk, rate, cfg, fbPhase]);
+    return { q, combined, net: n - cost, limit: limitAt(cfg, (now - start) / 1000) };
+  }, [first, r, oppAsk, rate, cfg, now, start]);
 
   const phase = r.status === "waiting" ? 0 : r.status === "first_filled" ? 1 : r.status === "hedged" ? 2 : r.status === "unhedged" ? 2 : r.status === "settled" ? 3 : r.status === "skipped" ? -1 : 0;
   const steps = ["Instap", `Wacht op ${opp ? SIDE[opp] : "2e kant"}`, r.status === "unhedged" || (r.status === "settled" && r.was_hedged === false) ? "Ongedekt" : "Gedekt", "Uitslag"];
@@ -279,9 +272,9 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
               <div className="t-lbl">beste koopprijs nu</div>
               {bought ? <div className="t-badge">✓ {bought.k}: {bought.n} × {ct(bought.p)} <span className="muted">om {bought.at ? local(bought.at) : ""}</span></div> : null}
               {isTarget ? (() => {
-                const lim = fbPhase ? N(r.fallback_price ?? cfg.fallback - N(r.first_avg)) : N(r.target_price);
-                return <div className={`t-badge tgt ${fbPhase ? "fb" : ""}`}>{fbPhase ? "🛟 noodrem" : "🎯 doel"}: koopt bij ≤ {ct(lim)} {ask ? <span className="muted">· nog {Math.max(0, (Number(ask) - lim) * 100).toFixed(1)}¢</span> : null}
-                  {!fbPhase ? <div className="muted small">vanaf {Math.floor(cfg.fallbackSec / 60)}:{String(cfg.fallbackSec % 60).padStart(2, "0")} noodrem ≤ {ct(r.fallback_price ?? cfg.fallback - N(r.first_avg))}</div> : null}</div>;
+                const lim = fbPhase ? N(r.fallback_price ?? cfg.fallback - N(r.first_avg)) : N(r.target_price ?? cfg.target - N(r.first_avg));
+                return <div className={`t-badge tgt ${fbPhase ? "fb" : ""}`}>{fbPhase ? "🛟 noodrem" : "🎯 dekt"} direct bij ≤ {ct(lim)} {ask ? <span className="muted">· {Number(ask) <= lim + 1e-9 ? "nu binnen" : `nog ${((Number(ask) - lim) * 100).toFixed(1)}¢`}</span> : null}
+                  {hasFb(cfg) && !fbPhase ? <div className="muted small">vanaf {mmss(cfg.fallbackSec * 1000)} noodrem ≤ {ct(r.fallback_price ?? cfg.fallback - N(r.first_avg))}</div> : <div className="muted small">zodat UP + DOWN ≤ {ct(cfg.target)}; lager is altijd goed</div>}</div>;
               })() : null}
             </div>
           );
@@ -291,7 +284,7 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
       <Chart ticks={ticks} r={r} now={now} cfg={cfg} />
 
       <div className="w-calc">
-        {r.status === "waiting" ? <div className="w-note">Instap in de eerste {cfg.entrySec} s: goedkoopste kant, {ct(cfg.minFirst, 0)}–{ct(cfg.maxFirst, 0)}, ±{usd(cfg.stake)}.{r.note ? <span className="muted"> Nu: {r.note}</span> : null}</div> : null}
+        {r.status === "waiting" ? <div className="w-note">Instap in de eerste {mmss(cfg.entrySec * 1000)} min: goedkoopste kant, {ct(cfg.minFirst, 0)}–{ct(cfg.maxFirst, 0)}, ±{usd(cfg.stake)}.{r.note ? <span className="muted"> Nu: {r.note}</span> : null}</div> : null}
         {r.status === "skipped" ? <div className="w-note muted">Overgeslagen: {r.note ?? "geen goede instap"}. Volgende ronde over {mmss(Date.parse(r.end_ts) - now)}.</div> : null}
         {nowCalc ? (
           <div className="w-calcgrid">
@@ -301,7 +294,7 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
             <div className="op">=</div>
             <div><span className="muted">paar</span><b className="num">{ct(nowCalc.combined)}</b></div>
             <div className="op">→</div>
-            <div><span className="muted">{fbPhase ? "grens (noodrem)" : "grens (doel)"}</span><b className={`num ${nowCalc.combined <= nowCalc.limit + 1e-9 ? "pos" : "neg"}`}>≤ {ct(nowCalc.limit)}</b></div>
+            <div><span className="muted">{fbPhase ? "grens (noodrem)" : "grens"}</span><b className={`num ${nowCalc.combined <= nowCalc.limit + 1e-9 ? "pos" : "neg"}`}>≤ {ct(nowCalc.limit)}</b></div>
             <div><span className="muted">netto na kosten als hij nu koopt</span><b className={`num ${cls(nowCalc.net)}`}>{usd(nowCalc.net, true)}</b></div>
             <div className="w-meter"><i style={{ width: `${Math.max(3, Math.min(100, (1 - (nowCalc.combined - nowCalc.limit) / 0.1) * 100))}%` }} className={nowCalc.combined <= nowCalc.limit + 1e-9 ? "ok" : ""} /><span>{nowCalc.combined <= nowCalc.limit + 1e-9 ? "binnen de grens — bot koopt" : `nog ${((nowCalc.combined - nowCalc.limit) * 100).toFixed(1)}¢ te duur`}</span></div>
           </div>
@@ -324,7 +317,7 @@ function LiveRound({ r, ticks, now, cfg, stat, sel }: { r: Round; ticks: Tick[];
 // ---------------------------------------------------------------- grafiek
 function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; cfg: Cfg }) {
   const start = Date.parse(r.start_ts);
-  const Wd = 600, H = 190, P = { l: 34, r: 10, t: 12, b: 22 };
+  const W = cfg.win * 1000, Wd = 600, H = 190, P = { l: 34, r: 10, t: 12, b: 22 };
   const pts = ticks.filter((t) => t.up_ask !== null || t.down_ask !== null);
   const vals = pts.flatMap((t) => [t.up_ask, t.down_ask].filter((v): v is number => v !== null).map(Number));
   if (r.target_price) vals.push(Number(r.target_price));
@@ -348,14 +341,14 @@ function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; c
     <div className="w-chart">
       <svg viewBox={`0 0 ${Wd} ${H}`} preserveAspectRatio="none">
         <rect x={x(start)} y={P.t} width={x(start + cfg.entrySec * 1000) - x(start)} height={H - P.t - P.b} className="zone entry" />
-        <rect x={x(start + cfg.fallbackSec * 1000)} y={P.t} width={x(start + W - cfg.stopSec * 1000) - x(start + cfg.fallbackSec * 1000)} height={H - P.t - P.b} className="zone fb" />
+        {hasFb(cfg) ? <rect x={x(start + cfg.fallbackSec * 1000)} y={P.t} width={x(start + W - cfg.stopSec * 1000) - x(start + cfg.fallbackSec * 1000)} height={H - P.t - P.b} className="zone fb" /> : null}
         <rect x={x(start + W - cfg.stopSec * 1000)} y={P.t} width={x(start + W) - x(start + W - cfg.stopSec * 1000)} height={H - P.t - P.b} className="zone stop" />
         {grid.map((g) => (<g key={g}><line x1={P.l} x2={Wd - P.r} y1={y(g)} y2={y(g)} className="grid" /><text x={P.l - 6} y={y(g) + 3} className="ax" textAnchor="end">{Math.round(g * 100)}¢</text></g>))}
-        {[0, 60, 120, 180, 240, 300].map((s) => <text key={s} x={x(start + s * 1000)} y={H - 6} className="ax" textAnchor="middle">{s === 0 ? "start" : `${s / 60}:00`}</text>)}
+        {Array.from({ length: 6 }, (_, i) => (i * cfg.win) / 5).map((s) => <text key={s} x={x(start + s * 1000)} y={H - 6} className="ax" textAnchor={s === cfg.win ? "end" : "middle"}>{s === 0 ? "start" : `${s / 60}:00`}</text>)}
         {r.target_price && opp && !r.second_side ? (<g>
-          <line x1={x(start)} x2={x(start + cfg.fallbackSec * 1000)} y1={y(Number(r.target_price))} y2={y(Number(r.target_price))} className={`target ${opp}`} />
-          <text x={x(start) + 4} y={y(Number(r.target_price)) - 5} className={`ax tgt ${opp}`}>doel {SIDE[opp]} ≤ {(Number(r.target_price) * 100).toFixed(1)}¢</text>
-          {r.fallback_price ? (<>
+          <line x1={x(start)} x2={hasFb(cfg) ? x(start + cfg.fallbackSec * 1000) : Wd - P.r} y1={y(Number(r.target_price))} y2={y(Number(r.target_price))} className={`target ${opp}`} />
+          <text x={x(start) + 4} y={y(Number(r.target_price)) - 5} className={`ax tgt ${opp}`}>dekt {SIDE[opp]} bij ≤ {(Number(r.target_price) * 100).toFixed(1)}¢</text>
+          {hasFb(cfg) && r.fallback_price ? (<>
             <line x1={x(start + cfg.fallbackSec * 1000)} x2={Wd - P.r} y1={y(Number(r.fallback_price))} y2={y(Number(r.fallback_price))} className="target fb" />
             <text x={Wd - P.r - 4} y={y(Number(r.fallback_price)) - 5} textAnchor="end" className="ax tgt fb">noodrem ≤ {(Number(r.fallback_price) * 100).toFixed(1)}¢</text>
           </>) : null}
@@ -366,7 +359,7 @@ function Chart({ ticks, r, now, cfg }: { ticks: Tick[]; r: Round; now: number; c
         {mark(r.first_at, r.first_avg, r.first_side, "①")}
         {mark(r.second_at, r.second_avg, r.second_side, "②")}
       </svg>
-      <div className="w-legend"><span className="lg up">UP koopprijs</span><span className="lg down">DOWN koopprijs</span><span className="lg zone-e">instapvenster</span><span className="lg zone-f">noodrem (≤ {ct(cfg.fallback)})</span><span className="lg zone-s">stopzone</span></div>
+      <div className="w-legend"><span className="lg up">UP koopprijs</span><span className="lg down">DOWN koopprijs</span><span className="lg zone-e">instapvenster</span>{hasFb(cfg) ? <span className="lg zone-f">noodrem (≤ {ct(cfg.fallback)})</span> : null}<span className="lg zone-s">stopzone</span></div>
     </div>
   );
 }
@@ -415,7 +408,7 @@ function Equity({ rounds }: { rounds: Round[] }) {
   );
 }
 
-function RulesSummary({ rounds }: { rounds: Round[] }) {
+function RulesSummary({ rounds, cfg }: { rounds: Round[]; cfg: Cfg }) {
   const checked = rounds.filter((r) => r.audit?.length);
   const all = checked.flatMap((r) => r.audit!);
   const bad = all.filter((c) => !c.ok);
@@ -425,7 +418,7 @@ function RulesSummary({ rounds }: { rounds: Round[] }) {
       <div className="c-head"><span>Regelcontrole</span><span className={`w-pill ${bad.length ? "bad" : "ok"}`}>{bad.length ? `${bad.length} afwijking(en)` : "alles klopt"}</span></div>
       <div className="pad small">
         <b>{all.length - bad.length}/{all.length}</b> controles geslaagd over <b>{checked.length}</b> rondes: echte orderboekprijzen, kosten volgens de formule van Polymarket,
-        zelfde markt, andere kant, exact evenveel aandelen, paar ≤ {ct(0.95, 0)} (of noodrem ≤ 98,5¢ pas na 3:00), uitslag van Polymarket en het resultaat tot op de cent.
+        zelfde markt, andere kant, exact evenveel aandelen, paar ≤ {ct(cfg.target)} (lager mag altijd){hasFb(cfg) ? ` of noodrem ≤ ${ct(cfg.fallback)} pas na ${mmss(cfg.fallbackSec * 1000)}` : ""}, uitslag van Polymarket en het resultaat tot op de cent.
         {legacy ? <div className="muted">{legacy} oudere ronde(s) van vóór deze controle hebben geen orderboekbewijs opgeslagen.</div> : null}
         {bad.slice(0, 5).map((c, i) => <div key={i} className="neg">✕ {c.rule}: {c.detail}</div>)}
       </div>

@@ -11,20 +11,46 @@ type Meta = { label: string; help: string; unit: Unit };
 
 const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] = [
   {
-    title: "5-minuten Up/Down: BTC, ETH, SOL, XRP (alleen Polymarket, alleen paper)",
-    note: "Koopt de goedkoopste kant (40–60¢) bij de start, en de andere kant zodra UP + DOWN ≤ 95¢. Vanaf 3:00 mag dekken tot 98,5¢ (noodrem). Lukt ook dat niet, dan blijft de eerste aankoop ongedekt open.",
+    title: "Strategie 1 + 2 — Crypto Up/Down (BTC, ETH, SOL, XRP · alleen paper)",
+    note: "Gedeelde regels voor 5 en 15 minuten. Koopt de goedkoopste kant (40–60¢) bij de start en dekt de andere kant zodra UP + DOWN ≤ 98,5¢ — lager is altijd goed. Lukt dekken niet vóór de stopzone, dan blijft de eerste aankoop ongedekt open.",
     fields: {
-      btc5_enabled: { label: "Strategie aan", help: "Elke 5 minuten een nieuwe ronde.", unit: "bool" },
-      btc5_kill_switch: { label: "Noodstop BTC 5-min", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
-      btc5_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld. Is het vrije saldo lager dan de inzet, dan slaat de bot rondes over.", unit: "usd" },
-      btc5_stake_usd: { label: "Inzet eerste aankoop per ronde", help: "Per munt per ronde (4 munten = tot 4 × deze inzet per 5 minuten). Standaard $10. De tweede kant koopt precies evenveel aandelen.", unit: "usd" },
-      btc5_target_combined: { label: "Doel: UP + DOWN samen maximaal", help: "Vóór kosten. Normaal koopt de bot de 2e kant alleen als het paar hieronder blijft. Standaard 95¢.", unit: "cents" },
-      btc5_fallback_combined: { label: "Noodrem: UP + DOWN samen maximaal", help: "Na het noodrem-moment mag de bot tot deze grens dekken (klein verlies i.p.v. ongedekt). Standaard 98,5¢.", unit: "cents" },
-      btc5_fallback_after_sec: { label: "Noodrem vanaf", help: "Aantal seconden na de start van de ronde. Standaard 180 s (= 3:00).", unit: "sec" },
+      btc5_stake_usd: { label: "Inzet eerste aankoop per ronde", help: "Per munt per ronde. Standaard $10. De tweede kant koopt precies evenveel aandelen.", unit: "usd" },
+      btc5_target_combined: { label: "Dekken: UP + DOWN samen maximaal", help: "Vóór kosten. Zodra het paar hieronder komt, koopt de bot direct de andere kant. Standaard 98,5¢ (hoger kan niet).", unit: "cents" },
+      btc5_fallback_combined: { label: "Noodrem: UP + DOWN samen maximaal", help: "Zet gelijk aan de grens hierboven (98,5¢) = één vaste regel, geen aparte noodrem.", unit: "cents" },
       btc5_min_first_price: { label: "Min prijs eerste aankoop", help: "Niet instappen als de goedkoopste kant al goedkoper is (markt loopt al één kant op). Standaard 40¢.", unit: "cents" },
       btc5_max_first_price: { label: "Max prijs eerste aankoop", help: "Niet instappen als de goedkoopste kant al duurder is. Standaard 60¢.", unit: "cents" },
-      btc5_entry_window_sec: { label: "Instapvenster", help: "Alleen in de eerste N seconden van een ronde de eerste kant kopen. Standaard 60 s.", unit: "sec" },
-      btc5_stop_before_end_sec: { label: "Stop met wachten voor het einde", help: "Zoveel seconden voor het einde stopt de bot met zoeken naar de tweede kant. Standaard 10 s.", unit: "sec" },
+    },
+  },
+  {
+    title: "Strategie 1 — Up/Down 5 minuten",
+    fields: {
+      btc5_enabled: { label: "Strategie aan", help: "Elke 5 minuten een nieuwe ronde.", unit: "bool" },
+      btc5_kill_switch: { label: "Noodstop 5 min", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
+      btc5_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      btc5_entry_window_sec: { label: "Instapvenster", help: "Alleen in de eerste N seconden van een ronde de eerste kant kopen.", unit: "sec" },
+      btc5_stop_before_end_sec: { label: "Stop met wachten voor het einde", help: "Zoveel seconden voor het einde stopt de bot met zoeken naar de tweede kant.", unit: "sec" },
+    },
+  },
+  {
+    title: "Strategie 2 — Up/Down 15 minuten",
+    fields: {
+      btc15_enabled: { label: "Strategie aan", help: "Elke 15 minuten een nieuwe ronde.", unit: "bool" },
+      btc15_kill_switch: { label: "Noodstop 15 min", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
+      btc15_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      btc15_entry_window_sec: { label: "Instapvenster", help: "Naar verhouding: 180 s (= 3 min) van de 15 minuten.", unit: "sec" },
+      btc15_stop_before_end_sec: { label: "Stop met wachten voor het einde", help: "Naar verhouding: 30 s voor het einde.", unit: "sec" },
+    },
+  },
+  {
+    title: "Strategie 3 — Polymarket ↔ Kalshi (geen sport · alleen paper)",
+    note: "Koopt JA op het ene platform en NEE op het andere voor dezelfde gebeurtenis. Alleen als beide samen ≤ 99¢ kosten én er na de kosten van beide platforms winst overblijft. Sport- en esportsmarkten worden altijd overgeslagen (gelijkspel-risico).",
+    fields: {
+      xa_enabled: { label: "Strategie aan", help: "Prijzen controleren en nieuwe paren zoeken.", unit: "bool" },
+      xa_kill_switch: { label: "Noodstop Polymarket ↔ Kalshi", help: "Aan = geen nieuwe nep-trades.", unit: "bool" },
+      xa_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      xa_max_combined: { label: "JA + NEE samen maximaal", help: "Vóór kosten. Maximaal 99¢; lager is beter.", unit: "cents" },
+      xa_min_profit_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Netto, na alle kosten van beide platforms.", unit: "usd" },
+      xa_min_roi: { label: "Minimaal rendement (na kosten)", help: "Netto winst gedeeld door wat je inlegt.", unit: "pct" },
     },
   },
   {
