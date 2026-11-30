@@ -12,10 +12,11 @@ import { Agent } from "./agent.ts";
 import { jobBtc5 } from "./btc5.ts";
 import { jobXDaily, jobXScan, jobXSettle, jobXSync } from "./cross_arb.ts";
 import { handleSettings } from "./settings.ts";
+import { probe } from "./xc15.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15probe: "Diagnose kruis-arbitrage 15 min", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -51,6 +52,7 @@ Deno.serve(async (req) => {
     else if (job === "xsync") msg = await jobXSync(db, s, budget, agent, deadline);
     else if (job === "xscan") msg = await jobXScan(db, s, agent);
     else if (job === "xdaily") msg = await jobXDaily(db, s, agent);
+    else if (job === "xc15probe") msg = await probe(db);
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
     ok = false;
