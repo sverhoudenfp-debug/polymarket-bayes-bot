@@ -550,3 +550,24 @@ async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number }> {
 }
 
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) + " ET";
+
+// ---------------------------------------------------------------- diagnose: bestaan er uur-markten op beide platforms?
+export async function probeHourly(): Promise<string> {
+  const out: Record<string, unknown> = {};
+  const sj = await (await fetch(`${K}/series?category=Crypto`)).json().catch(() => null);
+  // deno-lint-ignore no-explicit-any
+  const ser = ((sj?.series ?? []) as any[]).map((s) => `${s.ticker}|${s.frequency ?? ""}|${String(s.title ?? "").slice(0, 50)}`);
+  out.kalshiSeries = ser.filter((x) => /hour|1H|60|H\||up|down/i.test(x)).slice(0, 80);
+  out.kalshiCount = ser.length;
+  // Polymarket: uur-markten (slug "bitcoin-up-or-down-<maand>-<dag>-<uur>-et")
+  const now = new Date();
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "long", day: "numeric", hour: "numeric", hour12: true }).formatToParts(now).map((x) => [x.type, x.value]));
+  const slug = `bitcoin-up-or-down-${String(p.month).toLowerCase()}-${p.day}-${p.hour}${String(p.dayPeriod).toLowerCase()}-et`;
+  const ev = (await (await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`)).json().catch(() => null))?.[0];
+  const m = ev?.markets?.[0];
+  out.pm = m ? { slug, desc: String(m.description ?? "").slice(0, 500), start: m.eventStartTime ?? m.startDate, end: m.endDate, fee: m.feeSchedule, cfg: m.cryptoMarketConfig ?? null } : { slug, missing: true };
+  const ev2 = (await (await fetch(`https://gamma-api.polymarket.com/events?series_slug=btc-up-or-down-hourly&closed=false&limit=3`)).json().catch(() => null));
+  // deno-lint-ignore no-explicit-any
+  out.pmSeries = Array.isArray(ev2) ? ev2.map((e: any) => e.slug) : null;
+  return JSON.stringify(out);
+}
