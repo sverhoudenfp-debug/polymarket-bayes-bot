@@ -19,6 +19,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
 import { kalshiBook, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
+import { spotPrices } from "./xu15.ts";
 import { bankersCent, type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
@@ -341,12 +342,12 @@ export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<s
       }
       if (live.length) {
         // Kalshi per markt los opvragen (het verzamel-endpoint kan achterlopen)
-        const [pb, kbs] = await Promise.all([pmBooks(live.flatMap((x) => [x.pm.up, x.pm.down])),
-          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null)))]);
+        const [pb, kbs, spot] = await Promise.all([pmBooks(live.flatMap((x) => [x.pm.up, x.pm.down])),
+          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null))), spotPrices(live.map((x) => x.a))]);
         const kb = new Map<string, KBook>(kbs.filter((x): x is readonly [string, KBook] => !!x));
         const cash = await cashFree(db, s);
         for (const x of live) {
-          const ev = await tickXc(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, polls);
+          const ev = await tickXc(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, polls, spot.get(x.a) ?? null);
           if (ev) events.push(ev);
         }
       }
@@ -363,13 +364,13 @@ export async function jobXc15(db: SupabaseClient, s: S, agent: Agent): Promise<s
 }
 
 // deno-lint-ignore no-explicit-any
-async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: PmMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, poll: number): Promise<string | null> {
+async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: PmMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, poll: number, spot: number | null = null): Promise<string | null> {
   const up = pb.get(pm.up), dn = pb.get(pm.down), kk = kb.get(k.ticker);
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
   const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
   {
-    await db.from("pm_xc15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2 });
+    await db.from("pm_xc15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2, spot });
   }
   const bestSeen = [c1, c2].filter((x): x is number => x !== null);
   const patch: S = {};

@@ -75,11 +75,11 @@ export function usSides(md: any, nowMs = Date.now(), maxAgeMs = Infinity): { up:
 
 type UsMarket = { slug: string; event: string; fee: FeeModel; theta: number; minOrder: number };
 type KMarket = { ticker: string; target: number | null; open: string; close: string; fee: FeeModel; mult: number | null };
-type PBook = { asks: Level[]; bids: Level[]; ageMs?: number };
+export type PBook = { asks: Level[]; bids: Level[]; ageMs?: number };
 /** Max. leeftijd van een Polymarket US-orderboek (ms). Ouder = verouderd (cache) → niet handelen. */
-const MAX_BOOK_AGE = 4_000;
+export const MAX_BOOK_AGE = 4_000;
 /** Altijd vers ophalen: de gateway cachet anders tot 30 s. */
-const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
+export const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
 
 async function loadUs(asset: string, startMs: number, theta: number): Promise<UsMarket | null> {
   const event = usEventSlug(asset, startMs);
@@ -110,8 +110,8 @@ async function loadK(db: SupabaseClient, asset: string, endMs: number): Promise<
     fee, mult: fee.kind === "kalshi" ? fee.multiplier : null };
 }
 
-/** Orderboeken van Polymarket US; sleutels `<slug>:up` en `<slug>:down`. */
-async function usBooks(slugs: string[]): Promise<Map<string, PBook>> {
+/** Orderboeken van Polymarket US; sleutels `<slug>:up` en `<slug>:down` (up = JA/long, down = NEE/short). */
+export async function usBooks(slugs: string[]): Promise<Map<string, PBook>> {
   const out = new Map<string, PBook>();
   await Promise.all(slugs.map(async (s) => {
     try {
@@ -127,6 +127,30 @@ async function usBooks(slugs: string[]): Promise<Map<string, PBook>> {
 }
 
 const SEEN = new Map<string, number>();
+
+/**
+ * Actuele koers per munt volgens de CF Benchmarks-index die Polymarket US zelf toont (BRTI, ETHUSD_RTI, …),
+ * per seconde. Alleen voor de grafiek op het dashboard; geen invloed op koopbeslissingen.
+ */
+export async function spotPrices(assets: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const ok = assets.filter((a) => ["btc", "eth", "sol", "xrp"].includes(a));
+  if (!ok.length) return out;
+  try {
+    const r = await fetch(`${WEB}/gateway.asset_prices.v1.AssetPricesService/GetAssetPriceHistory`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assets: ok.map((a) => `crypto:${a}`), bucket: "ASSET_PRICE_BUCKET_1S", from: String(Math.floor(Date.now() / 1000) - 6) }),
+    });
+    if (!r.ok) return out;
+    // deno-lint-ignore no-explicit-any
+    for (const sr of ((await r.json())?.series ?? []) as any[]) {
+      const last = sr.candles?.[sr.candles.length - 1];
+      const v = Number(last?.close);
+      if (Number.isFinite(v) && v > 0) out.set(String(sr.asset?.symbol), v);
+    }
+  } catch { /* alleen grafiek */ }
+  return out;
+}
 
 // ---------------------------------------------------------------- de taak (elke minuut, loopt ±54 s)
 
@@ -170,12 +194,12 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         live.push({ a, pm, k, r });
       }
       if (live.length) {
-        const [pb, kbs] = await Promise.all([usBooks(live.map((x) => x.pm.slug)),
-          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null)))]);
+        const [pb, kbs, spot] = await Promise.all([usBooks(live.map((x) => x.pm.slug)),
+          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null))), spotPrices(live.map((x) => x.a))]);
         const kb = new Map<string, KBook>(kbs.filter((x): x is readonly [string, KBook] => !!x));
         const cash = await cashFree(db, s);
         for (const x of live) {
-          const ev = await tickXu(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash);
+          const ev = await tickXu(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, spot.get(x.a) ?? null);
           if (ev) events.push(ev);
         }
       }
@@ -191,12 +215,12 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
 }
 
 // deno-lint-ignore no-explicit-any
-async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: UsMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }): Promise<string | null> {
+async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: UsMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, spot: number | null = null): Promise<string | null> {
   const up = pb.get(`${pm.slug}:up`), dn = pb.get(`${pm.slug}:down`), kk = kb.get(k.ticker);
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
   const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
-  await db.from("pm_xu15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2 });
+  await db.from("pm_xu15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2, spot });
   const bestSeen = [c1, c2].filter((x): x is number => x !== null);
   const patch: S = {};
   if (bestSeen.length && (r.best_combined_seen === null || Math.min(...bestSeen) < Number(r.best_combined_seen))) patch.best_combined_seen = Math.min(...bestSeen);
@@ -327,7 +351,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
 // ---------------------------------------------------------------- afwikkelen
 
 /** Uitslag op Polymarket US: settlement 1 = Up, 0 = Down (pas beschikbaar na afwikkeling). */
-async function usResult(slug: string): Promise<"up" | "down" | null> {
+export async function usResult(slug: string): Promise<"up" | "down" | null> {
   const r = await fresh(`${GW}/v1/markets/${slug}/settlement`);
   if (!r.ok) return null;
   const v = Number((await r.json())?.settlement);

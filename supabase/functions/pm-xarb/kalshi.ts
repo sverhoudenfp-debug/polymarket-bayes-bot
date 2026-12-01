@@ -84,6 +84,12 @@ export async function kalshiMarketsByTicker(tickers: string[]): Promise<Record<s
   return j?.markets ?? [];
 }
 
+/** Alle markten van één Kalshi-event (bv. KXBTCD-26DEC0117 = alle drempels voor 17:00 ET). */
+export async function kalshiEventMarkets(eventTicker: string): Promise<Record<string, any>[]> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const j = await kGet(`/markets?event_ticker=${encodeURIComponent(eventTicker)}&limit=500`);
+  return j?.markets ?? [];
+}
+
 export async function kalshiSeries(ticker: string) {
   const j = await kGet(`/series/${encodeURIComponent(ticker)}`);
   const s = j?.series;
