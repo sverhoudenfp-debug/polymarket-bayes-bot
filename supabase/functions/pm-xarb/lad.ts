@@ -243,11 +243,9 @@ async function scanLoop(db: SupabaseClient, agent: Agent, c: LadCfg, ms: number)
         pairs = (data ?? []).filter((p) => strikeOf(String(p.us_slug)) !== null);
         loadedAt = Date.now();
       }
-      // groepen = zelfde munt + zelfde afrekenmoment; alleen drempels die nog "leven" (JA tussen 2¢ en 98¢)
+      // groepen = zelfde munt + zelfde afrekenmoment
       const groups = new Map<string, Pair[]>();
       for (const p of pairs) {
-        const q = p.quotes ?? {}, ys = [q.us_yes, q.k_yes].filter((v: unknown) => v !== null && v !== undefined).map(Number);
-        if (ys.length && (Math.min(...ys) > 0.98 || Math.max(...ys) < 0.02)) continue;
         const k = `${p.asset}|${p.us_end}`;
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k)!.push(p);
@@ -257,10 +255,26 @@ async function scanLoop(db: SupabaseClient, agent: Agent, c: LadCfg, ms: number)
       // per ronde ±3 groepen: altijd de eerstvolgende, daarna roulerend
       const pick = [gl[0], ...gl.slice(1).slice(rot % Math.max(1, gl.length - 1), (rot % Math.max(1, gl.length - 1)) + 2)].filter(Boolean);
       rot += 2;
-      const sel = pick.flatMap(([, v]) => v).slice(0, 36);
-      const [ub, kb] = await Promise.all([usBooks([...new Set(sel.map((p) => String(p.us_slug)))]), kalshiBooks([...new Set(sel.map((p) => String(p.k_ticker)))]).catch(() => new Map<string, KBook>())]);
+      // 1) Kalshi: alle drempels in één keer (goedkoop) → bepaalt welke drempels "leven" (JA tussen 2¢ en 98¢)
+      const kb = await kalshiBooks([...new Set(pick.flatMap(([, v]) => v.map((p) => String(p.k_ticker))))]).catch(() => new Map<string, KBook>());
+      const liveOf = (v: Pair[]) => {
+        const srt = [...v].sort((x, y) => strikeOf(String(x.us_slug))! - strikeOf(String(y.us_slug))!);
+        const alive = srt.map((p, i) => ({ p, i, y: kb.get(String(p.k_ticker))?.yesAsks[0]?.price ?? null })).filter((x) => x.y !== null && x.y > 0.02 && x.y < 0.98);
+        if (!alive.length) return [] as Pair[];
+        // levende drempels + één buur aan elke kant (daar zitten de goedkoopste combinaties), max 16
+        const lo = Math.max(0, alive[0].i - 1), hi = Math.min(srt.length - 1, alive[alive.length - 1].i + 1);
+        const out = srt.slice(lo, hi + 1);
+        if (out.length <= 16) return out;
+        const mid = alive.reduce((m, x) => Math.abs(x.y! - 0.5) < Math.abs(m.y! - 0.5) ? x : m).i - lo;
+        return out.slice(Math.max(0, mid - 8), Math.max(0, mid - 8) + 16);
+      };
+      const chosen = new Map(pick.map(([k, v]) => [k, liveOf(v)] as const));
+      // 2) Polymarket US: alleen de gekozen drempels (vers, ≤ 4 s oud)
+      const ub = await usBooks([...new Set([...chosen.values()].flat().map((p) => String(p.us_slug)))]);
       const st = await state(db, c);
-      for (const [gk, gp] of pick) {
+      for (const [gk] of pick) {
+        const gp = chosen.get(gk) ?? [];
+        if (gp.length < 2) continue;
         const [asset, settle] = gk.split("|");
         const rungs: Rung[] = gp.map((p) => ({ strike: strikeOf(String(p.us_slug))!, pair: p, usYes: ub.get(`${p.us_slug}:up`), usNo: ub.get(`${p.us_slug}:down`), k: kb.get(String(p.k_ticker)) }))
           .sort((x, y) => x.strike - y.strike);

@@ -44,6 +44,22 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 7 — Trap-arbitrage: JA op een lage drempel + NEE op een hoge drempel (alleen paper)",
+    note: "Zelfde munt en zelfde afrekenmoment, alleen drempels die in strategie 6 zijn goedgekeurd. Er komt altijd minstens $1 per paar terug; eindigt de koers tussen de drempels, dan $2. Eigen testsaldo.",
+    fields: {
+      lad_enabled: { label: "Strategie aan", help: "Bekijkt de trap ±elke 2,5 s.", unit: "bool" },
+      lad_kill_switch: { label: "Noodstop trap-arbitrage", help: "Aan = geen nieuwe aankopen (afwikkelen gaat door).", unit: "bool" },
+      lad_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      lad_max_combined: { label: "Paar maximaal (vóór kosten)", help: "JA (laag) + NEE (hoog) samen. Standaard 97¢.", unit: "cents" },
+      lad_min_net_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Na kosten van beide kanten en de veiligheidsmarge. Standaard 0,5¢.", unit: "cents" },
+      lad_min_roi: { label: "Minimaal rendement per trade", help: "Standaard 0,5%.", unit: "pct" },
+      lad_safety_margin: { label: "Veiligheidsmarge per paar", help: "Standaard 0,5¢.", unit: "cents" },
+      lad_max_usd_per_trade: { label: "Max inzet per trade", help: "Beide kanten samen incl. kosten. Standaard $20.", unit: "usd" },
+      lad_max_open: { label: "Max open trades tegelijk", help: "Standaard 8.", unit: "int" },
+      lad_max_hours: { label: "Alleen markten die afrekenen binnen", help: "Standaard 24 uur.", unit: "hours" },
+    },
+  },
+  {
     title: "Strategie 5 — Alle markten Polymarket ↔ Kalshi (geen sport, geen crypto · alleen paper)",
     note: "Koopt JA op het ene platform en NEE op het andere voor exact dezelfde vraag (door de AI gecontroleerd). Alleen als beide samen ≤ 97¢ kosten én er na alle kosten ≥ 1¢ per paar overblijft. Vlak voor het kopen worden de prijzen nog een keer gecontroleerd; beide orders gaan tegelijk; lukt één kant niet, dan alsnog kopen (≤ $1,01) of terugverkopen — wat goedkoper is. Sport en crypto worden altijd overgeslagen.",
     fields: {
