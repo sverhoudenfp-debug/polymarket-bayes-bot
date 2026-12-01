@@ -865,3 +865,67 @@ body { background: var(--bg); background-image: none; font: 14px/1.5 var(--sans)
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* =====================================================================
+   V3 — strategie 6 als hoofdvenster, rijkere 15m-grafieken, alle-markten-overzicht
+   ===================================================================== */
+.s-tabs.s3 { grid-template-columns: 1.35fr 1fr 1fr; }
+@media (max-width: 900px) { .s-tabs.s3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.s-tab.main .s-t .s-long::after { content: "hoofdvenster"; margin-left: 8px; font: 600 10.5px var(--sans); color: #ff7ab6; background: rgba(255,122,182,.12); padding: 2px 7px; border-radius: 999px; vertical-align: 2px; }
+@media (max-width: 1100px) { .s-tab.main .s-t .s-long::after { display: none; } }
+
+/* deel kiezen binnen strategie 6 */
+.s6-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.s6-switch button { all: unset; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line); transition: border-color .15s, background .15s; }
+.s6-switch button:hover { border-color: var(--line-2); }
+.s6-switch button.on { background: linear-gradient(180deg, rgba(255,122,182,.10), rgba(255,122,182,.03)); border-color: rgba(255,122,182,.45); }
+.s6-switch button span:first-child { display: flex; flex-direction: column; min-width: 0; }
+.s6-switch b { font-size: 14.5px; font-weight: 650; }
+.s6-switch em { font-style: normal; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s6-switch .num { font: 650 16px var(--sans); font-variant-numeric: tabular-nums; display: flex; flex-direction: column; align-items: flex-end; }
+.s6-switch .num small { font-size: 12px; font-weight: 600; }
+.s6-switch button:focus-visible { outline: 2px solid #ff7ab6; outline-offset: 2px; }
+@media (max-width: 600px) { .s6-switch { gap: 6px; } .s6-switch button { padding: 10px 12px; } .s6-switch em { display: none; } }
+
+/* grafieken: koopmomenten, muisaanwijzer, chips */
+.lc + .lc { margin-top: 12px; }
+.lc-mk { fill: currentColor; font: 650 11.5px var(--sans); paint-order: normal; stroke: none; }
+.lc-buy text.lc-mk { stroke: none; }
+.lc-mk2 { fill: var(--text-2); font: 500 11px var(--sans); }
+.lc-hover { stroke: rgba(255,255,255,.28); stroke-width: 1; }
+.lc-tip { fill: #1f2732; stroke: var(--line-2); }
+.lc-tip-h { fill: var(--muted); font: 500 10.5px var(--sans); }
+.lc-tip-t { fill: var(--text-2); font: 500 11px var(--sans); }
+.lc-tip-v { fill: var(--text); font: 650 11.5px var(--sans); font-variant-numeric: tabular-nums; }
+.lc-empty { fill: var(--muted); font: 500 12.5px var(--sans); }
+.lc-chip { margin-left: 10px; padding: 2px 8px; border-radius: 999px; font: 650 11.5px var(--sans); font-variant-numeric: tabular-nums; }
+.lc-chip.up { color: var(--green); background: var(--green-dim); } .lc-chip.down { color: var(--red); background: var(--red-dim); }
+.lg::before { background: currentColor; }
+.lg.zone-a::before { height: 3px; background: var(--amber); }
+.lc-svg { cursor: crosshair; }
+
+/* alle markten */
+.seg.sm { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.seg.sm button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: 999px; font: 550 12px var(--sans); color: var(--text-2); background: rgba(255,255,255,.04); }
+.seg.sm button.on { color: var(--text); background: rgba(255,122,182,.16); box-shadow: inset 0 0 0 1px rgba(255,122,182,.4); }
+.c-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ua-table { max-height: 640px; overflow: auto; }
+.ua-tr { display: grid; grid-template-columns: minmax(0, 2.4fr) 1fr 1fr 1.3fr .8fr; gap: 12px; align-items: center; padding: 10px 18px; font-size: 13.5px; }
+.ua-th { color: var(--muted); font-size: 12px; position: sticky; top: 0; background: var(--panel); z-index: 1; border-bottom: 1px solid var(--line); }
+.ua-row { border-bottom: 1px solid var(--line); }
+.ua-row summary { list-style: none; cursor: pointer; }
+.ua-row summary::-webkit-details-marker { display: none; }
+.ua-row summary:hover, .ua-row[open] summary { background: rgba(255,255,255,.025); }
+.ua-m { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.ua-m > span { display: flex; flex-direction: column; min-width: 0; }
+.ua-m b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ua-m em { font-style: normal; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ua-k { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; border: 1px solid; font: 700 13px var(--sans); font-style: normal; }
+.ua-best { display: grid; grid-template-columns: 52px 1fr; gap: 8px; align-items: center; }
+.ua-row .h-detail { padding: 6px 18px 14px; }
+.ua-rej summary { cursor: pointer; list-style: none; }
+.ua-rej summary::-webkit-details-marker { display: none; }
+@media (max-width: 700px) {
+  .ua-tr { grid-template-columns: minmax(0, 1fr) 110px; padding: 9px 12px; }
+}

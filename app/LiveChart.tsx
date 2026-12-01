@@ -7,11 +7,14 @@ export type Pt = { t: number; v: number };
 export type Series = { key: string; label: string; color: string; pts: Pt[]; fill?: boolean };
 export type HLine = { v: number; label: string; color: string; from?: number; to?: number; align?: "start" | "end" };
 export type Zone = { from: number; to: number; color: string };
-export type Marker = { t: number; v: number; color: string; label: string };
+export type Marker = { t: number; v: number; color: string; label: string; sub?: string };
 export type ChartSpec = {
   start: number; win: number; series: Series[]; lines?: HLine[]; zones?: Zone[]; markers?: Marker[];
   domain?: [number, number]; minSpan?: number; fmt?: (v: number) => string; title?: ReactNode; legend?: ReactNode;
+  /** vrije schaal (bv. een koers in dollars) i.p.v. 0–1 voor prijzen in centen */
+  free?: boolean; empty?: string;
 };
+const niceStep = (span: number) => { const raw = span / 5, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
 
 const fmtC = (v: number) => `${(v * 100).toFixed(v < 0.1 || v > 0.99 ? 1 : 0)}¢`;
 
@@ -60,6 +63,7 @@ function smoothPath(p: [number, number][]): string {
 
 function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; height: number; big?: boolean }) {
   const now = useFrameNow();
+  const [hx, setHx] = useState<number | null>(null);
   const { start, win } = spec, W = win * 1000, end = start + W;
   const fmt = spec.fmt ?? fmtC;
   const P = { l: big ? 52 : 40, r: big ? 70 : 58, t: 14, b: 24 };
@@ -67,19 +71,28 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
   const all = spec.series.flatMap((s) => s.pts.map((p) => p.v));
   for (const l of spec.lines ?? []) all.push(l.v);
   let [lo, hi] = spec.domain ?? [Math.min(...all), Math.max(...all)];
-  if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0.3; hi = 0.7; }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = spec.free ? 0 : 0.3; hi = spec.free ? 1 : 0.7; }
   const span = Math.max(spec.minSpan ?? 0.2, hi - lo), mid = (lo + hi) / 2;
-  if (!spec.domain) { lo = Math.max(0, mid - span / 2 - 0.02); hi = Math.min(1.2, mid + span / 2 + 0.02); }
+  if (!spec.domain) {
+    if (spec.free) { lo = mid - span * 0.6; hi = mid + span * 0.6; }
+    else { lo = Math.max(0, mid - span / 2 - 0.02); hi = Math.min(1.2, mid + span / 2 + 0.02); }
+  }
   const x = (ms: number) => P.l + ((ms - start) / W) * (width - P.l - P.r);
   const y = (v: number) => P.t + (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (height - P.t - P.b);
-  const step = (hi - lo) > 0.5 ? 0.1 : (hi - lo) > 0.2 ? 0.05 : 0.02;
+  const step = spec.free ? niceStep(hi - lo) : (hi - lo) > 0.5 ? 0.1 : (hi - lo) > 0.2 ? 0.05 : 0.02;
   const grid: number[] = [];
-  for (let g = Math.ceil(lo / step) * step; g <= hi + 1e-9; g += step) grid.push(Math.round(g * 1000) / 1000);
+  for (let g = Math.ceil(lo / step) * step; g <= hi + 1e-9; g += step) grid.push(Math.round(g * 1e6) / 1e6);
+  // muis: waarde van elke lijn op dat moment
+  const hoverT = hx === null ? null : start + ((hx - P.l) / (width - P.l - P.r)) * W;
+  const at = (pts: Pt[], t: number) => { let v: Pt | null = null; for (const p of pts) { if (p.t <= t) v = p; else break; } return v; };
+  const hasData = spec.series.some((s) => s.pts.length);
   const mins = win / 60, maxT = width < 450 ? 4 : 6, tickEvery = [1, 2, 3, 5, 10, 15].find((e) => mins / e <= maxT - 1) ?? 15;
   const xt: number[] = [];
   for (let m = 0; m <= mins; m += tickEvery) xt.push(m);
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="lc-svg" role="img">
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="lc-svg" role="img"
+      onMouseMove={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = e.clientX - r.left; setHx(px >= P.l && px <= width - P.r ? px : null); }}
+      onMouseLeave={() => setHx(null)}>
       <defs>
         {spec.series.map((s) => (
           <linearGradient key={s.key} id={`g-${s.key}`} x1="0" x2="0" y1="0" y2="1">
@@ -119,13 +132,43 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
         );
       })}
       {now < end ? <line x1={x(head)} x2={x(head)} y1={P.t} y2={height - P.b} className="lc-now" /> : null}
-      {(spec.markers ?? []).map((m, i) => (
-        <g key={i}>
-          <circle cx={x(m.t)} cy={y(m.v)} r="11" fill={m.color} className="lc-ping" />
-          <circle cx={x(m.t)} cy={y(m.v)} r="5" fill={m.color} stroke="#000" strokeWidth="1.5" />
-          <text x={x(m.t) + 9} y={y(m.v) - 9} className="lc-mk">{m.label}</text>
-        </g>
-      ))}
+      {(spec.markers ?? []).map((m, i) => {
+        // koopmoment: verticale lijn + label met bedrag (klapt naar links bij de rechterrand)
+        const mx = x(m.t), my = y(m.v), bw = Math.max(m.label.length, (m.sub ?? "").length) * (big ? 7.4 : 6.6) + 16, bh = m.sub ? 36 : 22;
+        const left = mx + bw + 14 > width - P.r, bx = left ? mx - bw - 10 : mx + 10, by = Math.max(P.t + 2, Math.min(my - bh - 10, height - P.b - bh - 2));
+        return (
+          <g key={i} className="lc-buy">
+            <line x1={mx} x2={mx} y1={P.t} y2={height - P.b} stroke={m.color} strokeWidth="1.2" strokeDasharray="3 4" opacity=".7" />
+            <circle cx={mx} cy={my} r="12" fill={m.color} className="lc-ping" />
+            <circle cx={mx} cy={my} r="6" fill={m.color} stroke="#000" strokeWidth="1.6" />
+            <rect x={bx} y={by} width={bw} height={bh} rx="7" fill="#0c0f14" stroke={m.color} strokeWidth="1.2" />
+            <text x={bx + 8} y={by + 15} className="lc-mk" fill={m.color}>{m.label}</text>
+            {m.sub ? <text x={bx + 8} y={by + 30} className="lc-mk2">{m.sub}</text> : null}
+          </g>
+        );
+      })}
+      {hoverT !== null && hasData ? (() => {
+        const rows = spec.series.map((s) => ({ s, p: at([...s.pts].sort((a, b) => a.t - b.t), hoverT) })).filter((r) => r.p);
+        if (!rows.length) return null;
+        const sec = Math.max(0, Math.round((hoverT - start) / 1000));
+        const tw = 150, th = 22 + rows.length * 17, tx = hx! + tw + 16 > width ? hx! - tw - 10 : hx! + 10;
+        return (
+          <g pointerEvents="none">
+            <line x1={hx!} x2={hx!} y1={P.t} y2={height - P.b} className="lc-hover" />
+            {rows.map((r) => <circle key={r.s.key} cx={hx!} cy={y(r.p!.v)} r="3.5" fill={r.s.color} stroke="#000" />)}
+            <rect x={tx} y={P.t + 4} width={tw} height={th} rx="8" className="lc-tip" />
+            <text x={tx + 10} y={P.t + 19} className="lc-tip-h">{`${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} na de start`}</text>
+            {rows.map((r, i) => (
+              <g key={r.s.key}>
+                <circle cx={tx + 13} cy={P.t + 33 + i * 17} r="3.5" fill={r.s.color} />
+                <text x={tx + 22} y={P.t + 37 + i * 17} className="lc-tip-t">{r.s.label}</text>
+                <text x={tx + tw - 10} y={P.t + 37 + i * 17} className="lc-tip-v" textAnchor="end">{fmt(r.p!.v)}</text>
+              </g>
+            ))}
+          </g>
+        );
+      })() : null}
+      {!hasData && spec.empty ? <text x={width / 2} y={height / 2} textAnchor="middle" className="lc-empty">{spec.empty}</text> : null}
     </svg>
   );
 }

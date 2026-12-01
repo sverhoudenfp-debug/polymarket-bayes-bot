@@ -44,7 +44,7 @@ export type XRound = {
   net_expected: number | null; best_combined_seen: number | null; pm_winner: string | null; k_result: string | null; mismatch: boolean | null;
   payout: number | null; pnl: number | null; settled_at: string | null; note: string | null; audit: Check[] | null; updated_at: string;
 };
-type Tick = { id: number; round_id: number; ts: string; pm_up_ask: number | null; pm_down_ask: number | null; k_yes_ask: number | null; k_no_ask: number | null; c_up_no: number | null; c_down_yes: number | null };
+type Tick = { id: number; round_id: number; ts: string; pm_up_ask: number | null; pm_down_ask: number | null; k_yes_ask: number | null; k_no_ask: number | null; c_up_no: number | null; c_down_yes: number | null; spot?: number | null };
 export type XcStats = {
   reset_at: string; bankroll: number; balance: number; cash_free: number; rounds: number; traded: number; open_rounds: number; settled: number;
   wins: number; losses: number; pnl: number; expected_open: number; invested_settled: number; fees_paid: number; pairs: number; avg_all_in: number | null;
@@ -281,7 +281,9 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
         })}
       </div>
 
+      <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} />
       <Chart pmName={V.pm} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
+      <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} short={V.short} fills={r?.fills ?? []} />
       <div className="w-calc">
         {r?.fills?.length ? r.fills.map((f, i) => (
           <div key={i} className="w-calcgrid done">
@@ -297,6 +299,53 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   );
 }
 
+const fmtUsd = (v: number) => v >= 1000 ? `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : v >= 10 ? `$${v.toFixed(3)}` : `$${v.toFixed(4)}`;
+
+/** De echte koers (CF Benchmarks-index, per seconde) tegenover de startprijs: boven = UP wint, onder = DOWN wint. */
+function SpotChart({ ticks, start, cfg, r, a, pmName }: { ticks: Tick[]; start: number; cfg: XcCfg; r?: XRound; a: A; pmName: string }) {
+  const pts = ticks.filter((t) => t.spot !== null && t.spot !== undefined && Number(t.spot) > 0).map((t) => ({ t: Date.parse(t.ts), v: Number(t.spot) }));
+  const target = r?.k_target !== null && r?.k_target !== undefined ? Number(r.k_target) : null;
+  const pmStart = r?.pm_open_price !== null && r?.pm_open_price !== undefined ? Number(r.pm_open_price) : null;
+  const last = pts[pts.length - 1]?.v ?? null;
+  const diff = last !== null && target !== null ? last - target : null;
+  const lines = [] as { v: number; label: string; color: string; align?: "start" | "end" }[];
+  if (target !== null) lines.push({ v: target, label: `startprijs ${fmtUsd(target)}`, color: "#f5b83d" });
+  if (pmStart !== null && target !== null && Math.abs(pmStart - target) / target > 0.00002) lines.push({ v: pmStart, label: `start ${pmName} ${fmtUsd(pmStart)}`, color: "#8c8cff", align: "start" });
+  const span = Math.max(...[...pts.map((p) => Math.abs(p.v - (target ?? p.v))), (target ?? last ?? 1) * 0.0004]) * 2.2;
+  return (
+    <LiveChart height={190} spec={{
+      start, win: 900, free: true, minSpan: span, fmt: fmtUsd, series: [{ key: `sp${a}`, label: `koers ${AS[a].n}`, color: AS[a].c, pts, fill: false }],
+      lines, zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
+      empty: "Koers van deze munt is niet beschikbaar (alleen BTC, ETH, SOL en XRP)",
+      title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span>{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} {fmtUsd(Math.abs(diff))} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
+      legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">startprijs (Kalshi-doelprijs)</span><span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
+    }} />
+  );
+}
+
+/** Losse prijzen per platform (laagste verkoopprijs), zodat je ziet welk platform beweegt. */
+function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; a: A; pmName: string; short: string; fills: Fill[] }) {
+  const pt = (k: "pm_up_ask" | "pm_down_ask" | "k_yes_ask" | "k_no_ask") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
+  return (
+    <LiveChart height={220} spec={{
+      start, win: 900, domain: [0, 1],
+      zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
+      markers: fills.filter((f) => f.pairs > 0).flatMap((f) => [
+        { t: Date.parse(f.at), v: f.pm_avg, color: f.pm_side === "up" ? "#22d37a" : "#ff5c5c", label: `${short} ${f.pm_side.toUpperCase()} ${ct(f.pm_avg)}` },
+        { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `Kalshi ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
+      ]),
+      series: [
+        { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false },
+        { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false },
+        { key: `ky${a}`, label: "Kalshi YES", color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false },
+        { key: `kn${a}`, label: "Kalshi NO", color: "#ff9d4d", pts: pt("k_no_ask"), fill: false },
+      ],
+      title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en Kalshi</span></>,
+      legend: <><span className="lg up">{short} UP</span><span className="lg down">{short} DOWN</span><span className="lg" style={{ color: "#3fd0e0" }}>Kalshi YES</span><span className="lg" style={{ color: "#ff9d4d" }}>Kalshi NO</span></>,
+    }} />
+  );
+}
+
 function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
   const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
@@ -304,7 +353,8 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       start, win: 900, minSpan: 0.2,
       zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.08)" }],
       lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1", color: "#5f6b78", align: "start" }],
-      markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c", label: `${f.pairs}× ${ct(f.combined)}` })),
+      markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
+        label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
       series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no") }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes") }],
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span></>,
       legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,

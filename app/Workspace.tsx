@@ -1,9 +1,10 @@
 "use client";
-// Drie losse strategieën, elk met een eigen testsaldo. Bovenaan kies je de strategie; daaronder alleen díe statistieken.
+// Drie strategieën, elk met een eigen testsaldo. Strategie 6 (Polymarket US ↔ Kalshi) is het hoofdvenster en heeft twee
+// delen: de 15-minuten Up/Down en alle overige markten. Bovenaan kies je de strategie; daaronder alleen díe gegevens.
 import { useEffect, useState } from "react";
-import LiveBoard, { type AssetStat, type Cfg, type Round, type Stats } from "./LiveBoard";
 import CrossBoard, { type XaStats, type XExec, type XOpp, type XPair } from "./CrossBoard";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
+import UsAllBoard, { type UsGroup, type UsPair, type XusCfg, type XusStats } from "./UsAllBoard";
 import { ToastProvider } from "./Toasts";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -15,61 +16,59 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-export type Sid = "5m" | "15m" | "xa" | "xc" | "xu";
+export type Sid = "xu" | "xc" | "xa";
+export type Sub = "15m" | "all";
 export type Init = {
-  sel: Sid;
-  updown: Stats[]; xa: XaStats | null;
-  cfg5: Cfg; cfg15: Cfg;
-  rounds5: Round[]; rounds15: Round[]; astats: AssetStat[];
+  sel: Sid; sub: Sub;
+  xa: XaStats | null;
   cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number };
   xc: XcStats | null; xcCfg: XcCfg; xcRounds: XRound[];
   xu: XcStats | null; xuCfg: XcCfg; xuRounds: XRound[];
+  xus: XusStats | null; xusCfg: XusCfg; usPairs: UsPair[]; usGroups: UsGroup[];
 };
 
-const META: Record<Sid, { n: string; t: string; m: string; d: string; c: string }> = {
-  "5m": { n: "1", t: "Up/Down 5 min", m: "5 min", d: "BTC · ETH · SOL · XRP — beide kanten ≤ 98,5¢", c: "#4aa8ff" },
-  "15m": { n: "2", t: "Up/Down 15 min", m: "15 min", d: "zelfde regels, rondes van 15 minuten", c: "#a58bff" },
-  xa: { n: "5", t: "Alle markten", m: "Alle mkt", d: "Polymarket ↔ Kalshi · geen sport/crypto · ≤ 97¢", c: "#22d37a" },
-  xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", d: "Up/Down PM ↔ Kalshi · 7 munten · ≥ 1¢ winst na kosten", c: "#f5b83d" },
-  xu: { n: "6", t: "PM US 15 min", m: "PM US", d: "Up/Down Polymarket US ↔ Kalshi · zelfde bron · ≥ 1¢ winst na kosten", c: "#ff7ab6" },
+const META: Record<Sid, { n: string; t: string; m: string; c: string }> = {
+  xu: { n: "6", t: "Polymarket US ↔ Kalshi", m: "PM US", c: "#ff7ab6" },
+  xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", c: "#f5b83d" },
+  xa: { n: "5", t: "Alle markten", m: "Alle mkt", c: "#22d37a" },
 };
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
 
 export default function Workspace(init: Init) {
   const [sel, setSel] = useState<Sid>(init.sel);
-  const [updown, setUpdown] = useState(init.updown);
+  const [sub, setSub] = useState<Sub>(init.sub);
   const [xa, setXa] = useState(init.xa);
   const [xc, setXc] = useState(init.xc);
   const [xu, setXu] = useState(init.xu);
+  const [xus, setXus] = useState(init.xus);
 
   useEffect(() => {
     const t = setInterval(async () => {
-      const [u, x, c, v] = await Promise.all([get<Stats[]>("pm_updown_stats?select=*"), get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*"), get<XcStats[]>("pm_xu15_stats?select=*")]);
-      if (u) setUpdown(u);
+      const [x, c, v, a] = await Promise.all([get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*"), get<XcStats[]>("pm_xu15_stats?select=*"), get<XusStats[]>("pm_xus_stats?select=*")]);
       if (x?.[0]) setXa(x[0]);
       if (c?.[0]) setXc(c[0]);
       if (v?.[0]) setXu(v[0]);
-    }, 8000);
+      if (a?.[0]) setXus(a[0]);
+    }, 6000);
     return () => clearInterval(t);
   }, []);
 
-  const pick = (s: Sid) => {
-    setSel(s);
-    try { window.history.replaceState(null, "", s === "5m" ? "/" : `/?s=${s}`); } catch { /* niet erg */ }
-  };
-  const st = (tf: "5m" | "15m") => updown.find((u) => u.tf === tf) ?? null;
-  const bal = (s: Sid) => {
-    const r = s === "xa" ? xa : s === "xc" ? xc : s === "xu" ? xu : st(s);
-    const b = Number(r?.balance ?? r?.bankroll ?? 1000), start = Number(r?.bankroll ?? 1000);
+  const url = (s: Sid, d: Sub) => (s === "xu" ? (d === "all" ? "/?d=all" : "/") : `/?s=${s}`);
+  const pick = (s: Sid) => { setSel(s); try { window.history.replaceState(null, "", url(s, sub)); } catch { /* niet erg */ } };
+  const pickSub = (d: Sub) => { setSub(d); try { window.history.replaceState(null, "", url("xu", d)); } catch { /* niet erg */ } };
+  const bal = (r: { balance?: number | null; bankroll?: number | null } | null, def: number) => {
+    const b = Number(r?.balance ?? r?.bankroll ?? def), start = Number(r?.bankroll ?? def);
     return { b, d: b - start };
   };
+  const b6a = bal(xu, 100), b6b = bal(xus, 100);
+  const tab = (s: Sid) => s === "xu" ? { b: b6a.b + b6b.b, d: b6a.d + b6b.d } : s === "xc" ? bal(xc, 1000) : bal(xa, 1000);
 
   return (
     <>
       <header className="w-top">
         <div className="w-brand">
-          <span className="w-logo">5×</span>
-          <div><div className="w-title">Trading bots</div><div className="w-sub">5 strategieën, elk met een eigen testsaldo</div></div>
+          <span className="w-logo">PK</span>
+          <div><div className="w-title">Trading bots</div><div className="w-sub">Polymarket ↔ Kalshi · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER</span>
@@ -77,11 +76,11 @@ export default function Workspace(init: Init) {
         </div>
       </header>
       <main className="w-shell">
-        <nav className="s-tabs" aria-label="Kies strategie">
-          {(["5m", "15m", "xc", "xa", "xu"] as Sid[]).map((s) => {
-            const m = META[s], { b, d } = bal(s);
+        <nav className="s-tabs s3" aria-label="Kies strategie">
+          {(["xu", "xc", "xa"] as Sid[]).map((s) => {
+            const m = META[s], { b, d } = tab(s);
             return (
-              <button key={s} className={`s-tab ${sel === s ? "on" : ""}`} onClick={() => pick(s)} aria-pressed={sel === s}>
+              <button key={s} className={`s-tab ${sel === s ? "on" : ""} ${s === "xu" ? "main" : ""}`} onClick={() => pick(s)} aria-pressed={sel === s}>
                 <span className="s-n" style={{ background: m.c }}>{m.n}</span>
                 <span className="s-t"><span className="s-long">{m.t}</span><span className="s-short">{m.m}</span></span>
                 <span className="s-b num">{usd(b)}<small className={d > 0 ? "pos" : d < 0 ? "neg" : "muted"}>{usd(d, true)}</small></span>
@@ -89,13 +88,24 @@ export default function Workspace(init: Init) {
             );
           })}
         </nav>
-        <ToastProvider key={sel}>
-        {sel === "5m" ? <LiveBoard key="5m" cfg={init.cfg5} stats={st("5m")} initialRounds={init.rounds5} initialAssetStats={init.astats.filter((a) => a.tf === "5m")} /> : null}
-        {sel === "15m" ? <LiveBoard key="15m" cfg={init.cfg15} stats={st("15m")} initialRounds={init.rounds15} initialAssetStats={init.astats.filter((a) => a.tf === "15m")} /> : null}
-        {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
-          init={{ pairs: init.cross.pairs, opps: init.cross.opps, execs: init.cross.execs }} /> : null}
-        {sel === "xc" ? <XcBoard key="xc" stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
-        {sel === "xu" ? <XcBoard key="xu" venue="us" stats={xu} cfg={init.xuCfg} initialRounds={init.xuRounds} /> : null}
+
+        {sel === "xu" ? (
+          <div className="s6-switch" role="tablist" aria-label="Deel van strategie 6">
+            {([["15m", "15 min Up/Down", "BTC · ETH · SOL · XRP", b6a], ["all", "Alle markten", "crypto-prijzen · temperatuur · geen sport", b6b]] as const).map(([k, t, d, b]) => (
+              <button key={k} role="tab" aria-selected={sub === k} className={sub === k ? "on" : ""} onClick={() => pickSub(k)}>
+                <span><b>{t}</b><em>{d}</em></span>
+                <span className="num">{usd(b.b)}<small className={b.d > 0 ? "pos" : b.d < 0 ? "neg" : "muted"}>{usd(b.d, true)}</small></span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <ToastProvider key={`${sel}-${sub}`}>
+          {sel === "xu" && sub === "15m" ? <XcBoard key="xu" venue="us" stats={xu} cfg={init.xuCfg} initialRounds={init.xuRounds} /> : null}
+          {sel === "xu" && sub === "all" ? <UsAllBoard stats={xus} cfg={init.xusCfg} initPairs={init.usPairs} initGroups={init.usGroups} /> : null}
+          {sel === "xc" ? <XcBoard key="xc" stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
+          {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
+            init={{ pairs: init.cross.pairs, opps: init.cross.opps, execs: init.cross.execs }} /> : null}
         </ToastProvider>
       </main>
     </>
