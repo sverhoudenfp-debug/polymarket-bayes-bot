@@ -55,7 +55,7 @@ Deno.serve(async (req) => {
     else if (job === "xdaily") msg = await jobXDaily(db, s, agent);
     else if (job === "xc15") msg = await jobXc15(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
-    else if (job === "usprobe") msg = await probeGet(new URL(req.url).searchParams.get("u") ?? "");
+    else if (job === "usprobe") msg = (await Promise.all((new URL(req.url).searchParams.get("u") ?? "").split("||").map(async (u) => `## ${u.slice(30)}\n${(await probeGet(u, new URL(req.url).searchParams.get("f") ?? "")).slice(0, 3900 / Math.max(1, (new URL(req.url).searchParams.get("u") ?? "").split("||").length))}`))).join("\n");
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
     ok = false;
@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
 });
 
 // Alleen-lezen diagnose: één GET naar een publieke API (vaste lijst hosts), eerste 3800 tekens.
-async function probeGet(u: string): Promise<string> {
+async function probeGet(u: string, f = ""): Promise<string> {
   const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/"];
   if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
   const r = await fetch(u, { headers: { accept: "application/json" } });
@@ -87,7 +87,7 @@ async function probeGet(u: string): Promise<string> {
           // deno-lint-ignore no-explicit-any
           (e.markets ?? []).length ? `m:${(e.markets as any[]).map((m) => m.slug).slice(0, 3).join(",")}` : "",
           // deno-lint-ignore no-explicit-any
-          (e.marketSides ?? []).map((x: any) => `${x.description}@${x.price}`).join("/")].join(" | ")).join("\n").slice(0, 3800);
+          (e.marketSides ?? []).map((x: any) => `${x.description}@${x.price}`).join("/")].join(" | ")).filter((l) => !f || new RegExp(f, "i").test(l)).join("\n").slice(0, 3800);
     }
   } catch { /* geen json */ }
   return `${r.status} ${txt.slice(0, 3800)}`;
