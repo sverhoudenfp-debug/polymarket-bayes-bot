@@ -49,6 +49,7 @@ const left = (iso: string, now: number) => {
   const m = Math.round((Date.parse(iso) - now) / 60_000);
   return m < 0 ? "gesloten" : m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} u ${m % 60 ? `${m % 60} m` : ""}` : `${Math.round(m / 1440)} d`;
 };
+const et = (iso: string) => new Date(iso).toLocaleString("nl-NL", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit" });
 const KIND: Record<string, { n: string; i: string; c: string }> = {
   crypto_above: { n: "Crypto boven/onder", i: "≥", c: "#f7931a" }, crypto_range: { n: "Crypto bandbreedte", i: "↔", c: "#8c8cff" }, temp: { n: "Temperatuur", i: "°", c: "#3fd0e0" },
 };
@@ -112,11 +113,14 @@ export default function UsAllBoard({ stats, cfg, initPairs, initGroups }: { stat
       <Hero name="Alle markten · Polymarket US ↔ Kalshi" accent="#ff7ab6" balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
         pts={(() => { let c = 0; return settled.map((g) => ({ t: Date.parse(g.settled_at!), v: (c += N(g.pnl)), d: N(g.pnl), label: g.label ?? undefined })); })()} />
 
-      <div className="w-timer">
+      <div className="ua-status">
         <span className={`w-pill fixed ${live ? "ok" : cfg.enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!cfg.enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
-        <span>Laatste prijs <b className="num">{lastPrice ? `${Math.max(0, Math.round((now - lastPrice) / 1000))} s geleden` : "nog niet"}</b> <span className="muted hide-sm">· ±elke 2 s · markten die binnen {cfg.maxHours} uur sluiten · geen sport</span></span>
-        <span />
-        <span className="muted small hide-sm">{info ? `Polymarket US nu: ${N(info.crypto_above) + N(info.crypto_range)} crypto · ${N(info.temp)} temperatuur · ${N(info.other)} zonder Kalshi-tegenhanger` : ""}</span>
+        <span>Laatste prijs <b className="num">{lastPrice ? `${Math.max(0, Math.round((now - lastPrice) / 1000))} s geleden` : "nog niet"}</b> <span className="muted">· ±elke 2 s · sluit binnen {cfg.maxHours} uur · geen sport</span></span>
+        {info ? <span className="ua-mix">
+          <span><b>{N(info.crypto_above) + N(info.crypto_range)}</b> crypto-prijs</span>
+          <span><b>{N(info.temp)}</b> temperatuur <em className="muted">(Kalshi meet via een andere bron → niet gekocht)</em></span>
+          <span><b>{N(info.other)}</b> zonder Kalshi-tegenhanger</span>
+        </span> : null}
       </div>
 
       <div className="w-card">
@@ -135,7 +139,7 @@ export default function UsAllBoard({ stats, cfg, initPairs, initGroups }: { stat
               <details key={p.id} className="ua-row">
                 <summary className="ua-tr">
                   <span className="ua-m"><i className="ua-k" style={{ color: KIND[p.kind]?.c, borderColor: KIND[p.kind]?.c }}>{KIND[p.kind]?.i ?? "?"}</i>
-                    <span><b>{p.label ?? p.us_question}</b><em className="muted">{p.relation === "opposite" ? "omgekeerde markt op Kalshi" : "zelfde markt op Kalshi"}{p.note ? ` · ${p.note}` : ""}</em></span></span>
+                    <span><b>{p.label ?? p.us_question}</b><em className="muted">{et(p.us_end)} ET · {p.relation === "opposite" ? "omgekeerde markt op Kalshi" : "zelfde markt op Kalshi"}{p.note ? ` · ${p.note}` : ""}</em></span></span>
                   <span className="num hide-sm">{ct(q.us_yes, 0)} / {ct(q.us_no, 0)}</span>
                   <span className="num hide-sm">{ct(q.k_yes, 0)} / {ct(q.k_no, 0)}</span>
                   <span className="ua-best">{c !== null ? <><b className={`num ${ok ? "pos" : ""}`}>{ct(c)}</b><span className="x-bar"><i className={ok ? "ok" : ""} style={{ width: `${pos(c)}%` }} /><em style={{ left: `${pos(cfg.maxCombined)}%` }} /></span></> : <span className="muted small">wacht op prijs</span>}</span>

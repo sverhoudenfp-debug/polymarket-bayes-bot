@@ -317,7 +317,7 @@ function SpotChart({ ticks, start, cfg, r, a, pmName }: { ticks: Tick[]; start: 
       start, win: 900, free: true, minSpan: span, fmt: fmtUsd, series: [{ key: `sp${a}`, label: `koers ${AS[a].n}`, color: AS[a].c, pts, fill: false }],
       lines, zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
       empty: "Koers van deze munt is niet beschikbaar (alleen BTC, ETH, SOL en XRP)",
-      title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span>{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} {fmtUsd(Math.abs(diff))} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
+      title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span>{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: last !== null && last < 10 ? 4 : 2 })} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
       legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">startprijs (Kalshi-doelprijs)</span><span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
     }} />
   );
@@ -335,13 +335,13 @@ function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: 
         { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `Kalshi ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
       ]),
       series: [
-        { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false },
-        { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false },
-        { key: `ky${a}`, label: "Kalshi YES", color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false },
-        { key: `kn${a}`, label: "Kalshi NO", color: "#ff9d4d", pts: pt("k_no_ask"), fill: false },
+        { key: `ky${a}`, label: "Kalshi YES", color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false, dash: true, step: true },
+        { key: `kn${a}`, label: "Kalshi NO", color: "#ff9d4d", pts: pt("k_no_ask"), fill: false, dash: true, step: true },
+        { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false, step: true },
+        { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false, step: true },
       ],
       title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en Kalshi</span></>,
-      legend: <><span className="lg up">{short} UP</span><span className="lg down">{short} DOWN</span><span className="lg" style={{ color: "#3fd0e0" }}>Kalshi YES</span><span className="lg" style={{ color: "#ff9d4d" }}>Kalshi NO</span></>,
+      legend: <><span className="lg up">{short} UP</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#3fd0e0" }}>Kalshi YES</span><span className="lg dash" style={{ color: "#ff9d4d" }}>Kalshi NO</span><span className="muted small">liggen de lijnen op elkaar, dan zijn beide platforms het eens</span></>,
     }} />
   );
 }
@@ -355,7 +355,7 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1", color: "#5f6b78", align: "start" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
-      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no") }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes") }],
+      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true }],
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span></>,
       legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
     }} />

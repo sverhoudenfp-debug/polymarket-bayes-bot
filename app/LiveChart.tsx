@@ -4,7 +4,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type Pt = { t: number; v: number };
-export type Series = { key: string; label: string; color: string; pts: Pt[]; fill?: boolean };
+export type Series = { key: string; label: string; color: string; pts: Pt[]; fill?: boolean; dash?: boolean; step?: boolean };
 export type HLine = { v: number; label: string; color: string; from?: number; to?: number; align?: "start" | "end" };
 export type Zone = { from: number; to: number; color: string };
 export type Marker = { t: number; v: number; color: string; label: string; sub?: string };
@@ -116,12 +116,13 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
         const xy: [number, number][] = pts.map((p) => [x(p.t), y(p.v)]);
         const last = pts[pts.length - 1];
         if (head > last.t) xy.push([x(head), y(last.v)]); // kop loopt elke frame mee met de tijd
-        const d = smoothPath(xy);
+        // prijzen springen per cent: als trap tekenen (echt verloop); koersen vloeiend
+        const d = s.step ? xy.map(([px, py], i) => i ? `H${px.toFixed(1)} V${py.toFixed(1)}` : `M${px.toFixed(1)},${py.toFixed(1)}`).join(" ") : smoothPath(xy);
         const [hx, hy] = xy[xy.length - 1];
         return (
           <g key={s.key}>
             {s.fill !== false ? <path d={`${d} L${hx.toFixed(1)},${height - P.b} L${xy[0][0].toFixed(1)},${height - P.b} Z`} fill={`url(#g-${s.key})`} /> : null}
-            <path d={d} fill="none" stroke={s.color} strokeWidth={big ? 2.6 : 2.2} strokeLinejoin="round" strokeLinecap="round" />
+            <path d={d} fill="none" stroke={s.color} strokeWidth={big ? 2.6 : s.dash ? 1.8 : 2.2} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash ? "5 4" : undefined} />
             <circle cx={hx} cy={hy} r="6" fill={s.color} opacity=".35" filter="url(#lc-glow)" />
             <circle cx={hx} cy={hy} r="3.4" fill={s.color} stroke="#000" strokeWidth="1.2" />
             <g transform={`translate(${Math.min(hx + 8, width - P.r + 6)},${hy})`}>
