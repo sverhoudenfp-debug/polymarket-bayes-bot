@@ -48,6 +48,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       xa_enabled: { label: "Strategie aan", help: "Prijzen controleren en nieuwe paren zoeken.", unit: "bool" },
       xa_kill_switch: { label: "Noodstop Polymarket ↔ Kalshi", help: "Aan = geen nieuwe nep-trades.", unit: "bool" },
       xa_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      xa_max_hours_to_close: { label: "Alleen markten die sluiten binnen", help: "Standaard 48 uur: dan staat je geld hooguit ±2 dagen vast.", unit: "hours" },
       xa_max_combined: { label: "JA + NEE samen maximaal", help: "Vóór kosten. Standaard 97¢; lager is beter (max 99¢).", unit: "cents" },
       xa_min_profit_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Netto, na alle kosten van beide platforms.", unit: "usd" },
       xa_min_roi: { label: "Minimaal rendement (na kosten)", help: "Netto winst gedeeld door wat je inlegt.", unit: "pct" },

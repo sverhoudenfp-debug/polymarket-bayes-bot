@@ -91,7 +91,8 @@ async function pmUniverse(db: SupabaseClient, days: number, window: number) {
 }
 
 export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st: Counts): Promise<string> {
-  const days = Number(s.xa_max_days ?? 30);
+  // strategie 5: alleen markten die binnen xa_max_hours_to_close (standaard 48 uur) sluiten
+  const days = Number(s.xa_max_hours_to_close ?? 48) / 24;
   const { markets: pm, offset, wrapped } = await pmUniverse(db, days, Number(s.xa_pm_window ?? 300));
   const { count } = await db.from("pm_kalshi_markets").select("ticker", { count: "exact", head: true });
   st.now_pm_offset = offset; st.pm_scanned = pm.length; st.now_kalshi_total = count ?? 0;

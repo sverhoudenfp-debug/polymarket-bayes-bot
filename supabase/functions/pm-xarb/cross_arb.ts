@@ -158,12 +158,53 @@ const rulesOf = (s: S): Rules => ({
 const depthUpTo = (levels: Level[], limit: number) => levels.filter((l) => l.price <= limit + 1e-12).reduce((a, l) => a + l.size, 0);
 const SIDE_NL = (l: Leg) => `${l.side === "yes" ? "JA" : "NEE"} op ${l.platform === "polymarket" ? "Polymarket" : "Kalshi"}`;
 
+// Snelle prijscontrole tussen de volledige scans door: alleen orderboeken + rekenen, niets opslaan.
+type QuickLeg = { platform: "polymarket" | "kalshi"; id: string; side: "yes" | "no"; fee: FeeModel; minOrder: number };
+let QUICK: { key: string; a: QuickLeg; b: QuickLeg }[] = [];
+
+/**
+ * Strategie 5: elke minuut één volledige scan (alles opslaan, beslissen, uitvoeren), en daartussen ±elke 2 s een snelle
+ * prijscontrole van alle gevolgde paren. Komt een paar onder de grens, dan meteen een volledige scan (die opnieuw
+ * controleert, opslaat en koopt).
+ */
 export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   if (!s.xa_enabled) return "cross-platform arbitrage staat uit";
+  const t0 = Date.now();
+  let msg = await scanOnce(db, s, agent);
+  const rules = rulesOf(s);
+  let quick = 0, triggers = 0;
+  const cool = new Map<string, number>();
+  while (Date.now() - t0 < 50_000 && QUICK.length) {
+    await sleep(2000);
+    quick++;
+    try {
+      const toks = [...new Set(QUICK.flatMap((q) => [q.a, q.b]).filter((l) => l.platform === "polymarket").map((l) => l.id))];
+      const tics = [...new Set(QUICK.flatMap((q) => [q.a, q.b]).filter((l) => l.platform === "kalshi").map((l) => l.id))];
+      const [pb, kb] = await Promise.all([toks.length ? pmBooks(toks) : new Map<string, PBook>(), tics.length ? kalshiBooks(tics) : new Map<string, KBook>()]);
+      const asks = (l: QuickLeg) => l.platform === "polymarket" ? pb.get(l.id)?.asks ?? [] : (l.side === "yes" ? kb.get(l.id)?.yesAsks : kb.get(l.id)?.noAsks) ?? [];
+      const hit = QUICK.find((q) => {
+        if ((cool.get(q.key) ?? 0) > Date.now()) return false;
+        const plan = planPairs({ a: asks(q.a), b: asks(q.b), feeA: q.a.fee, feeB: q.b.fee, maxCombined: rules.maxCombined, safety: Number(s.xa_safety_margin),
+          minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi, maxUsd: Number(s.xa_max_group_usd), minOrderA: q.a.minOrder, minOrderB: q.b.minOrder, maxSlippage: rules.maxSlippage });
+        return plan.pairs >= Math.max(1, rules.minPairs || 1);
+      });
+      if (hit) {
+        triggers++;
+        cool.set(hit.key, Date.now() + 20_000);
+        msg = await scanOnce(db, s, agent);
+      }
+    } catch { await sleep(2000); }
+  }
+  return `${msg} · ${quick} snelle prijscontroles${triggers ? `, ${triggers}× direct opnieuw gescand` : ""}`;
+}
+
+async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const statuses = s.xa_paper_allow_ai_checked ? ["approved", "ai_checked"] : ["approved"];
   if (s.xa_allow_edge_case_diff) statuses.push("experimental"); // Experimental Arbitrage (alleen paper)
+  // alleen paren die binnen xa_max_hours_to_close (standaard 48 uur) sluiten
+  const maxH = Number(s.xa_max_hours_to_close ?? 48);
   const { data: pairs } = await db.from("pm_cross_markets").select("*").in("matching_status", statuses)
-    .order("updated_at", { ascending: true }).limit(40);
+    .lte("pm_end", new Date(now() + maxH * 3600_000).toISOString()).order("updated_at", { ascending: true }).limit(40);
   // geen sport/esports in strategie 3: bestaande sportkoppelingen worden afgewezen
   const sportIds = (pairs ?? []).filter((p) => SPORT_TYPES.includes(p.market_type) || String(p.market_type ?? "").startsWith("crypto")
     || /GAME-|MATCH-|SPREAD-|TOTAL-|^KX(BTC|ETH|XRP|DOGE|ZEC|F1)/.test(String(p.kalshi_market_id)) || isBlockedText(`${p.pm_question ?? ""} ${p.kalshi_title ?? ""}`)).map((p) => p.id);
@@ -171,7 +212,7 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     await db.from("pm_cross_markets").update({ matching_status: "rejected", reject_category: "different_type", matching_reason: "Sport of crypto: strategie 5 handelt die niet", updated_at: iso() }).in("id", sportIds);
   }
   pairs?.splice(0, pairs.length, ...pairs.filter((p) => !sportIds.includes(p.id)));
-  if (!pairs?.length) return "nog geen gevalideerde koppelingen om te scannen";
+  if (!pairs?.length) { QUICK = []; return `nog geen gevalideerde koppelingen die binnen ${maxH} uur sluiten`; }
   await agent.step(`Orderboeken ophalen voor ${pairs.length} gekoppelde markten`);
 
   // Polymarket-marktgegevens (kosten, tokens, status)
@@ -235,6 +276,8 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     }
     await db.from("pm_cross_markets").update({ updated_at: iso() }).eq("id", p.id);
     if (!gm || !k) continue;
+    const kEnd = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
+    if (Number.isFinite(kEnd) && kEnd > now() + (maxH + 6) * 3600_000) continue; // Kalshi-kant beslist pas later dan de grens
     const [tYes, tNo] = parseArr(gm.clobTokenIds);
     const pyes = pBooks.get(tYes), pno = pBooks.get(tNo), kb = kBooks.get(p.kalshi_market_id);
     const pmFee = pmFeeModel(gm);
@@ -292,6 +335,8 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
     }
   }
   if (priceRows.length) await db.from("pm_cross_prices").insert(priceRows);
+  const ql = (l: Leg): QuickLeg => ({ platform: l.platform, id: l.platform === "polymarket" ? l.token! : l.marketId, side: l.side, fee: l.fee, minOrder: l.minOrder });
+  QUICK = strategies.filter((x) => !x.st.internal && x.st.a.fee.kind !== "unknown" && x.st.b.fee.kind !== "unknown").map((x) => ({ key: x.st.key, a: ql(x.st.a), b: ql(x.st.b) }));
 
   // bestaande kansen (voor tellers en om te zien wat nieuw is)
   const { data: prev } = await db.from("pm_cross_opportunities").select("id, key, decision, status, times_seen")

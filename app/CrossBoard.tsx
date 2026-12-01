@@ -118,7 +118,7 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
-        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· controleert elke minuut de prijzen van de paren, zoekt elke 10 min nieuwe markten</span></span>
+        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· controleert ±elke 2 seconden de prijzen, alleen markten die binnen 48 uur sluiten</span></span>
         <span />
         <span className="muted small">{s.candidates ?? 0} in de wachtrij</span>
       </div>

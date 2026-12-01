@@ -1,6 +1,6 @@
 // pm-xarb: cross-platform arbitrage (Polymarket ↔ Kalshi), apart van de nieuwsbot (pm-bot).
 //   ?job=xsync    -> Kalshi-markten, koppelingen zoeken + AI-contractcontrole   (elke 10 min)
-//   ?job=xscan    -> orderboeken, kansen, beslissen, nep-uitvoering             (elke 2 min)
+//   ?job=xscan    -> strategie 5: volledige scan elke minuut + snelle prijscontrole ±elke 2 s
 //   ?job=xsettle  -> open posities controleren, afwikkelen na de uitslag          (elke 2 min)
 //   ?job=xdaily   -> dagoverzicht via Telegram                                  (dagelijks 14:07 UTC)
 //   ?job=xc15     -> strategie 4: kruis-arbitrage 15 min Polymarket ↔ Kalshi (elke minuut, loopt ±55 s)
@@ -37,7 +37,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "btc5" || job === "xc15" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "btc5" || job === "xc15" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();

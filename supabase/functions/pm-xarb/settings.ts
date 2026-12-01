@@ -70,6 +70,7 @@ export const FIELDS: Record<string, Field> = {
   xa_max_price_age_sec: { type: "int", min: 5, max: 3600 },
   xa_match_min_confidence: { type: "num", min: 0.5, max: 1 },
   xa_max_days: { type: "num", min: 1, max: 365 },
+  xa_max_hours_to_close: { type: "num", min: 1, max: 720 },
   xa_max_deadline_diff_hours: { type: "num", min: 0, max: 720 },
   xa_paper_allow_ai_checked: { type: "bool" },
   xa_allow_edge_case_diff: { type: "bool" },
