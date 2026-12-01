@@ -30,12 +30,17 @@ const SPORTS: MType[] = ["winner", "spread", "total", "score", "draw", "half", "
 // Strategie 3 handelt GEEN sport/esports (keuze eigenaar 30 nov): bij wedstrijden bestaat o.a. een gelijkspel,
 // en de regels bij uitstel/afgelasting verschillen per platform.
 export const SPORT_TYPES: MType[] = [...SPORTS, "tournament"];
-/** Series met categorie "Sports" (of esports) op Kalshi. */
+/** Series met categorie Sports, Esports of Crypto op Kalshi — strategie 5 handelt die nooit. */
 async function sportSeries(db: SupabaseClient): Promise<Set<string>> {
-  const { data } = await db.from("pm_kalshi_series").select("ticker, category").or("category.ilike.%sport%,category.ilike.%esport%");
+  const { data } = await db.from("pm_kalshi_series").select("ticker, category").or("category.ilike.%sport%,category.ilike.%esport%,category.ilike.%crypto%");
   return new Set((data ?? []).map((x) => String(x.ticker)));
 }
-export const isSportText = (t: string) => pmSport(t) !== null;
+// Strategie 5 (keuze eigenaar 1 dec): geen sport (ook geen F1, golf, tennis, kampioenschappen …) en geen crypto.
+const SPORT_RX = /\b(f1|formula ?(1|one)|grand prix|nascar|indycar|motogp|golf|pga|lpga|ryder cup|olympic|olympics|ufc|mma|boxing|heisman|mvp|ballon d'?or|world cup|super bowl|stanley cup|world series|nba finals|wimbledon|us open|french open|australian open|roland garros|tour de france|cycling|rugby|darts|snooker|horse racing|kentucky derby|playoffs?|championship|premiership|grand slam|qualif(y|ies|ication)|relegat\w*|transfer window|head coach|quarterback|touchdowns?|goals? scored|home runs?|points? per game)\b/i;
+const CRYPTO_RX = /\b(bitcoin|btc|ethereum|solana|xrp|ripple|dogecoin|crypto\w*|stablecoins?|memecoins?|altcoins?|hyperliquid|binance|coinbase|cardano|litecoin|chainlink|polkadot|avalanche|shiba|pepe|zcash|megaeth|fdv|airdrop|microstrategy|satoshi|blockchain|defi|nft)\b/i;
+export const isSportText = (t: string) => pmSport(t) !== null || SPORT_RX.test(t);
+export const isCryptoText = (t: string) => CRYPTO_RX.test(t);
+export const isBlockedText = (t: string) => isSportText(t) || isCryptoText(t);
 // soorten zonder drempelbedrag: getallen in de vraag zijn dan meestal deel van een naam (Como 1907, 100 Thieves)
 const NO_THRESHOLD: MType[] = ["winner", "tournament", "advance", "draw", "half", "score"];
 // soorten waarbij het exacte meetmoment telt (prijs om 17:00, temperatuur op dag X, cijfer van maand Y)
@@ -98,7 +103,7 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
     const teams = pmTeams(m.question, m.outcome_yes, m.outcome_no);
     const pt = tokensOf(`${m.question} ${teams.join(" ")}`);
     return { m, pt, pn: numbersOf(m.question), type: pmType(m.question), date: pmEventDate(m.question, m.end_date), teams };
-  }).filter((x) => x.pt.length >= 1 && x.type !== "crypto_updown15" && !SPORT_TYPES.includes(x.type) && !isSportText(x.m.question));
+  }).filter((x) => x.pt.length >= 1 && x.type !== "crypto_updown15" && !SPORT_TYPES.includes(x.type) && !x.type.startsWith("crypto") && !isBlockedText(x.m.question));
   const sportSer = await sportSeries(db);
   const byId = new Map(items.map((x) => [x.m.id, x]));
 
@@ -115,7 +120,7 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
       const kTitle = `${r.title ?? ""} ${r.yes_sub_title ?? ""}`;
       const kt = kalshiType(r.ticker, r.title ?? "", r.yes_sub_title ?? "");
       // geen sport aan de Kalshi-kant
-      if (SPORT_TYPES.includes(kt) || sportSer.has(seriesOf(r.ticker) ?? "") || /GAME-|MATCH-|SPREAD-|TOTAL-/.test(r.ticker)) { typeRej++; continue; }
+      if (SPORT_TYPES.includes(kt) || kt.startsWith("crypto") || sportSer.has(seriesOf(r.ticker) ?? "") || /GAME-|MATCH-|SPREAD-|TOTAL-|^KX(BTC|ETH|XRP|DOGE|ZEC)/.test(r.ticker) || isBlockedText(`${r.title ?? ""} ${r.yes_sub_title ?? ""}`)) { typeRej++; continue; }
       // 1. zelfde soort markt (wie wint ≠ exacte score ≠ handicap …)
       if (kt === "crypto_updown15" || (x.type !== "other" && kt !== "other" && x.type !== kt)) { typeRej++; continue; }
       // 2. zelfde dag (datum uit de vraag en uit de Kalshi-ticker, 1 dag speling voor tijdzones)
@@ -257,8 +262,10 @@ async function gate(db: SupabaseClient, agent: Agent, limit: number, st: Counts,
       const pn = numbersOf(c.pm_question ?? ""), kn = numbersOf(kText);
       const end = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
       let why: [Cat, string] | null = null;
-      if (SPORT_TYPES.includes(type) || kalshiSport(`${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`) !== null || isSportText(c.pm_question ?? "")) {
-        why = ["different_type", "Sport/esports: strategie 3 handelt geen wedstrijden"];
+      if (SPORT_TYPES.includes(type) || kalshiSport(`${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`) !== null || isSportText(`${c.pm_question ?? ""} ${k.title ?? ""}`)) {
+        why = ["different_type", "Sport: strategie 5 handelt geen sport"];
+      } else if (type.startsWith("crypto") || isCryptoText(`${c.pm_question ?? ""} ${k.title ?? ""}`)) {
+        why = ["different_type", "Crypto: strategie 5 handelt geen crypto"];
       }
       const kt = kalshiType(String(k.ticker ?? c.kalshi_market_id), String(k.title ?? ""), String(k.yes_sub_title ?? ""));
       const kd = kalshiEventDate(String(k.ticker ?? c.kalshi_market_id)), pd = pmEventDate(c.pm_question ?? "", c.pm_end);

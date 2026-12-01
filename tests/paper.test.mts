@@ -6,11 +6,12 @@ import assert from "node:assert/strict";
 (globalThis as any).Deno = { env: { get: () => undefined } };
 let kalshiNoBidsForYes: [string, string][] = [["0.12", "500"]]; // JA-biedingen → NEE-asks 88¢
 let pmAsks = [{ price: "0.03", size: "800" }];
+let pmCalls = 0, pmEmptyFromCall = Infinity; // vanaf de N-de opvraging is het Polymarket-aanbod weg
 (globalThis as any).fetch = async (url: string) => {
   const u = String(url);
   const body = u.includes("/orderbook")
     ? { orderbook_fp: { yes_dollars: kalshiNoBidsForYes, no_dollars: [["0.70", "500"]] } }
-    : u.includes("/book?") ? { asks: pmAsks, bids: [{ price: "0.02", size: "800" }], timestamp: String(Date.now()) } : {};
+    : u.includes("/book?") ? { asks: ++pmCalls >= pmEmptyFromCall ? [] : pmAsks, bids: [{ price: "0.02", size: "800" }], timestamp: String(Date.now()) } : {};
   return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as any;
 };
 
@@ -65,7 +66,8 @@ const { planPairs } = await import("../supabase/functions/pm-xarb/xmath.ts");
 const { Agent } = await import("../supabase/functions/pm-xarb/agent.ts");
 
 const S = { mode: "paper", kill_switch: false, xa_kill_switch: false, xa_max_open_groups: 5, xa_max_total_usd: 500, xa_max_platform_usd: 300,
-  xa_daily_loss_limit_usd: 50, xa_sim_delay_ms: 0, telegram_enabled: false };
+  xa_daily_loss_limit_usd: 50, xa_sim_delay_ms: 0, telegram_enabled: false,
+  xa_max_combined: 0.97, xa_min_roi: 0.01, xa_min_profit_per_pair: 0.01, xa_min_pairs: 10, xa_max_slippage: 0.02, xa_safety_margin: 0.005, xa_max_group_usd: 50, xa_bankroll: 1000 };
 const PM = { kind: "polymarket", rate: 0.05, exponent: 1 } as const, K = { kind: "kalshi", rate: 0.07, multiplier: 1 } as const;
 const legA = { platform: "polymarket", marketId: "7303915", side: "yes", asks: [{ price: 0.03, size: 800 }], bids: [{ price: 0.02, size: 800 }], fee: PM, token: "tok", minOrder: 5 } as any;
 const legB = { platform: "kalshi", marketId: "KXTEST-EIN", side: "no", asks: [{ price: 0.88, size: 500 }], bids: [], fee: K, minOrder: 1 } as any;
@@ -105,16 +107,28 @@ await t("Strict in live-modus: geblokkeerd (live handelen staat uit)", async () 
   assert.match(r, /live handelen/);
 });
 
-await t("Kant B verdwijnt na kant A → kant A wordt teruggedraaid (geen open risico)", async () => {
-  // de dunste kant (Kalshi, 500) gaat eerst; daarna is het Polymarket-aanbod weg
+await t("Strategie 5: kans verdwijnt vóór het kopen (2e prijscontrole) → niets gekocht", async () => {
   pmAsks = [];
+  T("pm_cross_opportunities").push({ id: 6, status: "seen" });
+  const r = await executePaper(db, S, agent, { pair: { id: 6 }, st: { name: "pm_yes_k_no", a: legA, b: legB, key: "6|x", internal: false }, plan: mkPlan(), oppId: 6, track: "strict" });
+  assert.match(r, /verdween/);
+  assert.ok(!T("pm_cross_execution").some((x) => x.opportunity_id === 6));
+  pmAsks = [{ price: "0.03", size: "800" }];
+});
+
+await t("Strategie 5: tegelijk verstuurd, Polymarket weg bij aankomst → Kalshi-kant teruggedraaid, geen open risico", async () => {
+  pmCalls = 0; pmEmptyFromCall = 2; // 1e opvraging = bevestiging (nog aanbod), 2e = bij het versturen (weg)
   T("pm_cross_opportunities").push({ id: 4, status: "seen" });
   const r = await executePaper(db, S, agent, { pair: { id: 4 }, st: { name: "pm_yes_k_no", a: legA, b: legB, key: "4|x", internal: false }, plan: mkPlan(), oppId: 4, track: "strict" });
   assert.equal(r, "executed");
   const g = T("pm_cross_execution").find((x) => x.opportunity_id === 4)!;
   assert.equal(g.hedged_pairs, 0); assert.equal(g.unhedged_shares, 0, "alles teruggedraaid");
-  assert.equal(g.execution_status, "partially_filled");
-  pmAsks = [{ price: "0.03", size: "800" }];
+  assert.equal(g.execution_status, "settled");
+  assert.ok(Number(g.pnl) < 0, "terugverkopen kost iets");
+  const legs = T("pm_cross_trades").filter((x) => x.group_id === g.group_id);
+  assert.ok(legs.some((l) => l.leg === "unwind" && l.platform === "kalshi"));
+  out.push(`    → teruggedraaid, resultaat $${g.pnl}`);
+  pmEmptyFromCall = Infinity;
 });
 
 await t("Noodstop aan → geen groep", async () => {

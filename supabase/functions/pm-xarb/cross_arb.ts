@@ -9,7 +9,8 @@ import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsByTicker, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook, seriesOf } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
-import { isSportText, runMatching, SPORT_TYPES } from "./xmatch.ts";
+import { isBlockedText, runMatching, SPORT_TYPES } from "./xmatch.ts";
+import { chooseRehedge } from "./xc15.ts";
 
 type S = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const CLOB = "https://clob.polymarket.com";
@@ -164,9 +165,10 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   const { data: pairs } = await db.from("pm_cross_markets").select("*").in("matching_status", statuses)
     .order("updated_at", { ascending: true }).limit(40);
   // geen sport/esports in strategie 3: bestaande sportkoppelingen worden afgewezen
-  const sportIds = (pairs ?? []).filter((p) => SPORT_TYPES.includes(p.market_type) || /GAME-|MATCH-|SPREAD-|TOTAL-/.test(String(p.kalshi_market_id)) || isSportText(String(p.pm_question ?? ""))).map((p) => p.id);
+  const sportIds = (pairs ?? []).filter((p) => SPORT_TYPES.includes(p.market_type) || String(p.market_type ?? "").startsWith("crypto")
+    || /GAME-|MATCH-|SPREAD-|TOTAL-|^KX(BTC|ETH|XRP|DOGE|ZEC|F1)/.test(String(p.kalshi_market_id)) || isBlockedText(`${p.pm_question ?? ""} ${p.kalshi_title ?? ""}`)).map((p) => p.id);
   if (sportIds.length) {
-    await db.from("pm_cross_markets").update({ matching_status: "rejected", reject_category: "different_type", matching_reason: "Sport/esports: strategie 3 handelt geen wedstrijden", updated_at: iso() }).in("id", sportIds);
+    await db.from("pm_cross_markets").update({ matching_status: "rejected", reject_category: "different_type", matching_reason: "Sport of crypto: strategie 5 handelt die niet", updated_at: iso() }).in("id", sportIds);
   }
   pairs?.splice(0, pairs.length, ...pairs.filter((p) => !sportIds.includes(p.id)));
   if (!pairs?.length) return "nog geen gevalideerde koppelingen om te scannen";
@@ -421,102 +423,106 @@ export async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: Ex
     await db.from("pm_cross_opportunities").update({ reasons: [`Goedgekeurd, maar niet uitgevoerd: ${block}`] }).eq("id", x.oppId);
     return block;
   }
-  // de kant met de minste diepte eerst (het risicovolste been eerst afhandelen)
-  const depthA = depthUpTo(st.a.asks, plan.worstA), depthB = depthUpTo(st.b.asks, plan.worstB);
-  const [A, B, limA, limB] = depthA <= depthB ? [st.a, st.b, plan.worstA, plan.worstB] : [st.b, st.a, plan.worstB, plan.worstA];
+  const rules = rulesOf(s);
+  const replan = (aAsks: Level[], bAsks: Level[]) => planPairs({
+    a: aAsks, b: bAsks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined, safety: Number(s.xa_safety_margin),
+    minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi, maxUsd: Number(s.xa_max_group_usd),
+    minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
+  });
+  // 1) bevestigen zoals een echte bot: ±2,5 s later beide orderboeken opnieuw ophalen en opnieuw rekenen.
+  //    Bestaat de kans dan niet meer (vluchtige prijs), dan niets kopen.
+  await sleep(2500);
+  let cA: { asks: Level[]; bids: Level[] }, cB: { asks: Level[]; bids: Level[] };
+  try { [cA, cB] = await Promise.all([freshAsks(st.a), freshAsks(st.b)]); } catch { return "orderboek niet op te halen"; }
+  const plan2 = replan(cA.asks, cB.asks);
+  if (plan2.pairs < Math.max(1, Number(s.xa_min_pairs ?? 1))) {
+    await db.from("pm_cross_opportunities").update({ reasons: ["Kans verdween bij de controle vlak voor het kopen (2e prijscontrole)"] }).eq("id", x.oppId);
+    return "kans verdween bij bevestiging";
+  }
+  const A = st.a, B = st.b, limA = plan2.worstA, limB = plan2.worstB;
   const group = `x${x.oppId}-${Date.now().toString(36)}`;
   const log: { t: string; s: string; note?: string }[] = [];
   const step = async (status: string, patch: Record<string, unknown> = {}, note?: string) => {
     log.push({ t: iso(), s: status, ...(note ? { note } : {}) });
     await db.from("pm_cross_execution").update({ execution_status: status, log, updated_at: iso(), ...patch }).eq("group_id", group);
   };
-
-  // detected → validated (unieke index voorkomt een tweede lopende groep voor dezelfde kans)
   const { error } = await db.from("pm_cross_execution").insert({
-    group_id: group, opportunity_id: x.oppId, cross_market_id: x.st.internal ? null : x.pair.id, mode: "paper", // altijd paper; experimenteel kan ook in de database nooit live
+    group_id: group, opportunity_id: x.oppId, cross_market_id: x.st.internal ? null : x.pair.id, mode: "paper", // altijd paper
     track: x.track, risk_label: exp ? RISK_LABEL : null,
-    execution_status: "detected", leg_a_platform: A.platform, leg_b_platform: B.platform, planned_pairs: plan.pairs,
+    execution_status: "detected", leg_a_platform: A.platform, leg_b_platform: B.platform, planned_pairs: plan2.pairs,
     log: [{ t: iso(), s: "detected" }],
   });
   if (error) return `al een lopende groep (${error.message.slice(0, 60)})`;
-  await step("validated"); await step("ready");
+  await step("validated", {}, "bevestigd met verse orderboeken"); await step("ready");
   await db.from("pm_cross_opportunities").update({ status: "acted" }).eq("id", x.oppId);
-  await agent.log("xarb", `Simuleert uitvoering: eerst ${SIDE_NL(A)} (${plan.pairs} aandelen, limiet ${cents(limA)}), daarna ${SIDE_NL(B)}.`);
 
-  // ---- kant A (IOC tegen het orderboek van deze ronde)
-  await step("leg_a_pending", { leg_a_status: "pending" });
-  const fa = simulateIOC(A.asks, plan.pairs, limA, A.fee);
-  await db.from("pm_cross_trades").insert({
-    group_id: group, opportunity_id: x.oppId, track: x.track, leg: "a", platform: A.platform, market_id: A.marketId, side: A.side,
-    entry_price: r4(fa.avg), limit_price: limA, requested_shares: plan.pairs, shares: fa.filled, stake: r2(fa.cost), fees: r4(fa.fees),
-    fill_status: fa.filled === 0 ? "failed" : fa.filled < plan.pairs ? "partial" : "filled", status: fa.filled ? "open" : "closed",
+  // 2) BEIDE orders TEGELIJK versturen (IOC met vaste limiet) en vullen tegen de orderboeken zoals die op dat moment zijn
+  await step("leg_a_pending", { leg_a_status: "pending", leg_b_status: "pending" }, "beide orders tegelijk verstuurd");
+  const t0 = Date.now();
+  const [nA, nB] = await Promise.all([freshAsks(A).catch(() => ({ asks: [] as Level[], bids: cA.bids })), freshAsks(B).catch(() => ({ asks: [] as Level[], bids: cB.bids }))]);
+  const ms = Date.now() - t0;
+  const fa = simulateIOC(nA.asks, plan2.pairs, limA, A.fee), fb = simulateIOC(nB.asks, plan2.pairs, limB, B.fee);
+  const row = (leg: "a" | "b" | "unwind", L: Leg, f: { filled: number; avg: number; cost: number; fees: number }, lim: number | null, req: number, action: "buy" | "sell" = "buy") => ({
+    group_id: group, opportunity_id: x.oppId, track: x.track, leg, platform: L.platform, market_id: L.marketId, side: L.side, action,
+    entry_price: r4(f.avg), limit_price: lim, requested_shares: req, shares: f.filled, stake: r2(f.cost), fees: r4(f.fees),
+    fill_status: f.filled === 0 ? "failed" : f.filled < req ? "partial" : "filled", status: action === "sell" ? "closed" : f.filled ? "open" : "closed",
   });
-  if (fa.filled === 0) {
-    await step("failed", { leg_a_status: "failed", error_message: "Kant A niet gevuld (prijs weg)", total_cost: 0, total_fees: 0, expected_payout: 0, pnl: 0 });
-    await agent.log("xarb", "Uitvoering mislukt: kant A werd niet gevuld. Geen positie, geen risico.");
+  await db.from("pm_cross_trades").insert([row("a", A, fa, limA, plan2.pairs), row("b", B, fb, limB, plan2.pairs)]);
+  if (fa.filled === 0 && fb.filled === 0) {
+    await step("failed", { leg_a_status: "failed", leg_b_status: "failed", error_message: "Beide orders niet gevuld (prijs was al weg) — niets gekocht", total_cost: 0, total_fees: 0, expected_payout: 0, pnl: 0 });
+    await agent.log("xarb", "Beide orders tegelijk verstuurd, maar geen van beide gevuld: niets gekocht, geen risico.");
     return "failed";
   }
-  await step("leg_a_filled", { leg_a_status: fa.filled < plan.pairs ? "partial" : "filled" });
 
-  // ---- vertraging, dan kant B met een VERS orderboek (prijzen kunnen intussen bewogen zijn)
-  await sleep(Number(s.xa_sim_delay_ms ?? 1500));
-  await step("leg_b_pending", { leg_b_status: "pending" });
-  let bBook: { asks: Level[]; bids: Level[] };
-  try { bBook = await freshAsks(B); } catch { bBook = { asks: [], bids: [] }; }
-  let fb = simulateIOC(bBook.asks, fa.filled, limB, B.fee);
-  let retries = 0;
-  if (fb.filled < fa.filled) {
-    // herstel 1: nog één poging met de break-even-limiet (paar kost dan max $1 inclusief kosten)
-    retries++;
-    const feeUnitA = fa.fees / Math.max(1, fa.filled);
-    const be = Math.floor((1 - fa.avg - feeUnitA - 0.0175) * 100) / 100; // 0.0175 = max kosten per aandeel (Kalshi bij 50¢)
-    if (be > limB) fb = simulateIOC(bBook.asks, fa.filled, be, B.fee);
-  }
-  await db.from("pm_cross_trades").insert({
-    group_id: group, opportunity_id: x.oppId, track: x.track, leg: "b", platform: B.platform, market_id: B.marketId, side: B.side,
-    entry_price: r4(fb.avg), limit_price: limB, requested_shares: fa.filled, shares: fb.filled, stake: r2(fb.cost), fees: r4(fb.fees),
-    fill_status: fb.filled === 0 ? "failed" : fb.filled < fa.filled ? "partial" : "filled", status: fb.filled ? "open" : "closed",
-  });
-
-  let unhedged = fa.filled - fb.filled, unwindProceeds = 0, unwindFees = 0, status = "hedged";
-  if (unhedged > 0) {
-    // herstel 2: het ongedekte deel van kant A direct terugverkopen tegen de biedingen
-    let aBids: Level[] = [];
-    try { aBids = (await freshAsks(A)).bids; } catch { /* geen data */ }
-    const u = simulateSell(aBids, unhedged, A.fee);
-    if (u.sold > 0) {
-      await db.from("pm_cross_trades").insert({
-        group_id: group, opportunity_id: x.oppId, track: x.track, leg: "unwind", platform: A.platform, market_id: A.marketId, side: A.side,
-        action: "sell", entry_price: r4(u.proceeds / u.sold), requested_shares: unhedged, shares: u.sold, stake: r2(u.proceeds),
-        fees: r4(u.fees), fill_status: u.sold < unhedged ? "partial" : "filled", status: "closed",
-      });
+  // 3) tweede poging bij een overschot: ontbrekende kant alsnog kopen (paar incl. kosten ≤ $1,01) of terugverkopen — de goedkoopste
+  let extraCost = 0, extraFees = 0, unwindProceeds = 0, unwindFees = 0, rhShares = 0, note = "";
+  let holdA = fa.filled, holdB = fb.filled;
+  const pairsFirst = Math.min(fa.filled, fb.filled);
+  const extraA = fa.filled - pairsFirst, extraB = fb.filled - pairsFirst;
+  if (extraA > 0 || extraB > 0) {
+    const [own, other, fOwn, extra] = extraA > 0 ? [A, B, fa, extraA] as const : [B, A, fb, extraB] as const;
+    const t2 = Date.now();
+    const [bo, bt] = await Promise.all([freshAsks(own).catch(() => ({ asks: [] as Level[], bids: [] as Level[] })), freshAsks(other).catch(() => ({ asks: [] as Level[], bids: [] as Level[] }))]);
+    const have = (fOwn.cost + fOwn.fees) / fOwn.filled;
+    const ch = chooseRehedge(extra, have, bt.asks, other.fee, other.minOrder, bo.bids, own.fee);
+    if (ch.h) {
+      rhShares = Math.floor(ch.h.filled + 1e-9);
+      extraCost += ch.h.cost; extraFees += ch.h.fees;
+      if (other === A) holdA += ch.h.filled; else holdB += ch.h.filled;
+      await db.from("pm_cross_trades").insert(row(other === A ? "a" : "b", other, ch.h, ch.lim, extra));
+      note = `tweede poging (${Date.now() - t2} ms): ${rhShares} alsnog gekocht op ${other.platform === "kalshi" ? "Kalshi" : "Polymarket"} à ${cents(ch.h.avg)} (paar incl. kosten ${cents(have + (ch.h.cost + ch.h.fees) / ch.h.filled)})`;
     }
-    unwindProceeds = u.proceeds; unwindFees = u.fees;
-    unhedged = Math.max(0, unhedged - Math.floor(u.sold));
-    status = unhedged > 0 ? "unhedged" : "partially_filled";
+    const rest = extra - rhShares;
+    if (rest > 0) {
+      const u = simulateSell(bo.bids, rest, own.fee);
+      if (u.sold > 0) await db.from("pm_cross_trades").insert(row("unwind", own, { filled: u.sold, avg: u.proceeds / u.sold, cost: u.proceeds, fees: u.fees }, null, rest, "sell"));
+      unwindProceeds = u.proceeds; unwindFees = u.fees;
+      if (own === A) holdA -= u.sold; else holdB -= u.sold;
+      note += `${note ? "; " : ""}${Math.floor(u.sold)} terugverkocht voor ${usd(u.proceeds)}${ch.h ? "" : ` (goedkoper dan alsnog kopen: ${Number.isFinite(ch.hedgeLoss) ? cents(ch.hedgeLoss) + "/paar" : "niet mogelijk ≤ $1,01"})`}`;
+    }
   }
-  const totalCost = fa.cost + fb.cost, totalFees = fa.fees + fb.fees + unwindFees;
-  await step(status, {
-    leg_b_status: fb.filled === 0 ? "failed" : fb.filled < fa.filled ? "partial" : "filled",
-    hedged_pairs: fb.filled, unhedged_shares: unhedged, unhedged_platform: unhedged ? A.platform : null,
-    total_cost: r2(totalCost), total_fees: r4(totalFees), expected_payout: r2(fb.filled + unwindProceeds), retry_count: retries,
-    error_message: status === "hedged" ? null : status === "unhedged"
-      ? `${unhedged} aandelen ${SIDE_NL(A)} ongedekt: open risico tot de uitslag`
-      : `Kant B maar deels gevuld; ${fa.filled - fb.filled} aandelen van kant A teruggedraaid`,
-  });
-  const expNet = fb.filled + unwindProceeds - totalCost - totalFees;
-  const msg = status === "hedged"
-    ? `Nep-arbitrage afgedekt: ${fb.filled} paren, investering ${usd(totalCost + totalFees)}, verwachte uitbetaling ${usd(fb.filled)} → verwacht netto ${usd(expNet)} (nog niet gerealiseerd).`
-    : status === "partially_filled"
-    ? `Nep-arbitrage deels gelukt: ${fb.filled} paren afgedekt, rest van kant A teruggedraaid. Verwacht netto ${usd(expNet)}.`
-    : `LET OP: ${unhedged} aandelen ${SIDE_NL(A)} ongedekt (kant B kon niet veilig worden gekocht). Dit is een open risico.`;
-  await agent.log(status === "unhedged" ? "error" : "trade", (exp ? "🧪 EXPERIMENTEEL (niet gegarandeerd) — " : "") + msg);
+  const hedged = Math.floor(Math.min(holdA, holdB) + 1e-9);
+  const unhedged = Math.round(Math.abs(holdA - holdB));
+  const status = unhedged > 0 ? "unhedged" : hedged === 0 ? "failed" : hedged < plan2.pairs || extraA + extraB > 0 ? "partially_filled" : "hedged";
+  const totalCost = fa.cost + fb.cost + extraCost, totalFees = fa.fees + fb.fees + extraFees + unwindFees;
+  const expNet = hedged + unwindProceeds - totalCost - totalFees;
+  await step(status === "failed" && unwindProceeds > 0 ? "settled" : status, {
+    leg_a_status: fa.filled === 0 ? "failed" : fa.filled < plan2.pairs ? "partial" : "filled",
+    leg_b_status: fb.filled === 0 ? "failed" : fb.filled < plan2.pairs ? "partial" : "filled",
+    hedged_pairs: hedged, unhedged_shares: unhedged, unhedged_platform: unhedged ? (holdA > holdB ? A.platform : B.platform) : null,
+    total_cost: r2(totalCost), total_fees: r4(totalFees), expected_payout: r2(hedged + unwindProceeds), retry_count: rhShares ? 1 : 0,
+    ...(status === "failed" && unwindProceeds > 0 ? { pnl: r2(unwindProceeds - totalCost - totalFees), settled_at: iso() } : {}),
+    error_message: note ? `Beide tegelijk verstuurd (${ms} ms); ${note}` : null,
+  }, `beide orders tegelijk (${ms} ms)${note ? "; " + note : ""}`);
+  const msg = hedged
+    ? `Nep-arbitrage: ${hedged} paren (beide orders tegelijk verstuurd), investering ${usd(totalCost + totalFees)}, verwacht netto ${usd(expNet)}${note ? ` — ${note}` : ""}.`
+    : `Geen paar gelukt; overschot teruggedraaid (${usd(unwindProceeds - totalCost - totalFees)}).`;
+  await agent.log(unhedged ? "error" : "trade", (exp ? "🧪 EXPERIMENTEEL (niet gegarandeerd) — " : "") + msg);
   await notify(db, !!s.telegram_enabled,
-    (exp ? `🧪 <b>EXPERIMENTEEL</b> — ⚠️ uitzonderingsregels verschillen, géén gegarandeerde arbitrage\n` : "") +
-    `🔀 <b>Cross-platform nep-arbitrage</b> (${status === "hedged" ? "afgedekt" : status === "partially_filled" ? "deels" : "⚠️ ongedekt"})\n` +
-    `${esc(short(String(x.pair.pm_question ?? ""), 90))}\n` +
+    (exp ? `🧪 <b>EXPERIMENTEEL</b> — uitzonderingsregels verschillen\n` : "") +
+    `🔀 <b>Strategie 5 nep-arbitrage</b>\n${esc(short(String(x.pair.pm_question ?? ""), 90))}\n` +
     `• ${esc(SIDE_NL(A))}: ${fa.filled} @ ${cents(fa.avg)}\n• ${esc(SIDE_NL(B))}: ${fb.filled} @ ${cents(fb.avg)}\n` +
-    `Kosten ${usd(totalFees)} · verwacht netto <b>${usd(expNet)}</b> (pas zeker na de uitslag)`);
+    (note ? `${esc(note)}\n` : "") + `Kosten ${usd(totalFees)} · verwacht netto <b>${usd(expNet)}</b>`);
   return "executed";
 }
 
