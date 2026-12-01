@@ -1,6 +1,6 @@
 // Strategie 6: Polymarket US ↔ Kalshi 15 min. Uitvoeren: npx tsx tests/xu15.test.ts
 import assert from "node:assert/strict";
-import { usEventSlug, usMarketSlugGuess, usSides, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
+import { usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { auditXc, type Fill, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { bankersCent, type FeeModel, type Level, simulateIOC, simulateSell } from "../supabase/functions/pm-xarb/xmath.ts";
 
@@ -48,6 +48,21 @@ t("Plan: DOWN US 45¢ + YES Kalshi 50¢ = 95¢ → winst na kosten", () => {
 });
 t("Plan: 49¢ + 50¢ = 99¢ → geen trade (boven 97¢)", () => {
   assert.equal(planCombo({ pm: L([0.49, 40]), k: L([0.5, 40]), pmFee: US, kFee: KF }, xuCfg({}), 30, 1).pairs, 0);
+});
+t("Korting Polymarket US: 70% tot en met 31 december, daarna vol tarief", () => {
+  const s = { xu15_pm_theta: 0.0695, xu15_pm_rebate: 0.7, xu15_pm_rebate_until: "2027-01-01T05:00:00Z" };
+  assert.equal(usTheta(s, undefined, Date.parse("2026-12-20T12:00:00Z")), 0.02085);
+  assert.equal(usTheta(s, undefined, Date.parse("2027-01-02T00:00:00Z")), 0.0695);
+  assert.equal(usTheta({ xu15_pm_theta: 0.0695 }), 0.0695);
+  // met korting: 100 × 50¢ → 0,02085 × 25 = 0,52 → $0,52
+  assert.equal(simulateIOC(L([0.5, 100]), 100, 0.5, { kind: "pmus", theta: 0.02085 }).fees, 0.52);
+});
+t("Paar van 97¢ (UP 20¢ + NO 77¢): met korting en minimum 0,5¢ → kopen", () => {
+  const cfg = { ...xuCfg({ xu15_pm_rebate: 0.7, xu15_pm_rebate_until: "2099-01-01" }), minNet: 0.005, minRoi: 0.005 };
+  const p = planCombo({ pm: L([0.2, 60]), k: L([0.77, 60]), pmFee: { kind: "pmus", theta: cfg.theta }, kFee: KF }, cfg, 20, 1);
+  assert.ok(p.pairs > 0, `paren ${p.pairs}`);
+  const p0 = planCombo({ pm: L([0.2, 60]), k: L([0.77, 60]), pmFee: US, kFee: KF }, { ...xuCfg({}), minNet: 0.01 }, 20, 1);
+  assert.equal(p0.pairs, 0, "zonder korting en met 1¢ minimum: niet kopen");
 });
 t("Regelcontrole rekent Polymarket US-kosten goed na", () => {
   const f: Fill = {

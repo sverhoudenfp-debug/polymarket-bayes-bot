@@ -64,6 +64,7 @@ export const FIELDS: Record<string, Field> = {
   xu15_entry_after_sec: { type: "int", min: 0, max: 300 },
   xu15_stop_before_end_sec: { type: "int", min: 30, max: 600 },
   xu15_pm_theta: { type: "num", min: 0, max: 0.2 },
+  xu15_pm_rebate: { type: "num", min: 0, max: 1 },
   xus_enabled: { type: "bool" },
   xus_kill_switch: { type: "bool" },
   xus_bankroll: { type: "num", min: 10, max: 1000000 },

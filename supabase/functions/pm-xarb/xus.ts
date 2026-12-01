@@ -18,7 +18,7 @@ import { short } from "./agent.ts";
 import { kalshiBook, kalshiBooks, kalshiEventMarkets, kalshiFeeModel, kalshiMarket, kalshiSeries, type KBook } from "./kalshi.ts";
 import { bankersCent, type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 import { chooseRehedge, levelsUsed, type Rehedge, REHEDGE_CAP } from "./xc15.ts";
-import { fresh, usBooks, usResult, type PBook } from "./xu15.ts";
+import { fresh, usBooks, usResult, usTheta, type PBook } from "./xu15.ts";
 
 // deno-lint-ignore no-explicit-any
 type S = Record<string, any>;
@@ -33,7 +33,7 @@ const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT
 export const xusCfg = (s: S) => ({
   maxCombined: Number(s.xus_max_combined ?? 0.97), minNet: Number(s.xus_min_net_per_pair ?? 0.01), minRoi: Number(s.xus_min_roi ?? 0.01),
   safety: Number(s.xus_safety_margin ?? 0.005), maxUsd: Number(s.xus_max_usd_per_group ?? 20), maxHours: Number(s.xus_max_hours ?? 48),
-  theta: Number(s.xus_pm_theta ?? s.xu15_pm_theta ?? 0.0695), stopBeforeSec: Number(s.xus_stop_before_sec ?? 60),
+  theta: usTheta(s, s.xus_pm_theta ?? s.xu15_pm_theta), stopBeforeSec: Number(s.xus_stop_before_sec ?? 60),
   maxOpen: Number(s.xus_max_open_groups ?? 8), maxPerPair: Number(s.xus_max_groups_per_pair ?? 2), maxSlippage: 0.03,
   bankroll: Number(s.xus_bankroll ?? 100), resetAt: String(s.xus_reset_at ?? "1970-01-01"),
 });

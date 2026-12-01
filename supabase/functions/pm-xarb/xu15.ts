@@ -36,11 +36,23 @@ const r5 = (x: number) => Math.round(x * 1e5) / 1e5;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" }) + " ET";
 
+/**
+ * Kostenfactor Polymarket US die nu geldt. Bots (API) krijgen tijdelijk korting op de kosten
+ * (standaard 70% tot en met 31-12-2026). Na die datum telt automatisch weer het volle tarief.
+ */
+export function usTheta(s: S, base: unknown = s.xu15_pm_theta, now = Date.now()): number {
+  const t = Number(base ?? 0.0695);
+  const reb = Math.min(1, Math.max(0, Number(s.xu15_pm_rebate ?? 0)));
+  const until = Date.parse(String(s.xu15_pm_rebate_until ?? ""));
+  const on = reb > 0 && Number.isFinite(until) && now < until;
+  return Math.round(t * (on ? 1 - reb : 1) * 1e6) / 1e6;
+}
+
 export const xuCfg = (s: S): XcCfg & { theta: number } => ({
   maxCombined: Number(s.xu15_max_combined ?? 0.97), minNet: Number(s.xu15_min_net_per_pair ?? 0.01), minRoi: Number(s.xu15_min_roi ?? 0.01),
   safety: Number(s.xu15_safety_margin ?? 0.005), maxUsd: Number(s.xu15_max_usd_per_round ?? 30), maxFills: Number(s.xu15_max_fills ?? 3),
   maxGapPct: 0, entryAfter: Number(s.xu15_entry_after_sec ?? 15) * 1000,
-  stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, maxSlippage: 0.03, theta: Number(s.xu15_pm_theta ?? 0.0695),
+  stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, maxSlippage: 0.03, theta: usTheta(s),
 });
 
 /** Event-slug op Polymarket US: <munt>-updown-15m-<JJJJ-MM-DD>-<UUMM>z (starttijd in UTC). */
@@ -187,6 +199,8 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         if (!r || !pm || !k) continue;
         const patch: S = {};
         if (r.k_fee_multiplier === null && k.mult !== null) patch.k_fee_multiplier = k.mult;
+        // kostenfactor kan wijzigen (korting aan/uit); alleen bijwerken zolang er in deze ronde nog niets gekocht is
+        if (Number(r.pm_fee_rate) !== c.theta && !(r.fills ?? []).length) patch.pm_fee_rate = c.theta;
         if (!r.k_ticker || r.note === "markt niet gevonden op Polymarket US") Object.assign(patch, { pm_slug: pm.slug, k_ticker: k.ticker, k_open: k.open, k_close: k.close, status: r.status === "no_trade" ? "watching" : r.status, note: null });
         // zelfde index, zelfde regel → de startprijs is op beide platforms dezelfde (Kalshi toont hem als "Target Price")
         if (r.k_target === null && k.target !== null) Object.assign(patch, { k_target: k.target, pm_open_price: k.target });
