@@ -74,5 +74,21 @@ async function probeGet(u: string): Promise<string> {
   const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/"];
   if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
   const r = await fetch(u, { headers: { accept: "application/json" } });
-  return `${r.status} ${(await r.text()).slice(0, 3800)}`;
+  const txt = await r.text();
+  // compacte samenvatting van lijsten (events/markets), anders ruwe tekst
+  try {
+    const j = JSON.parse(txt);
+    // deno-lint-ignore no-explicit-any
+    const list: any[] | null = Array.isArray(j?.events) ? j.events : Array.isArray(j?.markets) ? j.markets : null;
+    if (list) {
+      const keys = Object.keys(j).filter((k) => k !== "events" && k !== "markets").map((k) => `${k}=${JSON.stringify(j[k]).slice(0, 60)}`).join(" ");
+      return `${r.status} n=${list.length} ${keys}\n` + list.map((e) =>
+        [e.slug, e.title ?? e.question, e.category, e.seriesSlug ?? "", e.startDate ?? e.startTime, e.endDate, e.marketType ?? "",
+          // deno-lint-ignore no-explicit-any
+          (e.markets ?? []).length ? `m:${(e.markets as any[]).map((m) => m.slug).slice(0, 3).join(",")}` : "",
+          // deno-lint-ignore no-explicit-any
+          (e.marketSides ?? []).map((x: any) => `${x.description}@${x.price}`).join("/")].join(" | ")).join("\n").slice(0, 3800);
+    }
+  } catch { /* geen json */ }
+  return `${r.status} ${txt.slice(0, 3800)}`;
 }
