@@ -712,10 +712,10 @@ html { overflow-anchor: auto; }
   .xc-ref { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
   .xc-ref b { font-size: 12px; }
 }
-.s-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.s-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .s-tab .s-short { display: none; }
 @media (max-width: 1250px) { .s-tab .s-d { display: none; } }
-@media (max-width: 900px) { .s-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); } .s-tab .s-long { display: none; } .s-tab .s-short { display: inline; } .s-tab .s-b { font-size: 12px; } }
+@media (max-width: 900px) { .s-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); } .s-tab .s-long { display: none; } .s-tab .s-short { display: inline; } .s-tab .s-b { font-size: 12px; } }
 
 /* =====================================================================  LIVE-GRAFIEK (gedeeld) */
 .lc { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(180deg, var(--bg-2), #090b0e); padding: 6px 8px 2px; }

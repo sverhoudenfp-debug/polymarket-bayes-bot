@@ -15,7 +15,7 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-export type Sid = "5m" | "15m" | "xa" | "xc";
+export type Sid = "5m" | "15m" | "xa" | "xc" | "xu";
 export type Init = {
   sel: Sid;
   updown: Stats[]; xa: XaStats | null;
@@ -23,6 +23,7 @@ export type Init = {
   rounds5: Round[]; rounds15: Round[]; astats: AssetStat[];
   cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number };
   xc: XcStats | null; xcCfg: XcCfg; xcRounds: XRound[];
+  xu: XcStats | null; xuCfg: XcCfg; xuRounds: XRound[];
 };
 
 const META: Record<Sid, { n: string; t: string; m: string; d: string; c: string }> = {
@@ -30,6 +31,7 @@ const META: Record<Sid, { n: string; t: string; m: string; d: string; c: string 
   "15m": { n: "2", t: "Up/Down 15 min", m: "15 min", d: "zelfde regels, rondes van 15 minuten", c: "#a58bff" },
   xa: { n: "5", t: "Alle markten", m: "Alle mkt", d: "Polymarket ↔ Kalshi · geen sport/crypto · ≤ 97¢", c: "#22d37a" },
   xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", d: "Up/Down PM ↔ Kalshi · 7 munten · ≥ 1¢ winst na kosten", c: "#f5b83d" },
+  xu: { n: "6", t: "PM US 15 min", m: "PM US", d: "Up/Down Polymarket US ↔ Kalshi · zelfde bron · ≥ 1¢ winst na kosten", c: "#ff7ab6" },
 };
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
 
@@ -38,13 +40,15 @@ export default function Workspace(init: Init) {
   const [updown, setUpdown] = useState(init.updown);
   const [xa, setXa] = useState(init.xa);
   const [xc, setXc] = useState(init.xc);
+  const [xu, setXu] = useState(init.xu);
 
   useEffect(() => {
     const t = setInterval(async () => {
-      const [u, x, c] = await Promise.all([get<Stats[]>("pm_updown_stats?select=*"), get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*")]);
+      const [u, x, c, v] = await Promise.all([get<Stats[]>("pm_updown_stats?select=*"), get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*"), get<XcStats[]>("pm_xu15_stats?select=*")]);
       if (u) setUpdown(u);
       if (x?.[0]) setXa(x[0]);
       if (c?.[0]) setXc(c[0]);
+      if (v?.[0]) setXu(v[0]);
     }, 8000);
     return () => clearInterval(t);
   }, []);
@@ -55,7 +59,7 @@ export default function Workspace(init: Init) {
   };
   const st = (tf: "5m" | "15m") => updown.find((u) => u.tf === tf) ?? null;
   const bal = (s: Sid) => {
-    const r = s === "xa" ? xa : s === "xc" ? xc : st(s);
+    const r = s === "xa" ? xa : s === "xc" ? xc : s === "xu" ? xu : st(s);
     const b = Number(r?.balance ?? r?.bankroll ?? 1000), start = Number(r?.bankroll ?? 1000);
     return { b, d: b - start };
   };
@@ -64,8 +68,8 @@ export default function Workspace(init: Init) {
     <>
       <header className="w-top">
         <div className="w-brand">
-          <span className="w-logo">4×</span>
-          <div><div className="w-title">Trading bots</div><div className="w-sub">4 strategieën, elk met $1.000 testsaldo</div></div>
+          <span className="w-logo">5×</span>
+          <div><div className="w-title">Trading bots</div><div className="w-sub">5 strategieën, elk met $1.000 testsaldo</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER</span>
@@ -74,7 +78,7 @@ export default function Workspace(init: Init) {
       </header>
       <main className="w-shell">
         <nav className="s-tabs" aria-label="Kies strategie">
-          {(["5m", "15m", "xc", "xa"] as Sid[]).map((s) => {
+          {(["5m", "15m", "xc", "xa", "xu"] as Sid[]).map((s) => {
             const m = META[s], { b, d } = bal(s);
             return (
               <button key={s} className={`s-tab ${sel === s ? "on" : ""}`} onClick={() => pick(s)} aria-pressed={sel === s}>
@@ -90,7 +94,8 @@ export default function Workspace(init: Init) {
         {sel === "15m" ? <LiveBoard key="15m" cfg={init.cfg15} stats={st("15m")} initialRounds={init.rounds15} initialAssetStats={init.astats.filter((a) => a.tf === "15m")} /> : null}
         {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
           init={{ pairs: init.cross.pairs, opps: init.cross.opps, execs: init.cross.execs }} /> : null}
-        {sel === "xc" ? <XcBoard stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
+        {sel === "xc" ? <XcBoard key="xc" stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
+        {sel === "xu" ? <XcBoard key="xu" venue="us" stats={xu} cfg={init.xuCfg} initialRounds={init.xuRounds} /> : null}
         </ToastProvider>
       </main>
     </>

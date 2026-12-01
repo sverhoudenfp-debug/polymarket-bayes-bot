@@ -70,6 +70,21 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 6 — PM US 15 min: Up/Down Polymarket US ↔ Kalshi (alleen paper)",
+    note: "Zelfde werkwijze als strategie 4, maar met Polymarket US. Beide platforms gebruiken exact dezelfde prijsbron (CF Benchmarks, gemiddelde van 60 seconden), dus de uitslag is altijd gelijk.",
+    fields: {
+      xu15_enabled: { label: "Strategie aan", help: "Elke 15 minuten, 4 munten (BTC, ETH, SOL, XRP).", unit: "bool" },
+      xu15_kill_switch: { label: "Noodstop PM US 15 min", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xu15_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
+      xu15_max_combined: { label: "Paar maximaal (vóór kosten)", help: "Polymarket US-prijs + Kalshi-prijs samen. Standaard 97¢.", unit: "cents" },
+      xu15_min_net_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Na kosten van beide platforms en de veiligheidsmarge. Standaard 1¢.", unit: "cents" },
+      xu15_safety_margin: { label: "Veiligheidsmarge per paar", help: "Extra buffer bovenop de kosten. Standaard 0,5¢.", unit: "cents" },
+      xu15_max_usd_per_round: { label: "Max inzet per munt per ronde", help: "Totaal van beide kanten incl. kosten. Standaard $30.", unit: "usd" },
+      xu15_pm_theta: { label: "Kostenfactor Polymarket US (Θ)", help: "Kosten = Θ × aantal × prijs × (1 − prijs). Standaard 0,0695 (tarief voor bots via de API, zonder tijdelijke korting).", unit: "num" },
+      xu15_stop_before_end_sec: { label: "Niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 120 s.", unit: "sec" },
+    },
+  },
+  {
     title: "Algemeen",
     fields: {
       kill_switch: { label: "Algemene noodstop", help: "Aan = de bot opent nergens meer nieuwe posities.", unit: "bool" },

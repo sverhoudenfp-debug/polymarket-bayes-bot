@@ -4,6 +4,7 @@
 //   ?job=xsettle  -> open posities controleren, afwikkelen na de uitslag          (elke 2 min)
 //   ?job=xdaily   -> dagoverzicht via Telegram                                  (dagelijks 14:07 UTC)
 //   ?job=xc15     -> strategie 4: kruis-arbitrage 15 min Polymarket ↔ Kalshi (elke minuut, loopt ±55 s)
+//   ?job=xu15     -> strategie 6: kruis-arbitrage 15 min Polymarket US ↔ Kalshi (elke minuut, loopt ±55 s)
 //   ?job=btc5     -> BTC 5-minuten Up/Down: kopen, wachten op de andere kant, afwikkelen (elke minuut, loopt ±55 s)
 //   ?job=settings -> (POST, met wachtwoord) instellingen aanpassen vanaf het dashboard
 // agent.ts, ai.ts, notify.ts en polymarket.ts zijn kopieën uit pm-bot (elke functie wordt los uitgerold).
@@ -14,10 +15,11 @@ import { jobBtc5 } from "./btc5.ts";
 import { jobXDaily, jobXScan, jobXSettle, jobXSync } from "./cross_arb.ts";
 import { handleSettings } from "./settings.ts";
 import { jobXc15, probeHourly } from "./xc15.ts";
+import { jobXu15 } from "./xu15.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -37,7 +39,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "btc5" || job === "xc15" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "btc5" || job === "xc15" || job === "xu15" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -54,6 +56,7 @@ Deno.serve(async (req) => {
     else if (job === "xscan") msg = await jobXScan(db, s, agent);
     else if (job === "xdaily") msg = await jobXDaily(db, s, agent);
     else if (job === "xc15") msg = await jobXc15(db, s, agent);
+    else if (job === "xu15") msg = await jobXu15(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
     else if (job === "usprobe") msg = (await Promise.all((new URL(req.url).searchParams.get("u") ?? "").split("||").map(async (u) => `## ${u.slice(30)}\n${(await probeGet(u, new URL(req.url).searchParams.get("f") ?? "")).slice(0, 3900 / Math.max(1, (new URL(req.url).searchParams.get("u") ?? "").split("||").length))}`))).join("\n");
     else msg = await jobXSettle(db, s, agent);

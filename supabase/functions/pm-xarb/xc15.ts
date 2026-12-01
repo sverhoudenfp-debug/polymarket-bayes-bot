@@ -19,7 +19,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
 import { kalshiBook, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
-import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
+import { bankersCent, type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
 const CLOB = "https://clob.polymarket.com";
@@ -135,7 +135,8 @@ export const holdings = (f: Fill) => ({
  * haveAllIn = wat de gevulde kant per aandeel kostte incl. kosten; feeRate/mult = kostenformule van de te kopen kant.
  */
 export function rehedgeLimit(haveAllIn: number, fee: FeeModel, cap = REHEDGE_CAP): number {
-  const unit = (p: number) => fee.kind === "kalshi" ? fee.multiplier * fee.rate * p * (1 - p) : fee.kind === "polymarket" ? fee.rate * p * (1 - p) : 0;
+  const unit = (p: number) => fee.kind === "kalshi" ? fee.multiplier * fee.rate * p * (1 - p) : fee.kind === "polymarket" ? fee.rate * p * (1 - p)
+    : fee.kind === "pmus" ? fee.theta * p * (1 - p) : 0;
   let p = Math.min(0.99, Math.floor((cap - haveAllIn) * 1000 + 1e-9) / 1000);
   while (p > 0 && haveAllIn + p + unit(p) > cap + 1e-9) p = r4(p - 0.001);
   return p;
@@ -167,25 +168,30 @@ export function fillPnl(f: Fill, pmWinner: "up" | "down", kResult: "yes" | "no")
 
 export type Check = { rule: string; ok: boolean; detail: string };
 // deno-lint-ignore no-explicit-any
-export function auditXc(r: any): Check[] {
+export function auditXc(r: any, venue: "pm" | "us" = "pm"): Check[] {
   const out: Check[] = [];
   const add = (rule: string, ok: boolean, detail: string) => out.push({ rule, ok, detail });
   const fills: Fill[] = r.fills ?? [];
   add("Zelfde 15-minutenvenster op beide platforms", Date.parse(r.k_open) === Date.parse(r.start_ts) && Date.parse(r.k_close) === Date.parse(r.end_ts),
     `Polymarket ${r.start_ts?.slice(11, 16)}–${r.end_ts?.slice(11, 16)} UTC · Kalshi ${String(r.k_open ?? "?").slice(11, 16)}–${String(r.k_close ?? "?").slice(11, 16)} UTC`);
   const rate = Number(r.pm_fee_rate ?? 0);
+  const PMN = venue === "us" ? "Polymarket US" : "Polymarket";
+  // Polymarket: per niveau op 5 decimalen; Polymarket US: Θ × C × p × (1−p) over de hele order, op centen (bankiersafronding)
+  const pmFeeOf = (lv: Level[]) => venue === "us" ? bankersCent(lv.reduce((a, l) => a + rate * l.size * l.price * (1 - l.price), 0))
+    : lv.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
+  const pmFeeLabel = venue === "us" ? `Kosten ${PMN} (Θ ${rate} × C × p × (1−p), op centen)` : `Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`;
   fills.forEach((f, i) => {
     const n = `#${i + 1}`;
     const sz = (l: Level[]) => l.reduce((a, x) => a + x.size, 0), cs = (l: Level[]) => l.reduce((a, x) => a + x.size * x.price, 0);
     add(`${n} Tegengestelde uitkomsten`, (f.pm_side === "up" && f.k_side === "no") || (f.pm_side === "down" && f.k_side === "yes"), COMBO_NL[f.combo]);
-    add(`${n} Echte orderboekprijzen Polymarket`, Math.abs(sz(f.pm_levels) - f.pm_shares) < 1e-6 && Math.abs(cs(f.pm_levels) - f.pm_cost) < 0.0002,
+    add(`${n} Echte orderboekprijzen ${PMN}`, Math.abs(sz(f.pm_levels) - f.pm_shares) < 1e-6 && Math.abs(cs(f.pm_levels) - f.pm_cost) < 0.0002,
       `${f.pm_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} = $${cs(f.pm_levels).toFixed(4)}`);
     add(`${n} Echte orderboekprijzen Kalshi`, f.k_shares === 0 || (Math.abs(sz(f.k_levels) - f.k_shares) < 1e-6 && Math.abs(cs(f.k_levels) - f.k_cost) < 0.0002),
       `${f.k_levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ") || "niets gevuld"} (vers orderboek${f.simultaneous ? "" : `, ${f.k_delay_ms} ms later`})`);
-    const pmFee = f.pm_levels.reduce((a, l) => a + r5(l.size * rate * l.price * (1 - l.price)), 0);
+    const pmFee = pmFeeOf(f.pm_levels);
     const kM = r.k_fee_multiplier === null || r.k_fee_multiplier === undefined ? 1 : Number(r.k_fee_multiplier);
     const kFee = f.k_levels.reduce((a, l) => a + (takerFee(kFeeOf(kM), l.size, l.price) ?? 0), 0);
-    add(`${n} Kosten Polymarket (${(rate * 100).toFixed(0)}% × p × (1−p))`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(5)}`);
+    add(`${n} ${pmFeeLabel}`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(venue === "us" ? 2 : 5)}`);
     add(`${n} Kosten Kalshi (7% × ${kM} × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
     if (f.simultaneous) add(`${n} Beide orders tegelijk verstuurd`, true, `Polymarket ${f.pm_delay_ms ?? "?"} ms · Kalshi ${f.k_delay_ms} ms (zelfde moment, verse orderboeken)`);
     const ku = f.k_unwind_shares ?? 0, hold = holdings(f), rh = f.rehedge ?? null;
@@ -202,7 +208,7 @@ export function auditXc(r: any): Check[] {
     if (rh) {
       const rate2 = rh.platform === "pm" ? rate : 0;
       const cs2 = rh.levels.reduce((a2, l) => a2 + l.size * l.price, 0), sz2 = rh.levels.reduce((a2, l) => a2 + l.size, 0);
-      const fee2 = rh.platform === "pm" ? rh.levels.reduce((a2, l) => a2 + r5(l.size * rate2 * l.price * (1 - l.price)), 0)
+      const fee2 = rh.platform === "pm" ? (venue === "us" ? pmFeeOf(rh.levels) : rh.levels.reduce((a2, l) => a2 + r5(l.size * rate2 * l.price * (1 - l.price)), 0))
         : rh.levels.reduce((a2, l) => a2 + (takerFee(kFeeOf(r.k_fee_multiplier ?? 1), l.size, l.price) ?? 0), 0);
       add(`${n} Tweede poging: ${rh.platform === "k" ? "Kalshi" : "Polymarket"} alsnog gekocht (echt orderboek, ${rh.delay_ms} ms later)`,
         Math.abs(sz2 - rh.shares) < 1e-6 && Math.abs(cs2 - rh.cost) < 0.0002 && Math.abs(fee2 - rh.fees) < 0.0002,

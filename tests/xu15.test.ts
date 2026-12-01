@@ -1,0 +1,67 @@
+// Strategie 6: Polymarket US ↔ Kalshi 15 min. Uitvoeren: npx tsx tests/xu15.test.ts
+import assert from "node:assert/strict";
+import { usEventSlug, usMarketSlugGuess, usSides, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
+import { auditXc, type Fill, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
+import { bankersCent, type FeeModel, type Level, simulateIOC, simulateSell } from "../supabase/functions/pm-xarb/xmath.ts";
+
+const US: FeeModel = { kind: "pmus", theta: 0.0695 };
+const KF: FeeModel = { kind: "kalshi", rate: 0.07, multiplier: 1 };
+const L = (...xs: [number, number][]): Level[] => xs.map(([price, size]) => ({ price, size }));
+let passed = 0; const out: string[] = [];
+const t = (name: string, fn: () => void) => { try { fn(); passed++; out.push(`✓ ${name}`); } catch (e) { out.push(`✗ ${name}\n    ${(e as Error).message}`); } };
+
+t("Slugs: venster 14:30 UTC op 1 dec", () => {
+  const s = Date.parse("2026-12-01T14:30:00Z");
+  assert.equal(usEventSlug("btc", s), "btc-updown-15m-2026-12-01-1430z");
+  assert.equal(usMarketSlugGuess("btc", s), "cpc-btc-updown-15m-2026-12-01-1430z");
+  assert.equal(usMarketSlugGuess("eth", s), "cpceth-eth-updown-15m-2026-12-01-1430z");
+});
+t("Bankiersafronding op centen (half → even)", () => {
+  assert.equal(bankersCent(0.125), 0.12);
+  assert.equal(bankersCent(0.135), 0.14);
+  assert.equal(bankersCent(1.7375), 1.74);
+  assert.equal(bankersCent(0.0049), 0);
+});
+t("Docs-voorbeelden Polymarket US: 100 × $0,50 → $1,74; 100 × $0,10 → $0,63", () => {
+  assert.equal(simulateIOC(L([0.5, 100]), 100, 0.5, US).fees, 1.74);
+  assert.equal(simulateIOC(L([0.1, 100]), 100, 0.1, US).fees, 0.63);
+});
+t("Kosten over de hele order, niet per niveau afgerond", () => {
+  // 3 niveaus van 10 à 50¢: per niveau 0,17375 → los afgerond 3 × 0,17 = 0,51; over de order 0,52125 → 0,52
+  assert.equal(simulateIOC(L([0.5, 10], [0.5, 10], [0.5, 10]), 30, 0.5, US).fees, 0.52);
+  assert.equal(simulateSell(L([0.5, 10], [0.5, 10], [0.5, 10]), 30, US).fees, 0.52);
+});
+t("Boek omzetten: DOWN kopen = 1 − hoogste Up-bieding", () => {
+  const md = { state: "MARKET_STATE_OPEN", bids: [{ px: { value: "0.5900" }, qty: "92.57" }, { px: { value: "0.5800" }, qty: "634" }],
+    offers: [{ px: { value: "0.6200" }, qty: "1390" }] };
+  const s = usSides(md)!;
+  assert.deepEqual(s.up.asks, [{ price: 0.62, size: 1390 }]);
+  assert.deepEqual(s.down.asks, [{ price: 0.41, size: 92.57 }, { price: 0.42, size: 634 }]);
+  assert.deepEqual(s.down.bids, [{ price: 0.38, size: 1390 }]);
+  assert.equal(usSides({ ...md, state: "MARKET_STATE_EXPIRED" }), null);
+});
+t("Plan: DOWN US 45¢ + YES Kalshi 50¢ = 95¢ → winst na kosten", () => {
+  const p = planCombo({ pm: L([0.45, 40]), k: L([0.5, 40]), pmFee: US, kFee: KF }, xuCfg({}), 30, 1);
+  assert.ok(p.pairs > 0 && p.net > 0, `paren ${p.pairs}, netto ${p.net}`);
+});
+t("Plan: 49¢ + 50¢ = 99¢ → geen trade (boven 97¢)", () => {
+  assert.equal(planCombo({ pm: L([0.49, 40]), k: L([0.5, 40]), pmFee: US, kFee: KF }, xuCfg({}), 30, 1).pairs, 0);
+});
+t("Regelcontrole rekent Polymarket US-kosten goed na", () => {
+  const f: Fill = {
+    at: "", combo: "pm_down_k_yes", pairs: 30, pairs_first: 30, rehedge: null, pm_side: "down", k_side: "yes",
+    pm_shares: 30, pm_avg: 0.45, pm_cost: 13.5, pm_fees: 0.52, pm_levels: L([0.45, 30]),
+    k_shares: 30, k_avg: 0.5, k_cost: 15, k_fees: 0.53, k_levels: L([0.5, 30]),
+    unwind_shares: 0, unwind_proceeds: 0, unwind_fees: 0, combined: 0.95, net_expected: 0,
+    limits: { max_combined: 0.97, min_net: 0.01, safety: 0.005 }, book_pm: [], book_k: [], k_delay_ms: 0, gap_zone: 0, simultaneous: true,
+  };
+  // 0,0695 × 30 × 0,45 × 0,55 = 0,5160… → $0,52
+  const a = auditXc({ start_ts: "2026-12-01T14:30:00Z", end_ts: "2026-12-01T14:45:00Z", k_open: "2026-12-01T14:30:00Z", k_close: "2026-12-01T14:45:00Z",
+    pm_fee_rate: 0.0695, k_fee_multiplier: 1, fills: [f] }, "us");
+  const bad = a.filter((x) => !x.ok);
+  assert.equal(bad.length, 0, bad.map((x) => `${x.rule}: ${x.detail}`).join("; "));
+});
+
+console.log(out.join("\n"));
+console.log(`\n${passed}/${out.length} geslaagd`);
+if (passed !== out.length) process.exit(1);

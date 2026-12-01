@@ -11,7 +11,21 @@ export type FeeModel =
   | { kind: "none"; label: string }
   | { kind: "polymarket"; rate: number; exponent: number }
   | { kind: "kalshi"; rate: number; multiplier: number }
+  // Polymarket US (docs.polymarket.us/fees): fee = Θ × C × p × (1 − p) per order, op hele centen (bankiersafronding)
+  | { kind: "pmus"; theta: number }
   | { kind: "unknown"; reason: string };
+
+/** Afronden op hele centen, "round half to even" (bankiersafronding), zoals Polymarket US. */
+export function bankersCent(x: number): number {
+  const v = Math.round(x * 1e8) / 1e6; // in centen, ruis weg
+  const f = Math.floor(v), d = v - f;
+  const c = Math.abs(d - 0.5) < 1e-9 ? (f % 2 === 0 ? f : f + 1) : Math.round(v);
+  return c / 100;
+}
+/** Kosten van één hele order (alle niveaus samen) voor Polymarket US; andere platforms ongewijzigd. */
+export function orderFeeTotal(model: FeeModel, fees: number): number {
+  return model.kind === "pmus" ? bankersCent(fees) : fees;
+}
 
 const r5 = (x: number) => Math.round(x * 1e5) / 1e5;
 const ceilCent = (x: number) => Math.ceil(x * 100 - 1e-9) / 100;
@@ -32,6 +46,8 @@ export function takerFee(model: FeeModel, shares: number, price: number): number
       return r5(shares * model.rate * price * (1 - price));
     case "kalshi":
       return ceilCent(model.multiplier * model.rate * shares * price * (1 - price));
+    case "pmus": // exact; afronding gebeurt over de hele order (orderFeeTotal)
+      return Math.round(model.theta * shares * price * (1 - price) * 1e8) / 1e8;
   }
 }
 
@@ -42,6 +58,7 @@ function unitFee(model: FeeModel, price: number): number | null {
     case "unknown": return null;
     case "polymarket": return model.exponent === 1 ? model.rate * price * (1 - price) : null;
     case "kalshi": return model.multiplier * model.rate * price * (1 - price);
+    case "pmus": return model.theta * price * (1 - price);
   }
 }
 
@@ -60,6 +77,7 @@ export function takeFromBook(levels: Level[], qty: number, fee: FeeModel) {
     filled += q;
     left -= q;
   }
+  fees = orderFeeTotal(fee, fees);
   return { filled, cost, fees, worst, avg: filled ? cost / filled : 0, feesKnown };
 }
 
@@ -217,7 +235,7 @@ export function simulateSell(bids: Level[], qty: number, fee: FeeModel) {
     fees += takerFee(fee, q, l.price) ?? 0;
     sold += q; left -= q;
   }
-  return { sold, proceeds, fees };
+  return { sold, proceeds, fees: orderFeeTotal(fee, fees) };
 }
 
 /** Uitbetaling per kant na de uitslag: wint de gekochte kant, dan $1 per aandeel. */
