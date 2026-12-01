@@ -355,7 +355,7 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1", color: "#5f6b78", align: "start" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
-      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true }],
+      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span></>,
       legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
     }} />
