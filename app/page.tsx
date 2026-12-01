@@ -47,6 +47,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
       xcCfg={{ maxCombined: Number(s.xc15_max_combined ?? 0.97), minNet: Number(s.xc15_min_net_per_pair ?? 0.01), safety: Number(s.xc15_safety_margin ?? 0.005),
         maxUsd: Number(s.xc15_max_usd_per_round ?? 30), maxGapPct: Number(s.xc15_max_ref_gap_pct ?? 0.0003), entryAfter: Number(s.xc15_entry_after_sec ?? 15) * 1000,
         stopBefore: Number(s.xc15_stop_before_end_sec ?? 60) * 1000, enabled: s.xc15_enabled !== false && !s.xc15_kill_switch && !s.kill_switch, resetAt: resetXc }}
-      cross={{ pairs, opps, execs, maxCombined: Number(s.xa_max_combined ?? 0.99), minProfit: Number(s.xa_min_profit_per_pair ?? 0.005), minRoi: Number(s.xa_min_roi ?? 0.005), enabled: !!s.xa_enabled && !s.xa_kill_switch && !s.kill_switch }} />
+      cross={{ pairs, opps, execs, maxCombined: Number(s.xa_max_combined ?? 0.99), minProfit: Number(s.xa_min_profit_per_pair ?? 0.005), minRoi: Number(s.xa_min_roi ?? 0.005), enabled: !!s.xa_enabled && !s.xa_kill_switch && !s.kill_switch, maxHours: Number(s.xa_max_hours_to_close ?? 48) }} />
   );
 }

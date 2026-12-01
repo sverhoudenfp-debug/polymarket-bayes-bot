@@ -61,8 +61,8 @@ const EXEC: Record<string, [string, string]> = {
 const PAIRS_Q = "pm_cross_markets?select=id,pm_question,kalshi_title,kalshi_market_id,polymarket_market_id,matching_status,market_type,best_combined,price_at,pm_end,kalshi_close"
   + "&matching_status=in.(approved,ai_checked,experimental)&order=best_combined.asc.nullslast&limit=80";
 
-export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enabled, init }: {
-  stats: XaStats | null; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean;
+export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enabled, init, maxHours = 48 }: {
+  stats: XaStats | null; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number;
   init: { pairs: XPair[]; opps: XOpp[]; execs: XExec[] };
 }) {
   const [pairs, setPairs] = useState(init.pairs);
@@ -98,14 +98,16 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
   const s = stats ?? ({} as XaStats);
   const bank = N(s.bankroll ?? 1000);
   const pairById = new Map(pairs.map((p) => [p.id, p]));
-  const lastScan = pairs.reduce((m, p) => Math.max(m, p.price_at ? Date.parse(p.price_at) : 0), 0);
+  const soon = (p: XPair) => { const e = Date.parse(p.pm_end ?? ""); return Number.isFinite(e) && e <= now + maxHours * 3600_000; };
+  const active = pairs.filter(soon), later = pairs.filter((p) => !soon(p));
+  const lastScan = active.reduce((m, p) => Math.max(m, p.price_at ? Date.parse(p.price_at) : 0), 0);
   const live = enabled && lastScan > 0 && now - lastScan < 10 * 60_000;
   const winRate = N(s.settled) ? Math.round((N(s.wins) / N(s.settled)) * 100) : null;
   const facts = [
     { l: "Verwacht (open)", v: usd(N(s.expected_open), true), c: cls(N(s.expected_open)) },
     { l: "Open trades", v: String(s.open_groups ?? 0) },
     { l: "Winst / verlies", v: `${s.wins ?? 0} / ${s.losses ?? 0}${winRate !== null ? ` (${winRate}%)` : ""}` },
-    { l: "Gevolgde paren", v: String(N(s.pairs_strict) + N(s.pairs_experimental)) },
+    { l: `Gevolgd (sluit < ${maxHours} u)`, v: `${active.length} · later ${later.length}` },
     { l: "Goede kansen", v: `${s.opportunities_ok ?? 0} van ${s.opportunities_seen ?? 0}` },
     { l: "Beste paar 24 uur", v: ct(s.best_combined_24h), c: s.best_combined_24h !== null && N(s.best_combined_24h) <= maxCombined ? "pos" : "" },
   ];
@@ -118,21 +120,22 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
-        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· controleert ±elke 2 seconden de prijzen, alleen markten die binnen 48 uur sluiten</span></span>
+        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· ±elke 2 s, alleen markten die binnen {maxHours} uur sluiten</span></span>
         <span />
         <span className="muted small">{s.candidates ?? 0} in de wachtrij</span>
       </div>
 
       <section className="x-grid">
         <div className="w-card">
-          <div className="c-head"><span>Gevolgde paren — prijs nu</span><span className="muted small">goedkoopste eerst · lijn = {ct(maxCombined)}</span></div>
+          <div className="c-head"><span>Gevolgde paren — prijs nu ({active.length})</span><span className="muted small">goedkoopste eerst · lijn = {ct(maxCombined)}</span></div>
           <ul className="x-list">
-            {pairs.map((p) => {
+            {[...active, ...later].map((p) => {
+              const isLater = !soon(p);
               const c = p.best_combined === null ? null : Number(p.best_combined);
               const ok = c !== null && c <= maxCombined + 1e-9;
               const lo = 0.9, hi = 1.1, pos = (v: number) => Math.max(2, Math.min(100, ((v - lo) / (hi - lo)) * 100));
               return (
-                <li key={p.id} className="x-item">
+                <li key={p.id} className="x-item" style={isLater ? { opacity: 0.45 } : undefined}>
                   <div className="x-q">{p.pm_question ?? p.polymarket_market_id} <div className="muted">Kalshi: {p.kalshi_title ?? p.kalshi_market_id}</div></div>
                   {c !== null ? <div className="x-bar"><i className={ok ? "ok" : ""} style={{ width: `${pos(c)}%` }} /><em style={{ left: `${pos(maxCombined)}%` }} /></div> : null}
                   <div className="x-meta">

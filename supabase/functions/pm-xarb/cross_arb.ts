@@ -344,12 +344,14 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
   const prevBy = new Map((prev ?? []).map((o) => [o.key as string, o]));
 
   let approved = 0, executed = 0, expApproved = 0;
+  const bestBy = new Map<number, number>();
   for (const { pair, st, ageSec, diffH, track } of strategies) {
     const plan = planPairs({
       a: st.a.asks, b: st.b.asks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined,
       safety: Number(s.xa_safety_margin), minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi,
       maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
     });
+    if (!st.internal && plan.combinedBest !== null) bestBy.set(pair.id, Math.min(bestBy.get(pair.id) ?? 9, plan.combinedBest));
     const lenientPair = !!(pair.contract_validation as { lenient?: boolean } | null)?.lenient;
     // Strict: volledig gelijke contracten, nooit met verschillende uitzonderingsregels.
     // Experimental: alleen paren met status 'experimental', alleen als de strategie aan staat; altijd paper (ook als mode=live).
@@ -409,6 +411,8 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
       await agent.log("xarb", `Kans afgekeurd: ${SIDE_NL(st.a)} + ${SIDE_NL(st.b)} = ${cents(plan.combinedBest)} — ${reasons[0]}`);
     }
   }
+  // actuele beste paarprijs + tijd per koppeling (voor het dashboard)
+  for (const [id, bc] of bestBy) await db.from("pm_cross_markets").update({ best_combined: r4(bc), price_at: iso() }).eq("id", id);
   return `scan: ${pairs.length} koppelingen, ${strategies.length} combinaties, ${approved} goedgekeurd (strict), ${expApproved} experimenteel, ${executed} nep-uitgevoerd` +
     (!apiOk.polymarket || !apiOk.kalshi ? ` (storing: ${!apiOk.polymarket ? "Polymarket " : ""}${!apiOk.kalshi ? "Kalshi" : ""})` : "");
 }

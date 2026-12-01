@@ -21,7 +21,7 @@ export type Init = {
   updown: Stats[]; xa: XaStats | null;
   cfg5: Cfg; cfg15: Cfg;
   rounds5: Round[]; rounds15: Round[]; astats: AssetStat[];
-  cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean };
+  cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number };
   xc: XcStats | null; xcCfg: XcCfg; xcRounds: XRound[];
 };
 
@@ -88,7 +88,7 @@ export default function Workspace(init: Init) {
         <ToastProvider key={sel}>
         {sel === "5m" ? <LiveBoard key="5m" cfg={init.cfg5} stats={st("5m")} initialRounds={init.rounds5} initialAssetStats={init.astats.filter((a) => a.tf === "5m")} /> : null}
         {sel === "15m" ? <LiveBoard key="15m" cfg={init.cfg15} stats={st("15m")} initialRounds={init.rounds15} initialAssetStats={init.astats.filter((a) => a.tf === "15m")} /> : null}
-        {sel === "xa" ? <CrossBoard stats={xa} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
+        {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}
           init={{ pairs: init.cross.pairs, opps: init.cross.opps, execs: init.cross.execs }} /> : null}
         {sel === "xc" ? <XcBoard stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
         </ToastProvider>
