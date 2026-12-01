@@ -17,7 +17,7 @@ import { jobXc15, probeHourly } from "./xc15.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -55,6 +55,7 @@ Deno.serve(async (req) => {
     else if (job === "xdaily") msg = await jobXDaily(db, s, agent);
     else if (job === "xc15") msg = await jobXc15(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
+    else if (job === "usprobe") msg = await probeGet(new URL(req.url).searchParams.get("u") ?? "");
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
     ok = false;
@@ -67,3 +68,11 @@ Deno.serve(async (req) => {
   }
   return new Response(JSON.stringify({ [job]: msg }), { headers: { "content-type": "application/json" } });
 });
+
+// Alleen-lezen diagnose: één GET naar een publieke API (vaste lijst hosts), eerste 3800 tekens.
+async function probeGet(u: string): Promise<string> {
+  const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/"];
+  if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
+  const r = await fetch(u, { headers: { accept: "application/json" } });
+  return `${r.status} ${(await r.text()).slice(0, 3800)}`;
+}
