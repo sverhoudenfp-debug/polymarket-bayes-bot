@@ -28,7 +28,7 @@ export type Init = {
 const META: Record<Sid, { n: string; t: string; m: string; d: string; c: string }> = {
   "5m": { n: "1", t: "Up/Down 5 min", m: "5 min", d: "BTC · ETH · SOL · XRP — beide kanten ≤ 98,5¢", c: "#4aa8ff" },
   "15m": { n: "2", t: "Up/Down 15 min", m: "15 min", d: "zelfde regels, rondes van 15 minuten", c: "#a58bff" },
-  xa: { n: "3", t: "Poly ↔ Kalshi", m: "PM↔K", d: "JA + NEE ≤ 99¢ · winst na kosten · geen sport", c: "#22d37a" },
+  xa: { n: "5", t: "Alle markten", m: "Alle mkt", d: "Polymarket ↔ Kalshi · geen sport/crypto · ≤ 97¢", c: "#22d37a" },
   xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", d: "Up/Down PM ↔ Kalshi · 7 munten · ≥ 1¢ winst na kosten", c: "#f5b83d" },
 };
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
@@ -74,7 +74,7 @@ export default function Workspace(init: Init) {
       </header>
       <main className="w-shell">
         <nav className="s-tabs" aria-label="Kies strategie">
-          {(["5m", "15m", "xa", "xc"] as Sid[]).map((s) => {
+          {(["5m", "15m", "xc", "xa"] as Sid[]).map((s) => {
             const m = META[s], { b, d } = bal(s);
             return (
               <button key={s} className={`s-tab ${sel === s ? "on" : ""}`} onClick={() => pick(s)} aria-pressed={sel === s}>

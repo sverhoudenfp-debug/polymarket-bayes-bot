@@ -113,12 +113,12 @@ export default function CrossBoard({ stats, maxCombined, minProfit, minRoi, enab
 
   return (
     <div className="w-board">
-      <Hero name="Polymarket ↔ Kalshi" accent="#22d37a" balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+      <Hero name="Strategie 5 · alle markten Polymarket ↔ Kalshi (geen sport, geen crypto)" accent="#22d37a" balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
         pts={(() => { let c = 0; return settled.map((e) => ({ t: Date.parse(e.settled_at!), v: (c += N(e.pnl)), d: N(e.pnl), label: (e.cross_market_id ? pairById.get(e.cross_market_id)?.pm_question : null) ?? undefined })); })()} />
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
-        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· controleert elke 2 min de prijzen van de paren, zoekt elke 10 min nieuwe markten</span></span>
+        <span>Laatste prijscontrole <b className="num">{lastScan ? ago(new Date(lastScan).toISOString(), now) : "nog niet"}</b> <span className="muted hide-sm">· controleert elke minuut de prijzen van de paren, zoekt elke 10 min nieuwe markten</span></span>
         <span />
         <span className="muted small">{s.candidates ?? 0} in de wachtrij</span>
       </div>

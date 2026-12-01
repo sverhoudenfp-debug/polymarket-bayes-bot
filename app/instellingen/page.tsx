@@ -42,13 +42,13 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
-    title: "Strategie 3 — Polymarket ↔ Kalshi (geen sport · alleen paper)",
-    note: "Koopt JA op het ene platform en NEE op het andere voor dezelfde gebeurtenis. Alleen als beide samen ≤ 99¢ kosten én er na de kosten van beide platforms winst overblijft. Sport- en esportsmarkten worden altijd overgeslagen (gelijkspel-risico).",
+    title: "Strategie 5 — Alle markten Polymarket ↔ Kalshi (geen sport, geen crypto · alleen paper)",
+    note: "Koopt JA op het ene platform en NEE op het andere voor exact dezelfde vraag (door de AI gecontroleerd). Alleen als beide samen ≤ 97¢ kosten én er na alle kosten ≥ 1¢ per paar overblijft. Vlak voor het kopen worden de prijzen nog een keer gecontroleerd; beide orders gaan tegelijk; lukt één kant niet, dan alsnog kopen (≤ $1,01) of terugverkopen — wat goedkoper is. Sport en crypto worden altijd overgeslagen.",
     fields: {
       xa_enabled: { label: "Strategie aan", help: "Prijzen controleren en nieuwe paren zoeken.", unit: "bool" },
       xa_kill_switch: { label: "Noodstop Polymarket ↔ Kalshi", help: "Aan = geen nieuwe nep-trades.", unit: "bool" },
       xa_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
-      xa_max_combined: { label: "JA + NEE samen maximaal", help: "Vóór kosten. Maximaal 99¢; lager is beter.", unit: "cents" },
+      xa_max_combined: { label: "JA + NEE samen maximaal", help: "Vóór kosten. Standaard 97¢; lager is beter (max 99¢).", unit: "cents" },
       xa_min_profit_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Netto, na alle kosten van beide platforms.", unit: "usd" },
       xa_min_roi: { label: "Minimaal rendement (na kosten)", help: "Netto winst gedeeld door wat je inlegt.", unit: "pct" },
     },
