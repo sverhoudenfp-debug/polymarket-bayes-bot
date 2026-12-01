@@ -317,7 +317,7 @@ const SEEN = new Map<string, number>();
 const PRICE_AT = new Map<number, number>();
 const kFeeCache = new Map<string, FeeModel>();
 
-async function kFeeFor(db: SupabaseClient, ticker: string): Promise<FeeModel> {
+export async function kFeeFor(db: SupabaseClient, ticker: string): Promise<FeeModel> {
   const ser = ticker.split("-")[0];
   if (kFeeCache.has(ser)) return kFeeCache.get(ser)!;
   let { data: row } = await db.from("pm_kalshi_series").select("fee_type, fee_multiplier").eq("ticker", ser).maybeSingle();
