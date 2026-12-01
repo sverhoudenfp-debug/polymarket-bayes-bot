@@ -39,6 +39,8 @@ t("Boek omzetten: DOWN kopen = 1 − hoogste Up-bieding", () => {
   assert.deepEqual(s.down.asks, [{ price: 0.41, size: 92.57 }, { price: 0.42, size: 634 }]);
   assert.deepEqual(s.down.bids, [{ price: 0.38, size: 1390 }]);
   assert.equal(usSides({ ...md, state: "MARKET_STATE_EXPIRED" }), null);
+  assert.equal(usSides({ ...md, transactTime: "2026-12-01T14:35:00Z" }, Date.parse("2026-12-01T14:35:10Z"), 4000), null, "boek van 10 s oud wordt geweigerd");
+  assert.ok(usSides({ ...md, transactTime: "2026-12-01T14:35:09Z" }, Date.parse("2026-12-01T14:35:10Z"), 4000));
 });
 t("Plan: DOWN US 45¢ + YES Kalshi 50¢ = 95¢ → winst na kosten", () => {
   const p = planCombo({ pm: L([0.45, 40]), k: L([0.5, 40]), pmFee: US, kFee: KF }, xuCfg({}), 30, 1);
@@ -53,7 +55,7 @@ t("Regelcontrole rekent Polymarket US-kosten goed na", () => {
     pm_shares: 30, pm_avg: 0.45, pm_cost: 13.5, pm_fees: 0.52, pm_levels: L([0.45, 30]),
     k_shares: 30, k_avg: 0.5, k_cost: 15, k_fees: 0.53, k_levels: L([0.5, 30]),
     unwind_shares: 0, unwind_proceeds: 0, unwind_fees: 0, combined: 0.95, net_expected: 0,
-    limits: { max_combined: 0.97, min_net: 0.01, safety: 0.005 }, book_pm: [], book_k: [], k_delay_ms: 0, gap_zone: 0, simultaneous: true,
+    limits: { max_combined: 0.97, min_net: 0.01, safety: 0.005 }, book_pm: [], book_k: [], k_delay_ms: 0, gap_zone: 0, simultaneous: true, pm_book_age_ms: 800,
   };
   // 0,0695 × 30 × 0,45 × 0,55 = 0,5160… → $0,52
   const a = auditXc({ start_ts: "2026-12-01T14:30:00Z", end_ts: "2026-12-01T14:45:00Z", k_open: "2026-12-01T14:30:00Z", k_close: "2026-12-01T14:45:00Z",

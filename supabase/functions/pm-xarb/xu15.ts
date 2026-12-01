@@ -55,8 +55,12 @@ export function usMarketSlugGuess(asset: string, startMs: number): string {
 
 /** Eén Polymarket US-boek (Up-kant) omzetten naar kopen/verkopen van UP en DOWN. */
 // deno-lint-ignore no-explicit-any
-export function usSides(md: any): { up: { asks: Level[]; bids: Level[] }; down: { asks: Level[]; bids: Level[] } } | null {
+export function usSides(md: any, nowMs = Date.now(), maxAgeMs = Infinity): { up: { asks: Level[]; bids: Level[] }; down: { asks: Level[]; bids: Level[] }; ageMs: number } | null {
   if (!md || md.state !== "MARKET_STATE_OPEN") return null;
+  // het openbare endpoint wordt tot 30 s gecachet: een oud boek is géén echte prijs → niet gebruiken
+  const ts = Date.parse(String(md.transactTime ?? ""));
+  const ageMs = Number.isFinite(ts) ? Math.max(0, nowMs - ts) : Infinity;
+  if (ageMs > maxAgeMs) return null;
   // deno-lint-ignore no-explicit-any
   const lv = (a: any[] | undefined) => (a ?? []).map((x) => ({ price: Number(x?.px?.value), size: Number(x?.qty) }))
     .filter((l) => l.size > 0 && l.price > 0 && l.price < 1);
@@ -65,12 +69,17 @@ export function usSides(md: any): { up: { asks: Level[]; bids: Level[] }; down: 
   return {
     up: { asks: offers, bids },
     down: { asks: bids.map(flip).sort((a, b) => a.price - b.price), bids: offers.map(flip).sort((a, b) => b.price - a.price) },
+    ageMs,
   };
 }
 
 type UsMarket = { slug: string; event: string; fee: FeeModel; theta: number; minOrder: number };
 type KMarket = { ticker: string; target: number | null; open: string; close: string; fee: FeeModel; mult: number | null };
-type PBook = { asks: Level[]; bids: Level[] };
+type PBook = { asks: Level[]; bids: Level[]; ageMs?: number };
+/** Max. leeftijd van een Polymarket US-orderboek (ms). Ouder = verouderd (cache) → niet handelen. */
+const MAX_BOOK_AGE = 4_000;
+/** Altijd vers ophalen: de gateway cachet anders tot 30 s. */
+const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
 
 async function loadUs(asset: string, startMs: number, theta: number): Promise<UsMarket | null> {
   const event = usEventSlug(asset, startMs);
@@ -84,7 +93,7 @@ async function loadUs(asset: string, startMs: number, theta: number): Promise<Us
     if (m?.slug) slug = String(m.slug);
   } catch { /* reserve hieronder */ }
   slug ??= usMarketSlugGuess(asset, startMs);
-  const b = await fetch(`${GW}/v1/markets/${slug}/book`, { headers: { accept: "application/json" } });
+  const b = await fresh(`${GW}/v1/markets/${slug}/book`);
   if (!b.ok) return null;
   return { slug, event, fee: { kind: "pmus", theta }, theta, minOrder: 1 };
 }
@@ -106,12 +115,12 @@ async function usBooks(slugs: string[]): Promise<Map<string, PBook>> {
   const out = new Map<string, PBook>();
   await Promise.all(slugs.map(async (s) => {
     try {
-      const r = await fetch(`${GW}/v1/markets/${s}/book`, { headers: { accept: "application/json" } });
+      const r = await fresh(`${GW}/v1/markets/${s}/book`);
       if (!r.ok) return;
-      const sd = usSides((await r.json())?.marketData);
+      const sd = usSides((await r.json())?.marketData, Date.now(), MAX_BOOK_AGE);
       if (!sd) return;
-      out.set(`${s}:up`, sd.up);
-      out.set(`${s}:down`, sd.down);
+      out.set(`${s}:up`, { ...sd.up, ageMs: sd.ageMs });
+      out.set(`${s}:down`, { ...sd.down, ageMs: sd.ageMs });
     } catch { /* telt als geen aanbod */ }
   }));
   return out;
@@ -296,7 +305,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     k_shares: kFill.filled, k_avg: r4(kFill.avg), k_cost: r4(kFill.cost), k_fees: r4(kFill.fees), k_levels: levelsUsed(kAsks, kFill.filled, kLim),
     unwind_shares: Math.floor(unwind.sold + 1e-9), unwind_proceeds: r4(unwind.proceeds), unwind_fees: r5(unwind.fees),
     k_unwind_shares: Math.floor(kUnwind.sold + 1e-9), k_unwind_proceeds: r4(kUnwind.proceeds), k_unwind_fees: r4(kUnwind.fees),
-    simultaneous: true, pm_delay_ms: pmArr,
+    simultaneous: true, pm_delay_ms: pmArr, pm_book_age_ms: pmNow?.ageMs !== undefined ? Math.round(pmNow.ageMs) : undefined,
     combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
     book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: 0,
@@ -319,7 +328,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
 
 /** Uitslag op Polymarket US: settlement 1 = Up, 0 = Down (pas beschikbaar na afwikkeling). */
 async function usResult(slug: string): Promise<"up" | "down" | null> {
-  const r = await fetch(`${GW}/v1/markets/${slug}/settlement`, { headers: { accept: "application/json" } });
+  const r = await fresh(`${GW}/v1/markets/${slug}/settlement`);
   if (!r.ok) return null;
   const v = Number((await r.json())?.settlement);
   return v === 1 ? "up" : v === 0 ? "down" : null;

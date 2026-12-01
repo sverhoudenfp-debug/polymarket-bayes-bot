@@ -113,7 +113,7 @@ export type Fill = {
   unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
   // te veel Kalshi-contracten (Polymarket deels gevuld) → op Kalshi terugverkocht
   k_unwind_shares?: number; k_unwind_proceeds?: number; k_unwind_fees?: number;
-  simultaneous?: boolean; pm_delay_ms?: number;
+  simultaneous?: boolean; pm_delay_ms?: number; pm_book_age_ms?: number;
   // tweede poging: lukte één kant niet (helemaal), dan meteen de andere kant alsnog kopen als dat goedkoper is dan terugverkopen
   pairs_first?: number; rehedge?: Rehedge | null; rehedge_note?: string;
   combined: number; net_expected: number; limits: { max_combined: number; min_net: number; safety: number };
@@ -193,6 +193,8 @@ export function auditXc(r: any, venue: "pm" | "us" = "pm"): Check[] {
     const kFee = f.k_levels.reduce((a, l) => a + (takerFee(kFeeOf(kM), l.size, l.price) ?? 0), 0);
     add(`${n} ${pmFeeLabel}`, Math.abs(pmFee - f.pm_fees) < 0.0002, `$${pmFee.toFixed(venue === "us" ? 2 : 5)}`);
     add(`${n} Kosten Kalshi (7% × ${kM} × P × (1−P), naar boven op centen)`, Math.abs(kFee - f.k_fees) < 0.0002, `$${kFee.toFixed(2)}`);
+    if (venue === "us") add(`${n} ${PMN}-orderboek vers (≤ 4 s oud)`, f.pm_book_age_ms !== undefined && f.pm_book_age_ms <= 4000,
+      f.pm_book_age_ms === undefined ? "leeftijd onbekend" : `${f.pm_book_age_ms} ms oud`);
     if (f.simultaneous) add(`${n} Beide orders tegelijk verstuurd`, true, `Polymarket ${f.pm_delay_ms ?? "?"} ms · Kalshi ${f.k_delay_ms} ms (zelfde moment, verse orderboeken)`);
     const ku = f.k_unwind_shares ?? 0, hold = holdings(f), rh = f.rehedge ?? null;
     const pf = f.pairs_first ?? (rh ? f.pairs - rh.shares : f.pairs);
