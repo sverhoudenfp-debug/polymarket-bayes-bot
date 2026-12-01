@@ -69,7 +69,7 @@ export default function Workspace(init: Init) {
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo">5×</span>
-          <div><div className="w-title">Trading bots</div><div className="w-sub">5 strategieën, elk met $1.000 testsaldo</div></div>
+          <div><div className="w-title">Trading bots</div><div className="w-sub">5 strategieën, elk met een eigen testsaldo</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER</span>
