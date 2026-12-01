@@ -103,13 +103,14 @@ const decimalsIn = (t: string): number | null => {
 };
 
 /** Regelcontrole cryptoprijs: zelfde index, meetmethode, afronding, tijdstip en voorwaarde. */
-export function cryptoChecks(pmDesc: string, kRules: string, pmEnd: number, kClose: number, ivUs: Iv, ivK: Iv, g: number, rel: "same" | "opposite" | null): Check[] {
+export function cryptoChecks(pmDesc: string, kRules: string, pmEnd: number, kClose: number, ivUs: Iv, ivK: Iv, g: number, rel: "same" | "opposite" | null, kRoundDigits: number | null = null): Check[] {
   const out: Check[] = [];
   const cf = (t: string) => /cf benchmarks/i.test(t);
   out.push({ rule: "Zelfde prijsbron (CF Benchmarks)", ok: cf(pmDesc) && cf(kRules), detail: `PM US: ${cf(pmDesc) ? "CF Benchmarks" : "?"} · Kalshi: ${cf(kRules) ? "CF Benchmarks" : "?"}` });
   const avg = (t: string) => /\b60\b/.test(t) && /average/i.test(t);
   out.push({ rule: "Zelfde meting (gemiddelde van 60 s)", ok: avg(pmDesc) && avg(kRules), detail: `PM US ${avg(pmDesc) ? "✓" : "?"} · Kalshi ${avg(kRules) ? "✓" : "?"}` });
-  const dp = decimalsIn(pmDesc), dk = decimalsIn(kRules);
+  // Kalshi noemt de afronding soms alleen in het veld custom_strike.round_digits (niet in de tekst)
+  const dp = decimalsIn(pmDesc), dk = decimalsIn(kRules) ?? (kRoundDigits !== null && Number.isFinite(kRoundDigits) ? kRoundDigits : null);
   out.push({ rule: "Zelfde afronding", ok: dp !== null && dp === dk, detail: `PM US ${dp ?? "?"} · Kalshi ${dk ?? "?"} decimalen` });
   const dt = Math.abs(pmEnd - kClose) / 1000;
   out.push({ rule: "Zelfde meetmoment", ok: Number.isFinite(dt) && dt <= 60, detail: `${new Date(pmEnd).toISOString().slice(11, 16)} vs ${new Date(kClose).toISOString().slice(11, 16)} UTC` });
@@ -284,7 +285,8 @@ async function syncPairs(db: SupabaseClient, c: XusCfg, agent: Agent): Promise<s
         const kRules = `${k.title ?? ""} ${k.rules_primary ?? ""} ${k.rules_secondary ?? ""}`;
         const checks = m.kind === "temp"
           ? tempChecks(m.desc, kRules, m.date, kEventDate(ev), m.iv, ivK, rel)
-          : cryptoChecks(m.desc, kRules, m.end, Date.parse(k.close_time ?? ""), m.iv, ivK, m.g, rel);
+          : cryptoChecks(m.desc, kRules, m.end, Date.parse(k.close_time ?? ""), m.iv, ivK, m.g, rel,
+            k.custom_strike?.round_digits !== undefined ? Number(k.custom_strike.round_digits) : null);
         const ok = checks.every((x) => x.ok);
         const old = exBy.get(`${m.slug}|${k.ticker}`);
         if (old && (old.status === "expired" || /uitslagen/.test(String(old.reject_reason ?? "")))) continue; // nooit terugzetten

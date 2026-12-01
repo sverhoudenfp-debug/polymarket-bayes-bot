@@ -51,6 +51,11 @@ t("Regelcontrole crypto: andere afronding of ander tijdstip → afgewezen", () =
   assert.ok(!cryptoChecks(PM, k4, 0, 0, { lo: 1, hi: Infinity }, { lo: 1, hi: Infinity }, 0.01, "same").every((x) => x.ok));
   assert.ok(!cryptoChecks(PM, KR, 0, 3_600_000, { lo: 1, hi: Infinity }, { lo: 1, hi: Infinity }, 0.01, "same").every((x) => x.ok));
 });
+t("Regelcontrole crypto: afronding uit Kalshi-veld round_digits als de tekst die niet noemt", () => {
+  const k = KR.replace(", rounded to the nearest 2 decimal places", "");
+  assert.ok(!cryptoChecks(PM, k, 0, 0, { lo: 1, hi: Infinity }, { lo: 1, hi: Infinity }, 0.01, "same").every((x) => x.ok));
+  assert.ok(cryptoChecks(PM, k, 0, 0, { lo: 1, hi: Infinity }, { lo: 1, hi: Infinity }, 0.01, "same", 2).every((x) => x.ok));
+});
 t("Regelcontrole temperatuur: station moet in de Kalshi-regels staan", () => {
   const pm = "Will the highest temperature recorded at Central Park (KNYC) in New York City for 2026-12-01 as reported by the National Weather Service's Climatological Report (Daily) be between 49F and 50F?";
   const ok = tempChecks(pm, "according to the National Weather Service Climatological Report for Central Park, New York", "2026-12-01", "2026-12-01", { lo: 49, hi: 50 }, { lo: 49, hi: 50 }, "same");
