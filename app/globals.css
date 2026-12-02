@@ -949,3 +949,21 @@ body { background: var(--bg); background-image: none; font: 14px/1.5 var(--sans)
 .ld-out b { font: 700 20px var(--sans); color: var(--green); }
 .ld-out em { font-style: normal; font-size: 12px; color: var(--text-2); }
 @media (max-width: 600px) { .ld-out { grid-template-columns: 1fr; } }
+
+/* schaduwteller (strategie 6) */
+.sh-intro { padding: 10px 16px 0; line-height: 1.5; max-width: 78ch; }
+.sh-intro b { color: var(--text-2); font-weight: 600; }
+.sh-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 12px 16px 14px; }
+.sh-sum > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--bg-2); border: 1px dashed var(--line-2); }
+.sh-sum > div.mid { border-style: solid; border-color: rgba(122,162,255,.45); background: rgba(122,162,255,.06); }
+.sh-sum span { color: var(--muted); font-size: 12px; }
+.sh-sum b { font: 700 20px var(--sans); }
+.sh-sum b small { font-size: 13px; color: var(--muted); font-weight: 500; }
+.sh-sum em { font-style: normal; font-size: 12px; color: var(--text-2); }
+.sh-list { max-height: 360px; overflow: auto; border-top: 1px solid var(--line); }
+.sh-row { display: grid; grid-template-columns: 120px minmax(0, 1.2fr) auto minmax(0, 1.6fr) 80px 80px; gap: 10px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.sh-row .h-pnl { text-align: right; }
+@media (max-width: 760px) {
+  .sh-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sh-row { grid-template-columns: 96px minmax(0, 1fr) auto 70px; }
+}

@@ -200,6 +200,8 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
         </div>
       </section>
 
+      {venue === "us" ? <Shadow resetAt={cfg.resetAt} /> : null}
+
       <div className="w-card">
         <div className="c-head"><span>Trades en afwijkingen</span><span className="muted small">klik voor bewijs per regel</span></div>
         <div className="w-hist">
@@ -359,5 +361,58 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span></>,
       legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
     }} />
+  );
+}
+
+// ---------------------------------------------------------------- schaduwteller (strategie 6)
+type ShRow = { id: number; asset: A; start_ts: string; seen_at: string; gap_ms: number | null; combo: Combo; seen_combined: number; seen_net_per_pair: number;
+  a_pairs: number; a_net: number; b_pairs: number; b_net: number; outcome: "vol" | "deels" | "weg"; b_note: string | null; a_pnl: number | null; b_pnl: number | null; settled_at: string | null };
+type ShStats = { seen: number; full_ok: number; partial: number; gone: number; settled: number; a_pnl: number; b_pnl: number; a_open: number; b_open: number; since: string | null };
+const OUT: Record<ShRow["outcome"], [string, string]> = { vol: ["na 1 s nog te krijgen", "ok"], deels: ["deels nog te krijgen", "warn"], weg: ["na 1 s al weg", "bad"] };
+
+function Shadow({ resetAt }: { resetAt: string }) {
+  const [st, setSt] = useState<ShStats | null>(null);
+  const [rows, setRows] = useState<ShRow[]>([]);
+  useEffect(() => {
+    const load = async () => {
+      const [a, b] = await Promise.all([get<ShStats[]>("pm_xu15_shadow_stats?select=*"), get<ShRow[]>("pm_xu15_shadow?select=*&order=seen_at.desc&limit=40")]);
+      if (a) setSt(a[0] ?? null);
+      if (b) setRows(b);
+    };
+    load();
+    const t = setInterval(load, 8000);
+    return () => clearInterval(t);
+  }, [resetAt]);
+  const n = N(st?.seen), real = N(st?.b_pnl) + N(st?.b_open), opt = N(st?.a_pnl) + N(st?.a_open);
+  return (
+    <div className="w-card sh-card">
+      <div className="c-head"><span>Schaduwteller · gaten die maar 1 keer gezien werden</span><span className="muted small">telt niet mee in je saldo</span></div>
+      <div className="sh-intro small muted">
+        De bot koopt pas als hij een gat 2 keer achter elkaar ziet. Hier staat wat de gaten die hij maar 1 keer zag hadden opgeleverd.
+        <b> Optimistisch</b> = gekocht tegen de prijs op het moment van zien. <b>Realistisch</b> = dezelfde orders 1 seconde later, met een eventueel overschot terugverkocht.
+      </div>
+      <div className="sh-sum">
+        <div><span>Gaten 1 keer gezien</span><b className="num">{n}</b><em>{st?.since ? `sinds ${new Date(st.since).toLocaleDateString("nl-NL", { day: "numeric", month: "short" })} ${local(st.since).slice(0, 5)}` : "nog niets"}</em></div>
+        <div><span>Na 1 seconde nog te krijgen</span><b className="num">{n ? `${st?.full_ok ?? 0}` : "–"}<small> / {n}</small></b><em>{n ? `${st?.partial ?? 0} deels · ${st?.gone ?? 0} al weg` : "–"}</em></div>
+        <div><span>Optimistisch</span><b className={`num ${cls(opt)}`}>{n ? usd(opt, true) : "–"}</b><em>{n ? `${usd(N(st?.a_pnl), true)} afgerond · ${usd(N(st?.a_open), true)} verwacht` : "–"}</em></div>
+        <div className="mid"><span>Realistisch</span><b className={`num ${cls(real)}`}>{n ? usd(real, true) : "–"}</b><em>{n ? `${usd(N(st?.b_pnl), true)} afgerond · ${usd(N(st?.b_open), true)} verwacht` : "–"}</em></div>
+      </div>
+      <div className="w-hist sh-list">
+        {rows.map((x) => {
+          const v = x.b_pnl ?? x.b_net, o = OUT[x.outcome] ?? ["?", "skip"];
+          return (
+            <div key={x.id} className="sh-row">
+              <span className="num h-time"><i className="h-asset" style={{ color: AS[x.asset]?.c }}>{AS[x.asset]?.n ?? x.asset}</i> {local(x.seen_at)}</span>
+              <span className="small">{x.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} <b className="num">{ct(x.seen_combined)}</b> <span className="muted">· {N(x.a_pairs).toFixed(0)} paren</span></span>
+              <span className={`w-pill ${o[1]}`}>{o[0]}</span>
+              <span className="small muted hide-sm">{x.b_note ?? ""}</span>
+              <span className="num small muted hide-sm">opt. {usd(x.a_pnl ?? x.a_net, true)}</span>
+              <span className={`num h-pnl ${cls(v)}`}>{x.b_pnl !== null ? usd(x.b_pnl, true) : <span className="muted">≈ {usd(x.b_net, true)}</span>}</span>
+            </div>
+          );
+        })}
+        {!rows.length ? <div className="pad muted small">Nog geen gaten die maar 1 keer gezien werden. Zodra er een is, verschijnt hij hier.</div> : null}
+      </div>
+    </div>
   );
 }

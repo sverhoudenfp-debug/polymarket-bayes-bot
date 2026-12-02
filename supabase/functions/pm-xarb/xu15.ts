@@ -160,6 +160,41 @@ export async function usBooks(slugs: string[]): Promise<Map<string, PBook>> {
 
 const SEEN = new Map<string, number>();
 
+// ---------------------------------------------------------------- schaduwteller (1 keer zien)
+/**
+ * De echte bot koopt pas na 2 keer zien. De schaduwteller noteert elk gat dat maar 1 keer gezien werd en rekent uit
+ * wat kopen had opgeleverd: A = optimistisch (tegen de prijs op het moment van zien),
+ * B = realistisch (dezelfde orders tegen de orderboeken van de volgende controle, ±1 s later; overschot terugverkocht).
+ * Raakt het testsaldo niet aan.
+ */
+type Pend = { at: number; combo: Combo; plan: ReturnType<typeof planCombo>; seen: number; pmAge: number | null };
+const PEND = new Map<number, Pend>();
+export type ShadowPlan = { pairs: number; worstA: number; worstB: number; costA: number; costB: number; feesA: number; feesB: number };
+export type ShadowEval = { a_pairs: number; a_cost: number; a_net: number; b_pairs: number; b_cost: number; b_net: number; outcome: "vol" | "deels" | "weg"; b_note: string };
+
+export function shadowEval(plan: ShadowPlan, now: { pmAsks: Level[]; pmBids: Level[]; kAsks: Level[]; kBids: Level[] }, pmFee: FeeModel, kFee: FeeModel, c: XcCfg, kMult = 1): ShadowEval {
+  const aCost = plan.costA + plan.feesA + plan.costB + plan.feesB;
+  const pmAvg = plan.pairs ? plan.costA / plan.pairs : 0, pmFeePer = plan.pairs ? plan.feesA / plan.pairs : 0;
+  const kLim = kalshiLimit(pmAvg, pmFeePer, plan.worstB, c, kMult);
+  const pmF = now.pmAsks.length ? simulateIOC(now.pmAsks, plan.pairs, plan.worstA, pmFee) : { filled: 0, cost: 0, fees: 0 };
+  const kF = now.kAsks.length && kLim > 0 ? simulateIOC(now.kAsks, plan.pairs, kLim, kFee) : { filled: 0, cost: 0, fees: 0 };
+  const pairs = Math.min(pmF.filled, kF.filled);
+  const extraPm = r4(pmF.filled - pairs), extraK = r4(kF.filled - pairs);
+  const uPm = extraPm > 0 ? simulateSell(now.pmBids, extraPm, pmFee) : { sold: 0, proceeds: 0, fees: 0 };
+  const uK = extraK > 0 ? simulateSell(now.kBids, extraK, kFee) : { sold: 0, proceeds: 0, fees: 0 };
+  const bCost = pmF.cost + pmF.fees + kF.cost + kF.fees - (uPm.proceeds - uPm.fees) - (uK.proceeds - uK.fees);
+  const outcome = pairs >= plan.pairs - 1e-9 ? "vol" : pairs > 0 ? "deels" : "weg";
+  const note = outcome === "vol" ? "na ±1 s nog volledig te krijgen"
+    : `${pmF.filled < plan.pairs ? `PM US nog ${r4(pmF.filled)}/${plan.pairs}` : "PM US nog te krijgen"} · ${kF.filled < plan.pairs ? `Kalshi nog ${r4(kF.filled)}/${plan.pairs}` : "Kalshi nog te krijgen"}${extraPm + extraK > 0 ? ` · overschot ${r4(extraPm + extraK)} terugverkocht` : ""}`;
+  return { a_pairs: plan.pairs, a_cost: r4(aCost), a_net: r4(plan.pairs - aCost), b_pairs: r4(pairs), b_cost: r4(bCost), b_net: r4(pairs - bCost), outcome, b_note: note };
+}
+
+/** Uitkomst per paar: elke kant die wint betaalt $1 (normaal precies één kant; bij platforms oneens 0 of 2). */
+export function shadowPnl(x: { pm_side: string; k_side: string; a_pairs: number; a_cost: number; b_pairs: number; b_cost: number }, pmWinner: string, kResult: string) {
+  const pay = (x.pm_side === pmWinner ? 1 : 0) + (x.k_side === kResult ? 1 : 0);
+  return { a_pnl: r4(Number(x.a_pairs) * pay - Number(x.a_cost)), b_pnl: r4(Number(x.b_pairs) * pay - Number(x.b_cost)) };
+}
+
 /**
  * Actuele koers per munt volgens de CF Benchmarks-index die Polymarket US zelf toont (BRTI, ETHUSD_RTI, …),
  * per seconde. Alleen voor de grafiek op het dashboard; geen invloed op koopbeslissingen.
@@ -188,6 +223,7 @@ export async function spotPrices(assets: string[]): Promise<Map<string, number>>
 
 export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const settled = await settleXu(db, agent);
+  await settleShadow(db).catch(() => null);
   await db.from("pm_xu15_ticks").delete().lt("ts", iso(Date.now() - 12 * 3600_000));
   if (s.kill_switch || s.xu15_kill_switch || s.xu15_enabled === false) return `strategie 6 staat uit/noodstop. ${settled}`;
   const c = xuCfg(s);
@@ -269,6 +305,25 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
     lastTick.set(r.id, now);
     await db.from("pm_xu15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2, spot });
   }
+  // schaduwteller: gat van de vorige controle nu nog een keer bekijken
+  const pend = PEND.get(r.id);
+  if (pend && now > pend.at) {
+    PEND.delete(r.id);
+    if (now - pend.at <= 10_000 && up && dn && kk) {
+      const pmA = pend.combo === "pm_up_k_no" ? up : dn, kA = pend.combo === "pm_up_k_no" ? kk.noAsks : kk.yesAsks, kB = pend.combo === "pm_up_k_no" ? kk.noBids : kk.yesBids;
+      const spent0 = (r.fills ?? []).reduce((s2: number, f: Fill) => s2 + fillCost(f), 0);
+      const again = planWithStake((b) => planCombo({ pm: pmA.asks, k: kA, pmFee: pm.fee, kFee: k.fee }, c, b, pm.minOrder), c, spent0, cash.free);
+      // nog steeds een kans → de echte bot ziet hem 2 keer en handelt zelf; alleen echte 1-keer-gaten tellen
+      if (!again) {
+        const ev = shadowEval(pend.plan, { pmAsks: pmA.asks, pmBids: pmA.bids, kAsks: kA, kBids: kB }, pm.fee, k.fee, c, k.mult ?? 1);
+        await db.from("pm_xu15_shadow").insert({
+          round_id: r.id, asset: a, start_ts: iso(start), seen_at: iso(pend.at), check_at: iso(now), gap_ms: now - pend.at, combo: pend.combo,
+          pm_side: pend.combo === "pm_up_k_no" ? "up" : "down", k_side: pend.combo === "pm_up_k_no" ? "no" : "yes",
+          seen_combined: pend.seen, seen_net_per_pair: r4(pend.plan.netPerPair), pm_book_age_ms: pend.pmAge, ...ev,
+        });
+      }
+    }
+  }
   const bestSeen = [c1, c2].filter((x): x is number => x !== null);
   const patch: S = {};
   if (bestSeen.length && (r.best_combined_seen === null || Math.min(...bestSeen) < Number(r.best_combined_seen))) patch.best_combined_seen = Math.min(...bestSeen);
@@ -303,6 +358,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
   const seenKey = `${r.id}:${pick.combo}`, prevSeen = SEEN.get(seenKey);
   SEEN.set(seenKey, now);
   if (!prevSeen || now - prevSeen > CONFIRM_WINDOW_MS) {
+    PEND.set(r.id, { at: now, combo: pick.combo, plan: pick.plan, seen: r4(pick.plan.avgA + pick.plan.avgB), pmAge: (pick.combo === "pm_up_k_no" ? up.ageMs : dn.ageMs) ?? null });
     await db.from("pm_xu15_rounds").update({ ...patch, note: `${COMBO_NL[pick.combo].replace("Polymarket", "PM US")} ${(pick.plan.avgA * 100 + pick.plan.avgB * 100).toFixed(1)}¢ — wacht op bevestiging (2e prijscontrole)`, updated_at: iso() }).eq("id", r.id);
     return null;
   }
@@ -404,6 +460,18 @@ export async function usResult(slug: string): Promise<"up" | "down" | null> {
   if (!r.ok) return null;
   const v = Number((await r.json())?.settlement);
   return v === 1 ? "up" : v === 0 ? "down" : null;
+}
+
+async function settleShadow(db: SupabaseClient): Promise<void> {
+  const { data: open } = await db.from("pm_xu15_shadow").select("*").is("settled_at", null).lt("start_ts", iso(Date.now() - WIN - 30_000)).limit(100);
+  if (!open?.length) return;
+  const { data: rs } = await db.from("pm_xu15_rounds").select("id, pm_winner, k_result").in("id", [...new Set(open.map((x) => x.round_id))]);
+  const m = new Map((rs ?? []).map((x) => [x.id, x]));
+  for (const x of open) {
+    const r = m.get(x.round_id);
+    if (!r?.pm_winner || !r?.k_result) continue;
+    await db.from("pm_xu15_shadow").update({ ...shadowPnl(x, r.pm_winner, r.k_result), pm_winner: r.pm_winner, k_result: r.k_result, settled_at: iso() }).eq("id", x.id);
+  }
 }
 
 async function settleXu(db: SupabaseClient, agent: Agent): Promise<string> {

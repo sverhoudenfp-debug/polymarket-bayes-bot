@@ -1,6 +1,6 @@
 // Strategie 6: Polymarket US ↔ Kalshi 15 min. Uitvoeren: npx tsx tests/xu15.test.ts
 import assert from "node:assert/strict";
-import { planWithStake, usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
+import { planWithStake, shadowEval, shadowPnl, usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { auditXc, type Fill, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { bankersCent, type FeeModel, type Level, simulateIOC, simulateSell } from "../supabase/functions/pm-xarb/xmath.ts";
 
@@ -29,6 +29,24 @@ t("Inzet: gewoon $20, bij groot gat (≥5¢ per paar) tot $40", () => {
   // weinig testsaldo: nooit meer dan vrij − $1
   const poor = planWithStake((b) => planCombo({ pm: L([0.3, 200]), k: L([0.32, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 0, 11)!;
   assert.ok(poor.budget <= 10.0001);
+});
+t("Schaduwteller: prijs na 1 s nog / deels / weg, en uitkomst", () => {
+  const c = xuCfg({ xu15_max_usd_per_round: 20, xu15_max_combined: 0.97, xu15_min_net_per_pair: 0.005, xu15_min_roi: 0.005, xu15_safety_margin: 0.005 });
+  const usF: FeeModel = { kind: "pmus", theta: c.theta };
+  const plan = planCombo({ pm: L([0.53, 100]), k: L([0.41, 100]), pmFee: usF, kFee: KF }, c, 20, 1);
+  assert.ok(plan.pairs > 0);
+  // na 1 s nog precies hetzelfde → B = A
+  const same = shadowEval(plan, { pmAsks: L([0.53, 100]), pmBids: L([0.52, 100]), kAsks: L([0.41, 100]), kBids: L([0.40, 100]) }, usF, KF, c);
+  assert.equal(same.outcome, "vol"); assert.equal(same.b_pairs, same.a_pairs); assert.ok(Math.abs(same.b_cost - same.a_cost) < 0.02);
+  // PM US al aangepast (62¢) → alleen Kalshi gekocht, terugverkocht met verlies
+  const gone = shadowEval(plan, { pmAsks: L([0.62, 100]), pmBids: L([0.61, 100]), kAsks: L([0.41, 100]), kBids: L([0.39, 100]) }, usF, KF, c);
+  assert.equal(gone.outcome, "weg"); assert.equal(gone.b_pairs, 0); assert.ok(gone.b_net < 0 && gone.b_net > -0.1 * gone.a_pairs, `${gone.b_net}`);
+  // maar een deel nog te krijgen
+  const part = shadowEval(plan, { pmAsks: L([0.53, 5], [0.62, 100]), pmBids: L([0.52, 100]), kAsks: L([0.41, 100]), kBids: L([0.39, 100]) }, usF, KF, c);
+  assert.equal(part.outcome, "deels"); assert.equal(part.b_pairs, 5);
+  // uitkomst: precies één kant wint → $1 per paar
+  const p = shadowPnl({ pm_side: "down", k_side: "yes", a_pairs: same.a_pairs, a_cost: same.a_cost, b_pairs: gone.b_pairs, b_cost: gone.b_cost }, "down", "no");
+  assert.ok(Math.abs(p.a_pnl - same.a_net) < 1e-9); assert.ok(Math.abs(p.b_pnl - gone.b_net) < 1e-9);
 });
 t("Slugs: venster 14:30 UTC op 1 dec", () => {
   const s = Date.parse("2026-12-01T14:30:00Z");
