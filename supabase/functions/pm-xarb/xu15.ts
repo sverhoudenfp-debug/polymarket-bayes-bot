@@ -15,7 +15,7 @@
 // Θ voor API-handelaren = 0,0695 (instelbaar; de tijdelijke korting van 70% tot 31-12-2026 rekenen we NIET mee).
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { Agent } from "./agent.ts";
-import { kalshiBook, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
+import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
 import { type FeeModel, type Level, simulateIOC, simulateSell } from "./xmath.ts";
 import {
   auditXc, chooseRehedge, COMBO_NL, type Fill, fillCost, fillFees, fillPnl, kalshiEvent, kalshiLimit, levelsUsed, planCombo, type Rehedge, type XcCfg,
@@ -48,12 +48,32 @@ export function usTheta(s: S, base: unknown = s.xu15_pm_theta, now = Date.now())
   return Math.round(t * (on ? 1 - reb : 1) * 1e6) / 1e6;
 }
 
-export const xuCfg = (s: S): XcCfg & { theta: number } => ({
+export type XuCfg = XcCfg & { theta: number; bigNet: number; bigMaxUsd: number };
+export const xuCfg = (s: S): XuCfg => ({
   maxCombined: Number(s.xu15_max_combined ?? 0.97), minNet: Number(s.xu15_min_net_per_pair ?? 0.01), minRoi: Number(s.xu15_min_roi ?? 0.01),
   safety: Number(s.xu15_safety_margin ?? 0.005), maxUsd: Number(s.xu15_max_usd_per_round ?? 30), maxFills: Number(s.xu15_max_fills ?? 3),
   maxGapPct: 0, entryAfter: Number(s.xu15_entry_after_sec ?? 15) * 1000,
   stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, maxSlippage: 0.03, theta: usTheta(s),
+  // groot gat: vanaf zoveel winst per paar (na kosten) mag de inzet per ronde omhoog tot bigMaxUsd
+  bigNet: Number(s.xu15_big_net_per_pair ?? 0.05), bigMaxUsd: Number(s.xu15_big_max_usd_per_round ?? 40),
 });
+
+/** Polltempo: elke ~1 s prijzen checken; grafiekpunten hooguit elke 2 s (behalve bij een kans). */
+export const POLL_MS = 1000, TICK_EVERY_MS = 2000, CONFIRM_WINDOW_MS = 3000;
+
+/**
+ * Plan met de gewone inzet; is de winst per paar groot (≥ bigNet), dan mag de inzet tot bigMaxUsd,
+ * maar alleen als het grotere plan per paar óók nog ≥ bigNet oplevert.
+ */
+export function planWithStake<T extends { pairs: number; netPerPair: number }>(plan: (budget: number) => T, c: XuCfg, spent: number, free: number): { plan: T; budget: number; big: boolean } | null {
+  const normal = Math.min(c.maxUsd - spent, free - 1), big = Math.min(Math.max(c.bigMaxUsd, c.maxUsd) - spent, free - 1);
+  const pN = normal >= 2 ? plan(normal) : null;
+  if (big >= 2 && big > normal + 1e-9 && (!pN || pN.pairs <= 0 || pN.netPerPair >= c.bigNet)) {
+    const pB = plan(big);
+    if (pB.pairs > 0 && pB.netPerPair >= c.bigNet) return { plan: pB, budget: big, big: true };
+  }
+  return pN && pN.pairs > 0 ? { plan: pN, budget: normal, big: false } : null;
+}
 
 /** Event-slug op Polymarket US: <munt>-updown-15m-<JJJJ-MM-DD>-<UUMM>z (starttijd in UTC). */
 export function usEventSlug(asset: string, startMs: number): string {
@@ -175,15 +195,16 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   const t0 = Date.now();
   const usC = new Map<string, UsMarket | null>(), kC = new Map<string, KMarket | null>();
   let polls = 0, events: string[] = [];
+  let spotCache = new Map<string, number>(), spotAt = 0;
+  const lastTick = new Map<string, number>();
   while (Date.now() - t0 < 54_000) {
     polls++;
     const now = Date.now(), start = Math.floor(now / WIN) * WIN, end = start + WIN;
     try {
       // deno-lint-ignore no-explicit-any
-      const live: { a: string; pm: UsMarket; k: KMarket; r: any }[] = [];
-      for (const a of assets) {
+      const prep = await Promise.all(assets.map(async (a): Promise<{ a: string; pm: UsMarket; k: KMarket; r: any } | null> => {
         const key = `${a}:${start}`;
-        if (!usC.has(key) || (!usC.get(key) && polls % 10 === 0)) usC.set(key, await loadUs(a, start, c.theta).catch(() => null));
+        if (!usC.has(key) || (!usC.get(key) && polls % 20 === 0)) usC.set(key, await loadUs(a, start, c.theta).catch(() => null));
         if (!kC.has(key) || !kC.get(key)) kC.set(key, await loadK(db, a, end).catch(() => null));
         const pm = usC.get(key), k = kC.get(key);
         let { data: r } = await db.from("pm_xu15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle();
@@ -196,7 +217,7 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
           }, { onConflict: "asset,start_ts", ignoreDuplicates: true });
           ({ data: r } = await db.from("pm_xu15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle());
         }
-        if (!r || !pm || !k) continue;
+        if (!r || !pm || !k) return null;
         const patch: S = {};
         if (r.k_fee_multiplier === null && k.mult !== null) patch.k_fee_multiplier = k.mult;
         // kostenfactor kan wijzigen (korting aan/uit); alleen bijwerken zolang er in deze ronde nog niets gekocht is
@@ -205,15 +226,23 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         // zelfde index, zelfde regel → de startprijs is op beide platforms dezelfde (Kalshi toont hem als "Target Price")
         if (r.k_target === null && k.target !== null) Object.assign(patch, { k_target: k.target, pm_open_price: k.target });
         if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xu15_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
-        live.push({ a, pm, k, r });
-      }
+        return { a, pm, k, r };
+      }));
+      const live = prep.filter((x): x is NonNullable<typeof x> => !!x);
       if (live.length) {
-        const [pb, kbs, spot] = await Promise.all([usBooks(live.map((x) => x.pm.slug)),
-          Promise.all(live.map((x) => kalshiBook(x.k.ticker).then((b) => [x.k.ticker, b] as const).catch(() => null))), spotPrices(live.map((x) => x.a))]);
-        const kb = new Map<string, KBook>(kbs.filter((x): x is readonly [string, KBook] => !!x));
+        const tickers = live.map((x) => x.k.ticker);
+        const needSpot = Date.now() - spotAt >= TICK_EVERY_MS;
+        const [pb, kb, spot] = await Promise.all([
+          usBooks(live.map((x) => x.pm.slug)),
+          // één verzoek voor alle Kalshi-boeken; lukt dat niet, dan per markt
+          kalshiBooks(tickers).catch(async () => new Map<string, KBook>((await Promise.all(tickers.map((t) => kalshiBook(t).then((b) => [t, b] as const).catch(() => null))))
+            .filter((x): x is readonly [string, KBook] => !!x))),
+          needSpot ? spotPrices(live.map((x) => x.a)) : Promise.resolve(spotCache),
+        ]);
+        if (needSpot) { spotCache = spot; spotAt = Date.now(); }
         const cash = await cashFree(db, s);
         for (const x of live) {
-          const ev = await tickXu(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, spot.get(x.a) ?? null);
+          const ev = await tickXu(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, spot.get(x.a) ?? null, lastTick);
           if (ev) events.push(ev);
         }
       }
@@ -221,7 +250,7 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
       events.push(`fout: ${String(e).slice(0, 120)}`);
       await sleep(3000);
     }
-    await sleep(2000);
+    await sleep(Math.max(150, POLL_MS - (Date.now() - now)));
   }
   await db.from("pm_xu15_rounds").update({ status: "no_trade", updated_at: iso() }).eq("status", "watching").lt("end_ts", iso());
   events = [...new Set(events)];
@@ -229,12 +258,17 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
 }
 
 // deno-lint-ignore no-explicit-any
-async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm: UsMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, spot: number | null = null): Promise<string | null> {
+async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm: UsMarket, k: KMarket, r: any, pb: Map<string, PBook>, kb: Map<string, KBook>, now: number, start: number, end: number, cash: { free: number }, spot: number | null = null, lastTick: Map<string, number> = new Map()): Promise<string | null> {
   const up = pb.get(`${pm.slug}:up`), dn = pb.get(`${pm.slug}:down`), kk = kb.get(k.ticker);
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
   const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
-  await db.from("pm_xu15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2, spot });
+  // grafiekpunt hooguit elke 2 s, behalve als er een kans in zicht is (dan elk punt bewaren als bewijs)
+  const near = [c1, c2].some((x) => x !== null && x <= c.maxCombined + 1e-9);
+  if (near || now - (lastTick.get(r.id) ?? 0) >= TICK_EVERY_MS) {
+    lastTick.set(r.id, now);
+    await db.from("pm_xu15_ticks").insert({ round_id: r.id, pm_up_ask: best(up?.asks), pm_down_ask: best(dn?.asks), k_yes_ask: best(kk?.yesAsks), k_no_ask: best(kk?.noAsks), c_up_no: c1, c_down_yes: c2, spot });
+  }
   const bestSeen = [c1, c2].filter((x): x is number => x !== null);
   const patch: S = {};
   if (bestSeen.length && (r.best_combined_seen === null || Math.min(...bestSeen) < Number(r.best_combined_seen))) patch.best_combined_seen = Math.min(...bestSeen);
@@ -247,18 +281,17 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     return null;
   }
   const spent = fills.reduce((s2, f) => s2 + fillCost(f), 0);
-  const budget = Math.min(c.maxUsd - spent, cash.free - 1);
-  if (budget < 2) {
+  if (Math.min(Math.max(c.maxUsd, c.bigMaxUsd) - spent, cash.free - 1) < 2) {
     if (cash.free < c.maxUsd) patch.note = `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`;
     if (Object.keys(patch).length) await db.from("pm_xu15_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  const cands: { combo: Combo; plan: ReturnType<typeof planCombo>; pmAsks: Level[]; pmBids: Level[]; kAsks: Level[] }[] = [];
+  const cands: { combo: Combo; plan: ReturnType<typeof planCombo>; budget: number; big: boolean; pmAsks: Level[]; pmBids: Level[]; kAsks: Level[] }[] = [];
   for (const combo of ["pm_up_k_no", "pm_down_k_yes"] as Combo[]) {
     const pmAsks = combo === "pm_up_k_no" ? up.asks : dn.asks, pmBids = combo === "pm_up_k_no" ? up.bids : dn.bids;
     const kAsks = combo === "pm_up_k_no" ? kk.noAsks : kk.yesAsks;
-    const plan = planCombo({ pm: pmAsks, k: kAsks, pmFee: pm.fee, kFee: k.fee }, c, budget, pm.minOrder);
-    if (plan.pairs > 0) cands.push({ combo, plan, pmAsks, pmBids, kAsks });
+    const ps = planWithStake((b) => planCombo({ pm: pmAsks, k: kAsks, pmFee: pm.fee, kFee: k.fee }, c, b, pm.minOrder), c, spent, cash.free);
+    if (ps) cands.push({ combo, plan: ps.plan, budget: ps.budget, big: ps.big, pmAsks, pmBids, kAsks });
   }
   if (!cands.length) {
     const lo = bestSeen.length ? Math.min(...bestSeen) : null;
@@ -269,7 +302,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   let pick = cands.sort((x, y) => y.plan.net - x.plan.net)[0];
   const seenKey = `${r.id}:${pick.combo}`, prevSeen = SEEN.get(seenKey);
   SEEN.set(seenKey, now);
-  if (!prevSeen || now - prevSeen > 6_000) {
+  if (!prevSeen || now - prevSeen > CONFIRM_WINDOW_MS) {
     await db.from("pm_xu15_rounds").update({ ...patch, note: `${COMBO_NL[pick.combo].replace("Polymarket", "PM US")} ${(pick.plan.avgA * 100 + pick.plan.avgB * 100).toFixed(1)}¢ — wacht op bevestiging (2e prijscontrole)`, updated_at: iso() }).eq("id", r.id);
     return null;
   }
@@ -281,12 +314,13 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     const b2 = pb2.get(key);
     if (!b2) return null;
     const kA2 = kSide === "no" ? kb2.noAsks : kb2.yesAsks;
-    const plan2 = planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee, kFee: k.fee }, c, budget, pm.minOrder);
-    if (plan2.pairs <= 0) {
+    const ps2 = planWithStake((b) => planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee, kFee: k.fee }, c, b, pm.minOrder), c, spent, cash.free);
+    const plan2 = ps2?.plan;
+    if (!ps2 || !plan2 || plan2.pairs <= 0) {
       await db.from("pm_xu15_rounds").update({ ...patch, note: "kans verdween bij de controle vlak voor het kopen (verse orderboeken)", updated_at: iso() }).eq("id", r.id);
       return null;
     }
-    pick = { ...pick, plan: plan2, pmAsks: b2.asks, pmBids: b2.bids, kAsks: kA2 };
+    pick = { ...pick, plan: plan2, budget: ps2.budget, big: ps2.big, pmAsks: b2.asks, pmBids: b2.bids, kAsks: kA2 };
   } catch { return null; }
   // 1) BEIDE orders tegelijk (IOC) met vaste limieten, gevuld tegen de verse boeken op het moment van aankomst
   const planPmAvg = pick.plan.pairs ? pick.plan.costA / pick.plan.pairs : 0, planPmFee = pick.plan.pairs ? pick.plan.feesA / pick.plan.pairs : 0;
@@ -346,7 +380,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
     simultaneous: true, pm_delay_ms: pmArr, pm_book_age_ms: pmNow?.ageMs !== undefined ? Math.round(pmNow.ageMs) : undefined,
     combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
-    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: 0,
+    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: 0, big_stake: pick.big || undefined,
   };
   f.net_expected = r4(f.pairs - fillCost(f));
   const all = [...fills, f];
@@ -358,7 +392,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
   if (!upd?.length) return null;
   await db.from("pm_xu15_rounds").update({ audit: auditXc(upd[0], "us") }).eq("id", r.id);
   cash.free -= fillCost(f);
-  await agent.log("trade", `${tag} PM US ↔ Kalshi: ${f.pairs} paren ${COMBO_NL[f.combo].replace("Polymarket", "PM US")} — PM US ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.rehedge_note ? `. Tweede poging: ${f.rehedge_note}` : ""}. Beide orders tegelijk verstuurd.`);
+  await agent.log("trade", `${tag} PM US ↔ Kalshi: ${f.pairs} paren ${COMBO_NL[f.combo].replace("Polymarket", "PM US")} — PM US ${(f.pm_avg * 100).toFixed(1)}¢ + Kalshi ${(f.k_avg * 100).toFixed(1)}¢ = ${(f.combined * 100).toFixed(1)}¢, verwacht ${f.net_expected >= 0 ? "+" : "−"}$${Math.abs(f.net_expected).toFixed(2)} na kosten${f.big_stake ? ` (grote kans: inzet tot $${c.bigMaxUsd.toFixed(0)})` : ""}${f.rehedge_note ? `. Tweede poging: ${f.rehedge_note}` : ""}. Beide orders tegelijk verstuurd.`);
   return `${tag} ${f.pairs} paren à ${(f.combined * 100).toFixed(1)}¢`;
 }
 

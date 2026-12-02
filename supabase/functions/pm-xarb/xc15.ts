@@ -115,6 +115,7 @@ export type Fill = {
   // te veel Kalshi-contracten (Polymarket deels gevuld) → op Kalshi terugverkocht
   k_unwind_shares?: number; k_unwind_proceeds?: number; k_unwind_fees?: number;
   simultaneous?: boolean; pm_delay_ms?: number; pm_book_age_ms?: number;
+  big_stake?: boolean; // strategie 6: grote kans → hogere inzet per ronde toegestaan
   // tweede poging: lukte één kant niet (helemaal), dan meteen de andere kant alsnog kopen als dat goedkoper is dan terugverkopen
   pairs_first?: number; rehedge?: Rehedge | null; rehedge_note?: string;
   combined: number; net_expected: number; limits: { max_combined: number; min_net: number; safety: number };

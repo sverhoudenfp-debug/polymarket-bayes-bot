@@ -1,6 +1,6 @@
 // Strategie 6: Polymarket US ↔ Kalshi 15 min. Uitvoeren: npx tsx tests/xu15.test.ts
 import assert from "node:assert/strict";
-import { usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
+import { planWithStake, usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { auditXc, type Fill, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { bankersCent, type FeeModel, type Level, simulateIOC, simulateSell } from "../supabase/functions/pm-xarb/xmath.ts";
 
@@ -10,6 +10,26 @@ const L = (...xs: [number, number][]): Level[] => xs.map(([price, size]) => ({ p
 let passed = 0; const out: string[] = [];
 const t = (name: string, fn: () => void) => { try { fn(); passed++; out.push(`✓ ${name}`); } catch (e) { out.push(`✗ ${name}\n    ${(e as Error).message}`); } };
 
+t("Inzet: gewoon $20, bij groot gat (≥5¢ per paar) tot $40", () => {
+  const c = xuCfg({ xu15_max_usd_per_round: 20, xu15_big_net_per_pair: 0.05, xu15_big_max_usd_per_round: 40, xu15_max_combined: 0.97, xu15_min_net_per_pair: 0.005, xu15_min_roi: 0.005, xu15_safety_margin: 0.005, xu15_pm_rebate: 0 });
+  const usF: FeeModel = { kind: "pmus", theta: c.theta };
+  // klein gat: 95¢ → gewone inzet
+  const small = planWithStake((b) => planCombo({ pm: L([0.5, 200]), k: L([0.45, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 0, 100)!;
+  assert.equal(small.big, false); assert.ok(small.budget <= 20);
+  // groot gat: 62¢ met veel diepte → tot $40
+  const big = planWithStake((b) => planCombo({ pm: L([0.3, 200]), k: L([0.32, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 0, 100)!;
+  assert.equal(big.big, true); assert.ok(big.plan.pairs * 0.62 > 20 && big.plan.pairs * 0.62 <= 40, `paren ${big.plan.pairs}`);
+  // al $20 besteed in deze ronde: klein gat → niets, groot gat → nog tot $40 totaal
+  assert.equal(planWithStake((b) => planCombo({ pm: L([0.5, 200]), k: L([0.45, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 20, 100), null);
+  const more = planWithStake((b) => planCombo({ pm: L([0.3, 200]), k: L([0.32, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 20, 100)!;
+  assert.equal(more.big, true); assert.ok(more.budget <= 20.0001);
+  // groot gat maar dun: de diepere niveaus halen de 5¢ niet → gewone inzet
+  const thin = planWithStake((b) => planCombo({ pm: L([0.3, 10], [0.5, 200]), k: L([0.32, 10], [0.45, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 0, 100)!;
+  assert.ok(thin.plan.netPerPair > 0);
+  // weinig testsaldo: nooit meer dan vrij − $1
+  const poor = planWithStake((b) => planCombo({ pm: L([0.3, 200]), k: L([0.32, 200]), pmFee: usF, kFee: KF }, c, b, 1), c, 0, 11)!;
+  assert.ok(poor.budget <= 10.0001);
+});
 t("Slugs: venster 14:30 UTC op 1 dec", () => {
   const s = Date.parse("2026-12-01T14:30:00Z");
   assert.equal(usEventSlug("btc", s), "btc-updown-15m-2026-12-01-1430z");

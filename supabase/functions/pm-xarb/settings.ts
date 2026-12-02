@@ -60,6 +60,8 @@ export const FIELDS: Record<string, Field> = {
   xu15_min_roi: { type: "num", min: 0, max: 0.5 },
   xu15_safety_margin: { type: "num", min: 0, max: 0.05 },
   xu15_max_usd_per_round: { type: "num", min: 5, max: 500 },
+  xu15_big_net_per_pair: { type: "num", min: 0.01, max: 0.5 },
+  xu15_big_max_usd_per_round: { type: "num", min: 5, max: 1000 },
   xu15_max_fills: { type: "int", min: 1, max: 10 },
   xu15_entry_after_sec: { type: "int", min: 0, max: 300 },
   xu15_stop_before_end_sec: { type: "int", min: 30, max: 600 },
