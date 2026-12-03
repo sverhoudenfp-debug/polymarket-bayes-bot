@@ -355,7 +355,7 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       start, win: 900, minSpan: 0.14, clamp: [0.4, 1.1],
       zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.08)" }],
       bands: [{ lo: 0, hi: cfg.maxCombined, color: "rgba(34,211,122,.07)", label: "kanszone · hier kan de bot kopen" }, { lo: 1, hi: 2, color: "rgba(255,255,255,.015)" }],
-      lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1 = uitbetaling", color: "#5f6b78", align: "start" }],
+      lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1 = uitbetaling", color: "#7d8996" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
       series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
