@@ -1,18 +1,23 @@
 "use client";
 // Gedeelde live-grafiek: meet zijn eigen breedte (scherpe tekst, ook groot), vloeiende lijnen, een "kop" die elke frame
 // met de tijd meeloopt, en een knop om de grafiek schermvullend te openen.
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export type Pt = { t: number; v: number };
 export type Series = { key: string; label: string; color: string; pts: Pt[]; fill?: boolean; dash?: boolean; step?: boolean };
 export type HLine = { v: number; label: string; color: string; from?: number; to?: number; align?: "start" | "end" };
 export type Zone = { from: number; to: number; color: string };
 export type Marker = { t: number; v: number; color: string; label: string; sub?: string };
+/** horizontale band tussen twee waarden (bv. de "kanszone" onder de koopgrens) */
+export type Band = { lo: number; hi: number; color: string; label?: string };
 export type ChartSpec = {
   start: number; win: number; series: Series[]; lines?: HLine[]; zones?: Zone[]; markers?: Marker[];
   domain?: [number, number]; minSpan?: number; fmt?: (v: number) => string; title?: ReactNode; legend?: ReactNode;
   /** vrije schaal (bv. een koers in dollars) i.p.v. 0–1 voor prijzen in centen */
   free?: boolean; empty?: string;
+  bands?: Band[];
+  /** automatische schaal nooit buiten deze grenzen (uitschieters worden aan de rand afgekapt) */
+  clamp?: [number, number];
 };
 const niceStep = (span: number) => { const raw = span / 5, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
 
@@ -61,6 +66,16 @@ function smoothPath(p: [number, number][]): string {
   return d;
 }
 
+/** Labels verticaal uit elkaar duwen zodat ze nooit overlappen (volgorde blijft gelijk). */
+export function spreadLabels<T extends { y: number }>(items: T[], top: number, bottom: number, gap: number): T[] {
+  const a = [...items].sort((p, q) => p.y - q.y).map((it) => ({ ...it }));
+  for (let i = 0; i < a.length; i++) a[i].y = Math.max(a[i].y, i ? a[i - 1].y + gap : top);
+  const over = a.length ? a[a.length - 1].y - bottom : 0;
+  if (over > 0) for (let i = a.length - 1; i >= 0; i--) a[i].y = Math.min(a[i].y, i < a.length - 1 ? a[i + 1].y - gap : bottom);
+  for (let i = 0; i < a.length; i++) a[i].y = Math.max(a[i].y, top);
+  return a;
+}
+
 function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; height: number; big?: boolean }) {
   const now = useFrameNow();
   const [hx, setHx] = useState<number | null>(null);
@@ -76,13 +91,29 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
   if (!spec.domain) {
     if (spec.free) { lo = mid - span * 0.6; hi = mid + span * 0.6; }
     else { lo = Math.max(0, mid - span / 2 - 0.02); hi = Math.min(1.2, mid + span / 2 + 0.02); }
+    if (spec.clamp) {
+      const [cl, ch] = spec.clamp, want = Math.max(spec.minSpan ?? 0.2, 0.05);
+      if (hi > ch) { hi = ch; lo = Math.min(lo, ch - want); }
+      if (lo < cl) { lo = cl; hi = Math.max(hi, cl + want); }
+    }
   }
   const x = (ms: number) => P.l + ((ms - start) / W) * (width - P.l - P.r);
   const y = (v: number) => P.t + (1 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * (height - P.t - P.b);
   const step = spec.free ? niceStep(hi - lo) : (hi - lo) > 0.5 ? 0.1 : (hi - lo) > 0.2 ? 0.05 : 0.02;
   const grid: number[] = [];
   for (let g = Math.ceil(lo / step) * step; g <= hi + 1e-9; g += step) grid.push(Math.round(g * 1e6) / 1e6);
-  // muis: waarde van elke lijn op dat moment
+  // lijnen één keer per nieuwe data/maat berekenen (niet elke frame): blijft vlot, ook met een punt per seconde
+  const paths = useMemo(() => spec.series.flatMap((s) => {
+    const pts = s.pts.filter((p) => p.t >= start - 5_000 && p.t <= end + 5_000).sort((a, b) => a.t - b.t);
+    if (!pts.length) return [];
+    const xy: [number, number][] = pts.map((p) => [x(p.t), y(p.v)]);
+    // prijzen springen per cent: als trap tekenen (echt verloop); koersen vloeiend
+    const d = s.step ? xy.map(([px, py], i) => i ? `H${px.toFixed(1)} V${py.toFixed(1)}` : `M${px.toFixed(1)},${py.toFixed(1)}`).join(" ") : smoothPath(xy);
+    const [lx, ly] = xy[xy.length - 1];
+    return [{ s, d, last: pts[pts.length - 1], lx, ly, x0: xy[0][0] }];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [spec.series, width, height, lo, hi, start, W]);
+  // muis/vinger: waarde van elke lijn op dat moment
   const hoverT = hx === null ? null : start + ((hx - P.l) / (width - P.l - P.r)) * W;
   const at = (pts: Pt[], t: number) => { let v: Pt | null = null; for (const p of pts) { if (p.t <= t) v = p; else break; } return v; };
   const hasData = spec.series.some((s) => s.pts.length);
@@ -91,8 +122,9 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
   for (let m = 0; m <= mins; m += tickEvery) xt.push(m);
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="lc-svg" role="img"
-      onMouseMove={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = e.clientX - r.left; setHx(px >= P.l && px <= width - P.r ? px : null); }}
-      onMouseLeave={() => setHx(null)}>
+      onPointerMove={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = e.clientX - r.left; setHx(px >= P.l && px <= width - P.r ? px : null); }}
+      onPointerDown={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = e.clientX - r.left; setHx(px >= P.l && px <= width - P.r ? px : null); }}
+      onPointerLeave={() => setHx(null)}>
       <defs>
         {spec.series.map((s) => (
           <linearGradient key={s.key} id={`g-${s.key}`} x1="0" x2="0" y1="0" y2="1">
@@ -102,6 +134,11 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
         <filter id="lc-glow"><feGaussianBlur stdDeviation="2.2" /></filter>
       </defs>
       {(spec.zones ?? []).map((z, i) => <rect key={i} x={x(z.from)} y={P.t} width={Math.max(0, x(z.to) - x(z.from))} height={height - P.t - P.b} fill={z.color} />)}
+      {(spec.bands ?? []).map((b, i) => {
+        const y1 = y(Math.min(hi, b.hi)), y2 = y(Math.max(lo, b.lo));
+        if (b.hi <= lo || b.lo >= hi || y2 - y1 < 1) return null;
+        return <g key={`b${i}`}><rect x={P.l} y={y1} width={width - P.l - P.r} height={y2 - y1} fill={b.color} />{b.label && y2 - y1 > 16 ? <text x={P.l + 6} y={y2 - 6} className="lc-band">{b.label}</text> : null}</g>;
+      })}
       {grid.map((g) => (<g key={g}><line x1={P.l} x2={width - P.r} y1={y(g)} y2={y(g)} className="lc-grid" /><text x={P.l - 6} y={y(g) + 3} className="lc-ax" textAnchor="end">{fmt(g)}</text></g>))}
       {xt.map((m) => <text key={m} x={x(start + m * 60_000)} y={height - 7} className="lc-ax" textAnchor={m === 0 ? "start" : m === mins ? "end" : "middle"}>{m === 0 ? "start" : `${m}:00`}</text>)}
       {(spec.lines ?? []).map((l, i) => (
@@ -110,28 +147,25 @@ function Plot({ spec, width, height, big }: { spec: ChartSpec; width: number; he
           <text x={l.align === "start" ? x(l.from ?? start) + 4 : x(l.to ?? end) - 4} y={y(l.v) - 5} textAnchor={l.align === "start" ? "start" : "end"} className="lc-lbl" fill={l.color}>{l.label}</text>
         </g>
       ))}
-      {spec.series.map((s) => {
-        const pts = s.pts.filter((p) => p.t >= start - 5_000 && p.t <= end + 5_000).sort((a, b) => a.t - b.t);
-        if (!pts.length) return null;
-        const xy: [number, number][] = pts.map((p) => [x(p.t), y(p.v)]);
-        const last = pts[pts.length - 1];
-        if (head > last.t) xy.push([x(head), y(last.v)]); // kop loopt elke frame mee met de tijd
-        // prijzen springen per cent: als trap tekenen (echt verloop); koersen vloeiend
-        const d = s.step ? xy.map(([px, py], i) => i ? `H${px.toFixed(1)} V${py.toFixed(1)}` : `M${px.toFixed(1)},${py.toFixed(1)}`).join(" ") : smoothPath(xy);
-        const [hx, hy] = xy[xy.length - 1];
+      {paths.map(({ s, d, last, lx, ly, x0 }) => {
+        // kop: vanaf het laatste punt elke frame meelopen met de tijd (vlak, want de prijs is sindsdien niet veranderd)
+        const hx2 = head > last.t ? x(head) : lx;
         return (
           <g key={s.key}>
-            {s.fill !== false ? <path d={`${d} L${hx.toFixed(1)},${height - P.b} L${xy[0][0].toFixed(1)},${height - P.b} Z`} fill={`url(#g-${s.key})`} /> : null}
-            <path d={d} fill="none" stroke={s.color} strokeWidth={big ? 2.6 : s.dash ? 1.8 : 2.2} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash ? "5 4" : undefined} />
-            <circle cx={hx} cy={hy} r="6" fill={s.color} opacity=".35" filter="url(#lc-glow)" />
-            <circle cx={hx} cy={hy} r="3.4" fill={s.color} stroke="#000" strokeWidth="1.2" />
-            <g transform={`translate(${Math.min(hx + 8, width - P.r + 6)},${hy})`}>
-              <rect x="0" y="-9" width={P.r - 10} height="18" rx="5" fill={s.color} opacity=".16" />
-              <text x="6" y="4" className="lc-val" fill={s.color}>{fmt(last.v)}</text>
-            </g>
+            {s.fill !== false ? <path d={`${d} L${hx2.toFixed(1)},${ly.toFixed(1)} L${hx2.toFixed(1)},${height - P.b} L${x0.toFixed(1)},${height - P.b} Z`} fill={`url(#g-${s.key})`} /> : null}
+            <path d={`${d} L${hx2.toFixed(1)},${ly.toFixed(1)}`} fill="none" stroke={s.color} strokeWidth={big ? 2.6 : s.dash ? 1.7 : 2.1} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash ? "5 4" : undefined} opacity={s.dash ? 0.9 : 1} />
+            <circle cx={hx2} cy={ly} r="6" fill={s.color} opacity=".35" filter="url(#lc-glow)" />
+            <circle cx={hx2} cy={ly} r="3.4" fill={s.color} stroke="#000" strokeWidth="1.2" />
           </g>
         );
       })}
+      {/* waardelabels rechts: nooit over elkaar heen */}
+      {spreadLabels(paths.map(({ s, last, ly }) => ({ key: s.key, color: s.color, text: fmt(last.v), y: ly })), P.t + 9, height - P.b - 9, 19).map((l) => (
+        <g key={`lb-${l.key}`} transform={`translate(${width - P.r + 6},${l.y})`}>
+          <rect x="0" y="-9" width={P.r - 10} height="18" rx="5" fill={l.color} opacity=".16" />
+          <text x="6" y="4" className="lc-val" fill={l.color}>{l.text}</text>
+        </g>
+      ))}
       {now < end ? <line x1={x(head)} x2={x(head)} y1={P.t} y2={height - P.b} className="lc-now" /> : null}
       {(spec.markers ?? []).map((m, i) => {
         // koopmoment: verticale lijn + label met bedrag (klapt naar links bij de rechterrand)

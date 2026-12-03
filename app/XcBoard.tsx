@@ -1,6 +1,6 @@
 "use client";
 // Strategie 4 (Polymarket) en 6 (Polymarket US): kruis-arbitrage 15 min — UP/DOWN tegenover YES/NO op Kalshi, zelfde munt en zelfde 15 minuten.
-// Alleen-lezen weergave; ververst zichzelf (live prijzen ±2 s, geschiedenis ±8 s).
+// Alleen-lezen weergave; ververst zichzelf (live prijzen elke seconde, geschiedenis ±8 s).
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hero from "./Hero";
 import LiveChart from "./LiveChart";
@@ -96,7 +96,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
             const nt = await get<Tick[]>(`${V.t}_ticks?select=*&round_id=in.(${key})&id=gt.${lastId.current}&order=id.asc&limit=2000`);
             if (nt?.length) {
               lastId.current = nt[nt.length - 1].id;
-              setTicks((p) => { const n = { ...p }; for (const x of nt) n[x.round_id] = [...(n[x.round_id] ?? []), x].slice(-500); return n; });
+              setTicks((p) => { const n = { ...p }; for (const x of nt) n[x.round_id] = [...(n[x.round_id] ?? []), x].slice(-1100); return n; });
             }
           }
         }
@@ -319,7 +319,7 @@ function SpotChart({ ticks, start, cfg, r, a, pmName }: { ticks: Tick[]; start: 
       start, win: 900, free: true, minSpan: span, fmt: fmtUsd, series: [{ key: `sp${a}`, label: `koers ${AS[a].n}`, color: AS[a].c, pts, fill: false }],
       lines, zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
       empty: "Koers van deze munt is niet beschikbaar (alleen BTC, ETH, SOL en XRP)",
-      title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span>{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: last !== null && last < 10 ? 4 : 2 })} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
+      title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span> <Live ticks={ticks} />{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: last !== null && last < 10 ? 4 : 2 })} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
       legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">startprijs (Kalshi-doelprijs)</span><span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
     }} />
   );
@@ -342,8 +342,8 @@ function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: 
         { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false, step: true },
         { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false, step: true },
       ],
-      title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en Kalshi</span></>,
-      legend: <><span className="lg up">{short} UP</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#3fd0e0" }}>Kalshi YES</span><span className="lg dash" style={{ color: "#ff9d4d" }}>Kalshi NO</span><span className="muted small">liggen de lijnen op elkaar, dan zijn beide platforms het eens</span></>,
+      title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en Kalshi</span> <Live ticks={ticks} /></>,
+      legend: <><span className="lg-grp"><span className="muted small">UP-kant:</span><span className="lg up">{short} UP</span><span className="lg dash" style={{ color: "#3fd0e0" }}>Kalshi YES</span></span><span className="lg-grp"><span className="muted small">DOWN-kant:</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#ff9d4d" }}>Kalshi NO</span></span><span className="muted small">liggen de lijnen van één kant op elkaar, dan zijn beide platforms het eens</span></>,
     }} />
   );
 }
@@ -351,15 +351,16 @@ function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: 
 function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
   const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
-    <LiveChart height={280} spec={{
-      start, win: 900, minSpan: 0.2,
+    <LiveChart height={290} spec={{
+      start, win: 900, minSpan: 0.14, clamp: [0.4, 1.1],
       zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.08)" }],
-      lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1", color: "#5f6b78", align: "start" }],
+      bands: [{ lo: 0, hi: cfg.maxCombined, color: "rgba(34,211,122,.07)", label: "kanszone · hier kan de bot kopen" }, { lo: 1, hi: 2, color: "rgba(255,255,255,.015)" }],
+      lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1 = uitbetaling", color: "#5f6b78", align: "start" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
       series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
-      title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span></>,
-      legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-s">stopzone</span></>,
+      title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span> <Live ticks={ticks} /></>,
+      legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-k">kanszone (≤ {ct(cfg.maxCombined, 0)})</span><span className="lg zone-s">stopzone</span><span className="muted small">uitschieters boven 110¢ worden aan de rand afgekapt</span></>,
     }} />
   );
 }
@@ -415,4 +416,14 @@ function Shadow({ resetAt }: { resetAt: string }) {
       </div>
     </div>
   );
+}
+
+/** Klein "live"-lampje: groen als het laatste punt hooguit 5 s oud is. */
+function Live({ ticks }: { ticks: Tick[] }) {
+  const last = ticks.length ? Date.parse(ticks[ticks.length - 1].ts) : 0;
+  const [now, setNow] = useState(0);
+  useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const age = now && last ? Math.max(0, Math.round((now - last) / 1000)) : null;
+  const ok = age !== null && age <= 5;
+  return <span className={`lc-live ${ok ? "on" : ""}`}><i />{ok ? "live · elke seconde" : age === null ? "wacht" : `${age} s geleden`}</span>;
 }

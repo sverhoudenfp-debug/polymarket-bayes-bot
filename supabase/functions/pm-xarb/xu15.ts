@@ -58,8 +58,8 @@ export const xuCfg = (s: S): XuCfg => ({
   bigNet: Number(s.xu15_big_net_per_pair ?? 0.05), bigMaxUsd: Number(s.xu15_big_max_usd_per_round ?? 40),
 });
 
-/** Polltempo: elke ~1 s prijzen checken; grafiekpunten hooguit elke 2 s (behalve bij een kans). */
-export const POLL_MS = 1000, TICK_EVERY_MS = 2000, CONFIRM_WINDOW_MS = 3000;
+/** Polltempo: elke ~1 s prijzen checken; elk punt gaat ook naar de grafiek (live per seconde). */
+export const POLL_MS = 1000, TICK_EVERY_MS = 900, CONFIRM_WINDOW_MS = 3000;
 
 /**
  * Plan met de gewone inzet; is de winst per paar groot (≥ bigNet), dan mag de inzet tot bigMaxUsd,
@@ -299,7 +299,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(kk?.noAsks) !== null ? r4(best(up?.asks)! + best(kk?.noAsks)!) : null;
   const c2 = best(dn?.asks) !== null && best(kk?.yesAsks) !== null ? r4(best(dn?.asks)! + best(kk?.yesAsks)!) : null;
-  // grafiekpunt hooguit elke 2 s, behalve als er een kans in zicht is (dan elk punt bewaren als bewijs)
+  // grafiekpunt elke controle (±1 s); bij een kans altijd
   const near = [c1, c2].some((x) => x !== null && x <= c.maxCombined + 1e-9);
   if (near || now - (lastTick.get(r.id) ?? 0) >= TICK_EVERY_MS) {
     lastTick.set(r.id, now);
