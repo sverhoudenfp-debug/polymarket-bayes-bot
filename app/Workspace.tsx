@@ -1,5 +1,5 @@
 "use client";
-// Vier strategieën, elk met een eigen testsaldo. Strategie 6 (Polymarket US ↔ Kalshi) is het hoofdvenster en heeft twee
+// Vijf strategieën, elk met een eigen testsaldo. Strategie 6 (Polymarket US ↔ Kalshi) is het hoofdvenster en heeft twee
 // delen: de 15-minuten Up/Down en alle overige markten. Bovenaan kies je de strategie; daaronder alleen díe gegevens.
 import { useEffect, useState } from "react";
 import CrossBoard, { type XaStats, type XExec, type XOpp, type XPair } from "./CrossBoard";
@@ -17,7 +17,7 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-export type Sid = "xu" | "xl" | "xc" | "xa";
+export type Sid = "xu" | "xg" | "xl" | "xc" | "xa";
 export type Sub = "15m" | "all";
 export type Init = {
   sel: Sid; sub: Sub;
@@ -25,12 +25,14 @@ export type Init = {
   cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number };
   xc: XcStats | null; xcCfg: XcCfg; xcRounds: XRound[];
   xu: XcStats | null; xuCfg: XcCfg; xuRounds: XRound[];
+  xg: XcStats | null; xgCfg: XcCfg; xgRounds: XRound[];
   xus: XusStats | null; xusCfg: XusCfg; usPairs: UsPair[]; usGroups: UsGroup[];
   lad: LadStats | null; ladCfg: LadCfg; ladScan: LadScan[]; ladTrades: LadTrade[];
 };
 
 const META: Record<Sid, { n: string; t: string; m: string; c: string }> = {
   xu: { n: "6", t: "Polymarket US ↔ Kalshi", m: "PM US", c: "#ff7ab6" },
+  xg: { n: "8", t: "PM US ↔ Gemini", m: "Gemini", c: "#2fd3c6" },
   xl: { n: "7", t: "Trap-arbitrage", m: "Trap", c: "#7aa2ff" },
   xc: { n: "4", t: "Kruis 15 min", m: "Kruis 15m", c: "#f5b83d" },
   xa: { n: "5", t: "Alle markten", m: "Alle mkt", c: "#22d37a" },
@@ -43,17 +45,19 @@ export default function Workspace(init: Init) {
   const [xa, setXa] = useState(init.xa);
   const [xc, setXc] = useState(init.xc);
   const [xu, setXu] = useState(init.xu);
+  const [xg, setXg] = useState(init.xg);
   const [xus, setXus] = useState(init.xus);
   const [lad, setLad] = useState(init.lad);
 
   useEffect(() => {
     const t = setInterval(async () => {
-      const [x, c, v, a, l] = await Promise.all([get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*"), get<XcStats[]>("pm_xu15_stats?select=*"), get<XusStats[]>("pm_xus_stats?select=*"), get<LadStats[]>("pm_lad_stats?select=*")]);
+      const [x, c, v, a, l, g] = await Promise.all([get<XaStats[]>("pm_xa_stats?select=*"), get<XcStats[]>("pm_xc15_stats?select=*"), get<XcStats[]>("pm_xu15_stats?select=*"), get<XusStats[]>("pm_xus_stats?select=*"), get<LadStats[]>("pm_lad_stats?select=*"), get<XcStats[]>("pm_xg15_stats?select=*")]);
       if (x?.[0]) setXa(x[0]);
       if (c?.[0]) setXc(c[0]);
       if (v?.[0]) setXu(v[0]);
       if (a?.[0]) setXus(a[0]);
       if (l?.[0]) setLad(l[0]);
+      if (g?.[0]) setXg(g[0]);
     }, 6000);
     return () => clearInterval(t);
   }, []);
@@ -66,14 +70,14 @@ export default function Workspace(init: Init) {
     return { b, d: b - start };
   };
   const b6a = bal(xu, 100), b6b = bal(xus, 100);
-  const tab = (s: Sid) => s === "xu" ? { b: b6a.b + b6b.b, d: b6a.d + b6b.d } : s === "xl" ? bal(lad, 100) : s === "xc" ? bal(xc, 1000) : bal(xa, 1000);
+  const tab = (s: Sid) => s === "xu" ? { b: b6a.b + b6b.b, d: b6a.d + b6b.d } : s === "xg" ? bal(xg, 100) : s === "xl" ? bal(lad, 100) : s === "xc" ? bal(xc, 1000) : bal(xa, 1000);
 
   return (
     <>
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo">PK</span>
-          <div><div className="w-title">Trading bots</div><div className="w-sub">Polymarket ↔ Kalshi · alleen nep-geld</div></div>
+          <div><div className="w-title">Trading bots</div><div className="w-sub">Polymarket ↔ Kalshi ↔ Gemini · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER</span>
@@ -81,8 +85,8 @@ export default function Workspace(init: Init) {
         </div>
       </header>
       <main className="w-shell">
-        <nav className="s-tabs s4" aria-label="Kies strategie">
-          {(["xu", "xl", "xc", "xa"] as Sid[]).map((s) => {
+        <nav className="s-tabs s5" aria-label="Kies strategie">
+          {(["xu", "xg", "xl", "xc", "xa"] as Sid[]).map((s) => {
             const m = META[s], { b, d } = tab(s);
             return (
               <button key={s} className={`s-tab ${sel === s ? "on" : ""} ${s === "xu" ? "main" : ""}`} onClick={() => pick(s)} aria-pressed={sel === s}>
@@ -108,6 +112,7 @@ export default function Workspace(init: Init) {
         <ToastProvider key={`${sel}-${sub}`}>
           {sel === "xu" && sub === "15m" ? <XcBoard key="xu" venue="us" stats={xu} cfg={init.xuCfg} initialRounds={init.xuRounds} /> : null}
           {sel === "xu" && sub === "all" ? <UsAllBoard stats={xus} cfg={init.xusCfg} initPairs={init.usPairs} initGroups={init.usGroups} /> : null}
+          {sel === "xg" ? <XcBoard key="xg" venue="gm" stats={xg} cfg={init.xgCfg} initialRounds={init.xgRounds} /> : null}
           {sel === "xl" ? <LadBoard stats={lad} cfg={init.ladCfg} initScan={init.ladScan} initTrades={init.ladTrades} /> : null}
           {sel === "xc" ? <XcBoard key="xc" stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
           {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}

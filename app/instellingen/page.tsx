@@ -30,6 +30,24 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 8 — 15 min: Up/Down Polymarket US ↔ Gemini (alleen paper)",
+    note: "Zelfde aanpak als strategie 6, maar Gemini gebruikt een andere prijsbron (Lukka) dan Polymarket US (CF Benchmarks). Daarom koopt de bot alleen als de startprijzen dicht genoeg bij elkaar liggen. Eigen testsaldo.",
+    fields: {
+      xg15_enabled: { label: "Strategie aan", help: "Elke 15 minuten, 4 munten (BTC, ETH, SOL, XRP).", unit: "bool" },
+      xg15_kill_switch: { label: "Noodstop PM US ↔ Gemini", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xg15_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie. Standaard $100.", unit: "usd" },
+      xg15_max_combined: { label: "Paar maximaal (vóór kosten)", help: "Polymarket US-prijs + Gemini-prijs samen. Standaard 97¢.", unit: "cents" },
+      xg15_min_net_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Na kosten van beide platforms en de veiligheidsmarge. Standaard 0,5¢.", unit: "cents" },
+      xg15_safety_margin: { label: "Veiligheidsmarge per paar", help: "Extra buffer bovenop de kosten. Standaard 0,5¢.", unit: "cents" },
+      xg15_max_usd_per_round: { label: "Max inzet per munt per ronde", help: "Totaal van beide kanten incl. kosten. Standaard $20.", unit: "usd" },
+      xg15_big_net_per_pair: { label: "Grote kans vanaf (winst per paar)", help: "Levert een paar na alle kosten minstens zoveel op, dan mag de inzet hoger. Standaard 5¢.", unit: "cents" },
+      xg15_big_max_usd_per_round: { label: "Max inzet bij een grote kans", help: "Geldt alleen als de winst per paar boven de grens hierboven blijft. Standaard $40.", unit: "usd" },
+      xg15_max_ref_gap_pct: { label: "Max verschil in startprijs", help: "Verschil tussen de CF-startprijs (Polymarket US) en de Lukka-startprijs (Gemini), in het nadeel van de combinatie. Standaard 0,02%.", unit: "pct" },
+      xg15_min_roi: { label: "Minimaal rendement per trade", help: "Winst na kosten ÷ inzet. Standaard 0,5%.", unit: "pct" },
+      xg15_stop_before_end_sec: { label: "Niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 120 s.", unit: "sec" },
+    },
+  },
+  {
     title: "Strategie 6 — Alle markten: Polymarket US ↔ Kalshi (geen sport · alleen paper)",
     note: "Crypto-prijsmarkten en temperatuurmarkten die binnen de gekozen tijd sluiten. Een koppeling telt alleen als bron, meetstation/meetmoment, afronding en voorwaarde exact gelijk zijn. Eigen testsaldo.",
     fields: {

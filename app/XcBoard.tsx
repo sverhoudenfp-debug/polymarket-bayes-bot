@@ -1,5 +1,6 @@
 "use client";
-// Strategie 4 (Polymarket) en 6 (Polymarket US): kruis-arbitrage 15 min — UP/DOWN tegenover YES/NO op Kalshi, zelfde munt en zelfde 15 minuten.
+// Strategie 4 (Polymarket ↔ Kalshi), 6 (Polymarket US ↔ Kalshi) en 8 (Polymarket US ↔ Gemini): kruis-arbitrage 15 min —
+// UP/DOWN tegenover JA/NEE op het tweede platform, zelfde munt en zelfde 15 minuten.
 // Alleen-lezen weergave; ververst zichzelf (live prijzen elke seconde, geschiedenis ±8 s).
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hero from "./Hero";
@@ -27,11 +28,16 @@ const AS: Record<A, { n: string; full: string; icon: string; c: string }> = {
 type Lv = { price: number; size: number };
 type Check = { rule: string; ok: boolean; detail: string };
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
-export type Venue = "pm" | "us";
+export type Venue = "pm" | "us" | "gm";
+const usLink = (r: XRound) => `https://polymarket.us/event/${String(r.pm_slug ?? "").replace(/^cpc[a-z]*-/, "")}`;
+// k = het tweede platform: Kalshi (4 en 6) of Gemini (8). gap = andere prijsbron → startprijs-controle tonen.
 const VEN = {
-  pm: { n: "4", pm: "Polymarket", short: "PM", t: "pm_xc15", assets: XA, accent: "#f5b83d", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}` },
-  us: { n: "6", pm: "Polymarket US", short: "PM US", t: "pm_xu15", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#ff7ab6",
-    link: (r: XRound) => `https://polymarket.us/event/${String(r.pm_slug ?? "").replace(/^cpc[a-z]*-/, "")}` },
+  pm: { n: "4", pm: "Polymarket", short: "PM", t: "pm_xc15", assets: XA, accent: "#f5b83d", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
+    k: "Kalshi", ks: "K", kLink: (a: A) => `https://kalshi.com/markets/kx${a}15m`, gap: true, kTarget: "Doelprijs Kalshi" },
+  us: { n: "6", pm: "Polymarket US", short: "PM US", t: "pm_xu15", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#ff7ab6", link: usLink,
+    k: "Kalshi", ks: "K", kLink: (a: A) => `https://kalshi.com/markets/kx${a}15m`, gap: false, kTarget: "Doelprijs Kalshi" },
+  gm: { n: "8", pm: "Polymarket US", short: "PM US", t: "pm_xg15", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#2fd3c6", link: usLink,
+    k: "Gemini", ks: "G", kLink: () => "https://www.gemini.com/predictions/crypto", gap: true, kTarget: "Startprijs Gemini (Lukka)" },
 };
 type Fill = {
   at: string; combo: Combo; pairs: number; pm_side: string; k_side: string; pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Lv[];
@@ -67,7 +73,7 @@ const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); retu
 
 export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; venue?: Venue }) {
   const V = VEN[venue], XA = V.assets;
-  const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + NO Kalshi`, pm_down_k_yes: `DOWN ${V.pm} + YES Kalshi` };
+  const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + NO ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + YES ${V.k}` };
   const [rounds, setRounds] = useState<XRound[]>(initialRounds);
   const [ticks, setTicks] = useState<Record<number, Tick[]>>({});
   const [astat, setAstat] = useState<{ asset: A; traded: number; pnl: number; best_combined: number | null; mismatches: number; compared: number }[]>([]);
@@ -135,7 +141,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
     (r.fills ?? []).forEach((f, i) => out.push([`${r.id}f${i}`, f.pairs > 0
       ? { kind: "buy", title: `${n}: ${f.pairs} paren gekocht`, sub: `${COMBO[f.combo]} · ${ct(f.pm_avg)} + ${ct(f.k_avg)} = ${ct(f.combined)}`, value: usd(f.net_expected, true) }
       : { kind: "warn", title: `${n}: andere kant niet gevuld`, sub: "teruggedraaid tegen de echte biedprijs", value: usd(f.net_expected, true) }]));
-    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}${r.mismatch ? " (platforms oneens)" : ""}`, sub: `${V.pm} ${String(r.pm_winner).toUpperCase()} · Kalshi ${String(r.k_result).toUpperCase()}`, value: usd(r.pnl, true) }]);
+    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}${r.mismatch ? " (platforms oneens)" : ""}`, sub: `${V.pm} ${String(r.pm_winner).toUpperCase()} · ${V.k} ${String(r.k_result).toUpperCase()}`, value: usd(r.pnl, true) }]);
     return out;
   }, now > 0);
   if (!now) return <div className="w-boot"><span className="w-logo">{V.n}</span> Strategie laden…</div>;
@@ -156,7 +162,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
 
   return (
     <div className="w-board">
-      <Hero name={`Kruis 15 min · ${V.pm} ↔ Kalshi`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+      <Hero name={`Kruis 15 min · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
         pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
 
       <div className="w-timer">
@@ -169,7 +175,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
       <div className="w-card">
         <div className="c-head"><span>Alle munten nu</span><span className="muted small">klik op een munt voor de grafiek</span></div>
         <div className="xc-table">
-          <div className="xc-tr xc-th"><span>Munt</span><span className="hide-sm">{V.short} UP</span><span className="hide-sm">{V.short} DOWN</span><span className="hide-sm">Kalshi YES</span><span className="hide-sm">Kalshi NO</span><span>UP + NO</span><span>DOWN + YES</span><span className="hide-sm">{venue === "us" ? "Bron" : "Startprijzen"}</span><span className="hide-sm">Status</span></div>
+          <div className="xc-tr xc-th"><span>Munt</span><span className="hide-sm">{V.short} UP</span><span className="hide-sm">{V.short} DOWN</span><span className="hide-sm">{V.k} YES</span><span className="hide-sm">{V.k} NO</span><span>UP + NO</span><span>DOWN + YES</span><span className="hide-sm">{V.gap ? "Startprijzen" : "Bron"}</span><span className="hide-sm">Status</span></div>
           {XA.map((a) => {
             const r = cur[a], tk = r ? ticks[r.id] ?? [] : [], t = tk[tk.length - 1];
             const ok = (v: number | null | undefined) => (v !== null && v !== undefined && Number(v) <= cfg.maxCombined + 1e-9 ? "pos" : "");
@@ -180,7 +186,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
                 <span className="num hide-sm">{ct(t?.pm_up_ask, 0)}</span><span className="num hide-sm">{ct(t?.pm_down_ask, 0)}</span>
                 <span className="num hide-sm">{ct(t?.k_yes_ask, 0)}</span><span className="num hide-sm">{ct(t?.k_no_ask, 0)}</span>
                 <b className={`num ${ok(t?.c_up_no)}`}>{ct(t?.c_up_no)}</b><b className={`num ${ok(t?.c_down_yes)}`}>{ct(t?.c_down_yes)}</b>
-                <span className="small muted hide-sm">{venue === "us" ? "zelfde (CF RTI)" : gap === null ? "–" : `${gap >= 0 ? "+" : ""}${gap.toFixed(3)}%`}</span>
+                <span className="small muted hide-sm">{!V.gap ? "zelfde (CF RTI)" : gap === null ? "–" : `${gap >= 0 ? "+" : ""}${gap.toFixed(3)}%`}</span>
                 <span className="small hide-sm">{r?.fills?.length ? <span className="w-pill ok">{Math.round(N(r.pairs))} paren</span> : <span className="muted">{r ? "kijkt" : "–"}</span>}</span>
               </button>
             );
@@ -213,22 +219,22 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
                 <summary>
                   <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}</span>
                   <span className={`w-pill ${st[1]}`}>{st[0]}{r.mismatch ? " · ⚠ oneens" : ""}</span>
-                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}` : "Kalshi niet gevuld → teruggedraaid").join(" · ") : "–"}</span>
+                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}` : `${V.k} niet gevuld → teruggedraaid`).join(" · ") : "–"}</span>
                   <span className="num h-pair">{r.invested && r.pairs ? ct(N(r.invested) / N(r.pairs), 1) : "–"}</span>
-                  <span className="small h-win">{r.pm_winner ? `${V.short} ${r.pm_winner.toUpperCase()} · K ${String(r.k_result ?? "?").toUpperCase()}` : ""}</span>
+                  <span className="small h-win">{r.pm_winner ? `${V.short} ${r.pm_winner.toUpperCase()} · ${V.ks} ${String(r.k_result ?? "?").toUpperCase()}` : ""}</span>
                   <span className={`num h-pnl ${cls(r.pnl ?? r.net_expected)}`}>{r.pnl !== null ? usd(r.pnl, true) : r.net_expected !== null ? <span className="muted">≈ {usd(r.net_expected, true)}</span> : ""}</span>
                   <span className={`small h-audit ${bad ? "neg" : a.length ? "pos" : "muted"}`}>{a.length ? (bad ? `✕ ${bad} fout` : `✓ ${a.length}/${a.length}`) : ""}</span>
                 </summary>
                 <div className="h-detail">
                   {(r.fills ?? []).map((f, i) => (
                     <div key={i} className="small" style={{ marginBottom: 6 }}>
-                      <b>#{i + 1} {local(f.at)}</b> — {COMBO[f.combo]}: {V.short} {f.pm_shares} × {ct(f.pm_avg)} ({usd(f.pm_cost)} + {usd(f.pm_fees)} kosten) · Kalshi {f.k_shares} × {ct(f.k_avg)} ({usd(f.k_cost)} + {usd(f.k_fees)} kosten{f.simultaneous ? ", tegelijk verstuurd" : `, ${f.k_delay_ms} ms later`})
+                      <b>#{i + 1} {local(f.at)}</b> — {COMBO[f.combo]}: {V.short} {f.pm_shares} × {ct(f.pm_avg)} ({usd(f.pm_cost)} + {usd(f.pm_fees)} kosten) · {V.k} {f.k_shares} × {ct(f.k_avg)} ({usd(f.k_cost)} + {usd(f.k_fees)} kosten{f.simultaneous ? ", tegelijk verstuurd" : `, ${f.k_delay_ms} ms later`})
                       {f.unwind_shares ? <> · {f.unwind_shares} {V.short} terugverkocht voor {usd(f.unwind_proceeds)}</> : null}
-                      {f.k_unwind_shares ? <> · {f.k_unwind_shares} Kalshi terugverkocht voor {usd(f.k_unwind_proceeds ?? 0)}</> : null} → verwacht {usd(f.net_expected, true)}
+                      {f.k_unwind_shares ? <> · {f.k_unwind_shares} {V.k} terugverkocht voor {usd(f.k_unwind_proceeds ?? 0)}</> : null} → verwacht {usd(f.net_expected, true)}
                     </div>
                   ))}
                   {a.length ? <ul className="w-checks">{a.map((x, i) => <li key={i} className={x.ok ? "ok" : "bad"}><b>{x.ok ? "✓" : "✕"} {x.rule}</b><span>{x.detail}</span></li>)}</ul> : null}
-                  {r.mismatch && !r.fills?.length ? <div className="muted small">Geen trade, maar de platforms waren het oneens: {V.pm} {r.pm_winner?.toUpperCase()}, Kalshi {r.k_result?.toUpperCase()}.</div> : null}
+                  {r.mismatch && !r.fills?.length ? <div className="muted small">Geen trade, maar de platforms waren het oneens: {V.pm} {r.pm_winner?.toUpperCase()}, {V.k} {r.k_result?.toUpperCase()}.</div> : null}
                 </div>
               </details>
             );
@@ -245,24 +251,24 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   const t = ticks[ticks.length - 1];
   const start = r ? Date.parse(r.start_ts) : Math.floor(now / W) * W;
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
-  const comboOk = (c: Combo) => venue === "us" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
+  const comboOk = (c: Combo) => !V.gap || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
     <div className="w-card live">
       <div className="lr-head">
         <div className="lr-asset">
           <span className="a-icon" style={{ background: AS[a].c }}>{AS[a].icon}</span>
           <div>
-            <div className="lr-title">{AS[a].full} <span className="muted">15 min · {V.pm} ↔ Kalshi</span></div>
-            <div className="lr-sub">{r?.pm_slug ? <a href={V.link(r)} target="_blank" rel="noreferrer">{V.pm} ↗</a> : "–"} · {r?.k_ticker ? <a href={`https://kalshi.com/markets/kx${a}15m`} target="_blank" rel="noreferrer">Kalshi ↗</a> : "–"} · {venue === "us" ? `kosten Θ ${N(r?.pm_fee_rate)}` : `PM-kosten ${Math.round(N(r?.pm_fee_rate) * 100)}%`}</div>
+            <div className="lr-title">{AS[a].full} <span className="muted">15 min · {V.pm} ↔ {V.k}</span></div>
+            <div className="lr-sub">{r?.pm_slug ? <a href={V.link(r)} target="_blank" rel="noreferrer">{V.pm} ↗</a> : "–"} · {r?.k_ticker ? <a href={V.kLink(a)} target="_blank" rel="noreferrer">{V.k} ↗</a> : "–"} · {venue !== "pm" ? `kosten Θ ${N(r?.pm_fee_rate)}` : `PM-kosten ${Math.round(N(r?.pm_fee_rate) * 100)}%`}</div>
           </div>
         </div>
         <div className="lr-stat"><b className={`num ${cls(stat?.pnl)}`}>{usd(N(stat?.pnl), true)}</b><span className="muted small">{stat?.traded ?? 0} trades</span></div>
       </div>
 
       <div className="xc-ref">
-        <div><span className="muted small">Startprijs {V.pm}</span><b className="num">{px(r?.pm_open_price ?? null)}</b></div>
-        <div><span className="muted small">Doelprijs Kalshi</span><b className="num">{px(r?.k_target ?? null)}</b></div>
-        {venue === "us" ? <div><span className="muted small">Bron</span><b className="pos">zelfde index</b></div>
+        <div><span className="muted small">Startprijs {V.pm}{venue === "gm" ? " (CF)" : ""}</span><b className="num">{px(r?.pm_open_price ?? null)}</b></div>
+        <div><span className="muted small">{V.kTarget}</span><b className="num">{px(r?.k_target ?? null)}</b></div>
+        {!V.gap ? <div><span className="muted small">Bron</span><b className="pos">zelfde index</b></div>
           : <div><span className="muted small">Verschil</span><b className={`num ${gapPct !== null && Math.abs(gapPct) <= cfg.maxGapPct ? "pos" : gapPct !== null ? "neg" : ""}`}>{gapPct === null ? "–" : `${gapPct >= 0 ? "+" : ""}${(gapPct * 100).toFixed(3)}%`}</b></div>}
       </div>
 
@@ -274,7 +280,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
           const allowed = comboOk(c);
           return (
             <div key={c} className={`w-tile ${c === "pm_up_k_no" ? "up" : "down"} ${inside && allowed !== false ? "target" : ""}`}>
-              <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ NO Kalshi` : `▼ DOWN ${V.short} + ▲ YES Kalshi`}</span></div>
+              <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ NO ${V.k}` : `▼ DOWN ${V.short} + ▲ YES ${V.k}`}</span></div>
               <div className="t-ask num">{ct(sum)}</div>
               <div className="t-lbl">{ct(pmP)} + {ct(kP)} · grens ≤ {ct(cfg.maxCombined)}</div>
               <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? "⛔ startprijzen ongunstig voor deze combinatie" : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
@@ -283,19 +289,19 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
         })}
       </div>
 
-      <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} />
-      <Chart pmName={V.pm} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
-      <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} short={V.short} fills={r?.fills ?? []} />
+      <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} kn={V.k} cfFirst={venue === "gm"} />
+      <Chart pmName={V.pm} kn={V.k} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
+      <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} kn={V.k} short={V.short} fills={r?.fills ?? []} />
       <div className="w-calc">
         {r?.fills?.length ? r.fills.map((f, i) => (
           <div key={i} className="w-calcgrid done">
             <div><span className="muted">{V.short} {f.pm_side.toUpperCase()}</span><b className="num">{ct(f.pm_avg)}</b></div><div className="op">+</div>
-            <div><span className="muted">Kalshi {f.k_side.toUpperCase()}</span><b className="num">{ct(f.k_avg)}</b></div><div className="op">=</div>
+            <div><span className="muted">{V.k} {f.k_side.toUpperCase()}</span><b className="num">{ct(f.k_avg)}</b></div><div className="op">=</div>
             <div><span className="muted">{f.pairs} paren</span><b className="num">{ct(f.combined)}</b></div><div className="op">→</div>
             <div><span className="muted">verwacht na kosten</span><b className={`num ${cls(f.net_expected)}`}>{usd(f.net_expected, true)}</b></div>
           </div>
         )) : <div className="w-note muted">{r?.note ?? "Kijkt mee. Koopt alleen als een paar na alle kosten echt winst geeft."}</div>}
-        {r?.status === "settled" ? <div className={cls(r.pnl)}>Uitslag: {V.pm} {r.pm_winner?.toUpperCase()}, Kalshi {r.k_result?.toUpperCase()}{r.mismatch ? " (⚠ oneens)" : ""} → {usd(r.pnl, true)}</div> : null}
+        {r?.status === "settled" ? <div className={cls(r.pnl)}>Uitslag: {V.pm} {r.pm_winner?.toUpperCase()}, {V.k} {r.k_result?.toUpperCase()}{r.mismatch ? " (⚠ oneens)" : ""} → {usd(r.pnl, true)}</div> : null}
       </div>
     </div>
   );
@@ -304,15 +310,17 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
 const fmtUsd = (v: number) => v >= 1000 ? `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : v >= 10 ? `$${v.toFixed(3)}` : `$${v.toFixed(4)}`;
 
 /** De echte koers (CF Benchmarks-index, per seconde) tegenover de startprijs: boven = UP wint, onder = DOWN wint. */
-function SpotChart({ ticks, start, cfg, r, a, pmName }: { ticks: Tick[]; start: number; cfg: XcCfg; r?: XRound; a: A; pmName: string }) {
+function SpotChart({ ticks, start, cfg, r, a, pmName, kn, cfFirst }: { ticks: Tick[]; start: number; cfg: XcCfg; r?: XRound; a: A; pmName: string; kn: string; cfFirst?: boolean }) {
   const pts = ticks.filter((t) => t.spot !== null && t.spot !== undefined && Number(t.spot) > 0).map((t) => ({ t: Date.parse(t.ts), v: Number(t.spot) }));
-  const target = r?.k_target !== null && r?.k_target !== undefined ? Number(r.k_target) : null;
-  const pmStart = r?.pm_open_price !== null && r?.pm_open_price !== undefined ? Number(r.pm_open_price) : null;
+  const kT = r?.k_target !== null && r?.k_target !== undefined ? Number(r.k_target) : null;
+  const pmT = r?.pm_open_price !== null && r?.pm_open_price !== undefined ? Number(r.pm_open_price) : null;
+  // de koers is de CF-index: bij Gemini (andere bron) is de CF-startprijs de hoofdlijn en de Gemini-startprijs de tweede lijn
+  const target = cfFirst ? pmT : kT, pmStart = cfFirst ? kT : pmT, otherName = cfFirst ? `${kn} (Lukka)` : pmName;
   const last = pts[pts.length - 1]?.v ?? null;
   const diff = last !== null && target !== null ? last - target : null;
   const lines = [] as { v: number; label: string; color: string; align?: "start" | "end" }[];
   if (target !== null) lines.push({ v: target, label: `startprijs ${fmtUsd(target)}`, color: "#f5b83d" });
-  if (pmStart !== null && target !== null && Math.abs(pmStart - target) / target > 0.00002) lines.push({ v: pmStart, label: `start ${pmName} ${fmtUsd(pmStart)}`, color: "#8c8cff", align: "start" });
+  if (pmStart !== null && target !== null && Math.abs(pmStart - target) / target > 0.00002) lines.push({ v: pmStart, label: `start ${otherName} ${fmtUsd(pmStart)}`, color: "#8c8cff", align: "start" });
   const span = Math.max(...[...pts.map((p) => Math.abs(p.v - (target ?? p.v))), (target ?? last ?? 1) * 0.0004]) * 2.2;
   return (
     <LiveChart height={190} spec={{
@@ -320,13 +328,13 @@ function SpotChart({ ticks, start, cfg, r, a, pmName }: { ticks: Tick[]; start: 
       lines, zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
       empty: "Koers van deze munt is niet beschikbaar (alleen BTC, ETH, SOL en XRP)",
       title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span> <Live ticks={ticks} />{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: last !== null && last < 10 ? 4 : 2 })} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
-      legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">startprijs (Kalshi-doelprijs)</span><span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
+      legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">{cfFirst ? `startprijs ${pmName} (CF)` : `startprijs (${kn}-doelprijs)`}</span>{cfFirst ? <span className="lg" style={{ color: "#8c8cff" }}>startprijs {kn}</span> : null}<span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
     }} />
   );
 }
 
 /** Losse prijzen per platform (laagste verkoopprijs), zodat je ziet welk platform beweegt. */
-function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; a: A; pmName: string; short: string; fills: Fill[] }) {
+function PlatformChart({ ticks, start, cfg, a, pmName, kn, short, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; a: A; pmName: string; kn: string; short: string; fills: Fill[] }) {
   const pt = (k: "pm_up_ask" | "pm_down_ask" | "k_yes_ask" | "k_no_ask") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={220} spec={{
@@ -334,21 +342,21 @@ function PlatformChart({ ticks, start, cfg, a, pmName, short, fills }: { ticks: 
       zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
       markers: fills.filter((f) => f.pairs > 0).flatMap((f) => [
         { t: Date.parse(f.at), v: f.pm_avg, color: f.pm_side === "up" ? "#22d37a" : "#ff5c5c", label: `${short} ${f.pm_side.toUpperCase()} ${ct(f.pm_avg)}` },
-        { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `Kalshi ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
+        { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `${kn} ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
       ]),
       series: [
-        { key: `ky${a}`, label: "Kalshi YES", color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false, dash: true, step: true },
-        { key: `kn${a}`, label: "Kalshi NO", color: "#ff9d4d", pts: pt("k_no_ask"), fill: false, dash: true, step: true },
+        { key: `ky${a}`, label: `${kn} YES`, color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false, dash: true, step: true },
+        { key: `kn${a}`, label: `${kn} NO`, color: "#ff9d4d", pts: pt("k_no_ask"), fill: false, dash: true, step: true },
         { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false, step: true },
         { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false, step: true },
       ],
-      title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en Kalshi</span> <Live ticks={ticks} /></>,
-      legend: <><span className="lg-grp"><span className="muted small">UP-kant:</span><span className="lg up">{short} UP</span><span className="lg dash" style={{ color: "#3fd0e0" }}>Kalshi YES</span></span><span className="lg-grp"><span className="muted small">DOWN-kant:</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#ff9d4d" }}>Kalshi NO</span></span><span className="muted small">liggen de lijnen van één kant op elkaar, dan zijn beide platforms het eens</span></>,
+      title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en {kn}</span> <Live ticks={ticks} /></>,
+      legend: <><span className="lg-grp"><span className="muted small">UP-kant:</span><span className="lg up">{short} UP</span><span className="lg dash" style={{ color: "#3fd0e0" }}>{kn} YES</span></span><span className="lg-grp"><span className="muted small">DOWN-kant:</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#ff9d4d" }}>{kn} NO</span></span><span className="muted small">liggen de lijnen van één kant op elkaar, dan zijn beide platforms het eens</span></>,
     }} />
   );
 }
 
-function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
+function Chart({ pmName, kn, ticks, start, cfg, fills, a }: { pmName: string; kn: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
   const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={290} spec={{
@@ -359,8 +367,8 @@ function Chart({ pmName, ticks, start, cfg, fills, a }: { pmName: string; ticks:
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
       series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
-      title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + Kalshi)</span> <Live ticks={ticks} /></>,
-      legend: <><span className="lg up">UP {pmName} + NO Kalshi</span><span className="lg down">DOWN {pmName} + YES Kalshi</span><span className="lg zone-k">kanszone (≤ {ct(cfg.maxCombined, 0)})</span><span className="lg zone-s">stopzone</span><span className="muted small">uitschieters boven 110¢ worden aan de rand afgekapt</span></>,
+      title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + {kn})</span> <Live ticks={ticks} /></>,
+      legend: <><span className="lg up">UP {pmName} + NO {kn}</span><span className="lg down">DOWN {pmName} + YES {kn}</span><span className="lg zone-k">kanszone (≤ {ct(cfg.maxCombined, 0)})</span><span className="lg zone-s">stopzone</span><span className="muted small">uitschieters boven 110¢ worden aan de rand afgekapt</span></>,
     }} />
   );
 }

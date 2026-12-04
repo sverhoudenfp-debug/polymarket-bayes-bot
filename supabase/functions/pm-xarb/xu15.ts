@@ -106,7 +106,7 @@ export function usSides(md: any, nowMs = Date.now(), maxAgeMs = Infinity): { up:
   };
 }
 
-type UsMarket = { slug: string; event: string; fee: FeeModel; theta: number; minOrder: number };
+export type UsMarket = { slug: string; event: string; fee: FeeModel; theta: number; minOrder: number };
 type KMarket = { ticker: string; target: number | null; open: string; close: string; fee: FeeModel; mult: number | null };
 export type PBook = { asks: Level[]; bids: Level[]; ageMs?: number };
 /** Max. leeftijd van een Polymarket US-orderboek (ms). Ouder = verouderd (cache) → niet handelen. */
@@ -114,7 +114,7 @@ export const MAX_BOOK_AGE = 4_000;
 /** Altijd vers ophalen: de gateway cachet anders tot 30 s. */
 export const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
 
-async function loadUs(asset: string, startMs: number, theta: number): Promise<UsMarket | null> {
+export async function loadUs(asset: string, startMs: number, theta: number): Promise<UsMarket | null> {
   const event = usEventSlug(asset, startMs);
   let slug: string | null = null;
   try {

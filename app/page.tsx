@@ -1,4 +1,4 @@
-// Vier strategieën (4, 5, 6 en 7), elk met eigen testsaldo. Strategie 6 is het hoofdvenster.
+// Vijf strategieën (4, 5, 6, 7 en 8), elk met eigen testsaldo. Strategie 6 is het hoofdvenster.
 // De server haalt de eerste gegevens op; daarna ververst alles zichzelf.
 import { q, type Settings } from "@/lib/db";
 import type { XaStats, XExec, XOpp, XPair } from "./CrossBoard";
@@ -11,15 +11,15 @@ export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ s?: string; d?: string }> }) {
   const sp = await searchParams;
-  const sel: Sid = sp.s === "xa" || sp.s === "xc" || sp.s === "xl" ? sp.s : "xu";
+  const sel: Sid = sp.s === "xa" || sp.s === "xc" || sp.s === "xl" || sp.s === "xg" ? sp.s : "xu";
   const sub: Sub = sp.d === "all" ? "all" : "15m";
   const settingsRows = await q<Settings>("pm_settings", "select=*");
   const s = (settingsRows[0] ?? {}) as Record<string, unknown>;
   const epoch = "1970-01-01T00:00:00Z";
-  const resetXa = String(s.xa_reset_at ?? epoch), resetXc = String(s.xc15_reset_at ?? epoch), resetXu = String(s.xu15_reset_at ?? epoch), resetXus = String(s.xus_reset_at ?? epoch), resetLad = String(s.lad_reset_at ?? epoch);
+  const resetXa = String(s.xa_reset_at ?? epoch), resetXc = String(s.xc15_reset_at ?? epoch), resetXu = String(s.xu15_reset_at ?? epoch), resetXus = String(s.xus_reset_at ?? epoch), resetLad = String(s.lad_reset_at ?? epoch), resetXg = String(s.xg15_reset_at ?? epoch);
   const enc = encodeURIComponent;
   const nowIso = new Date().toISOString();
-  const [xa, pairs, opps, execs, xc, xcRounds, xu, xuRounds, xus, usPairs, usGroups, lad, ladScan, ladTrades] = await Promise.all([
+  const [xa, pairs, opps, execs, xc, xcRounds, xu, xuRounds, xus, usPairs, usGroups, lad, ladScan, ladTrades, xg, xgRounds] = await Promise.all([
     q<XaStats>("pm_xa_stats", "select=*"),
     q<XPair>("pm_cross_markets", "select=id,pm_question,kalshi_title,kalshi_market_id,polymarket_market_id,matching_status,market_type,best_combined,price_at,pm_end,kalshi_close&matching_status=in.(approved,ai_checked,experimental)&order=best_combined.asc.nullslast&limit=80"),
     q<XOpp>("pm_cross_opportunities", `select=*&last_seen=gte.${enc(resetXa)}&order=last_seen.desc&limit=60`),
@@ -34,6 +34,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
     q<LadStats>("pm_lad_stats", "select=*"),
     q<LadScan>("pm_lad_scan", `select=*&settle_at=gt.${enc(nowIso)}&order=settle_at.asc&limit=80`),
     q<LadTrade>("pm_lad_trades", `select=*&created_at=gte.${enc(resetLad)}&order=created_at.desc&limit=200`),
+    q<XcStats>("pm_xg15_stats", "select=*"),
+    q<XRound>("pm_xg15_rounds", `select=*&start_ts=gte.${enc(resetXg)}&order=start_ts.desc&limit=400`),
   ]);
   const off = (pre: string) => s[`${pre}_enabled`] === false || !!s[`${pre}_kill_switch`] || !!s.kill_switch;
   return (
@@ -46,6 +48,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
       xuCfg={{ maxCombined: Number(s.xu15_max_combined ?? 0.97), minNet: Number(s.xu15_min_net_per_pair ?? 0.01), safety: Number(s.xu15_safety_margin ?? 0.005),
         maxUsd: Number(s.xu15_max_usd_per_round ?? 20), maxGapPct: 0, entryAfter: Number(s.xu15_entry_after_sec ?? 15) * 1000,
         stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, enabled: !off("xu15"), resetAt: resetXu }}
+      xg={xg[0] ?? null} xgRounds={xgRounds}
+      xgCfg={{ maxCombined: Number(s.xg15_max_combined ?? 0.97), minNet: Number(s.xg15_min_net_per_pair ?? 0.005), safety: Number(s.xg15_safety_margin ?? 0.005),
+        maxUsd: Number(s.xg15_max_usd_per_round ?? 20), maxGapPct: Number(s.xg15_max_ref_gap_pct ?? 0.0002), entryAfter: Number(s.xg15_entry_after_sec ?? 15) * 1000,
+        stopBefore: Number(s.xg15_stop_before_end_sec ?? 120) * 1000, enabled: !off("xg15"), resetAt: resetXg }}
       xus={xus[0] ?? null} usPairs={usPairs} usGroups={usGroups}
       lad={lad[0] ?? null} ladScan={ladScan} ladTrades={ladTrades}
       ladCfg={{ maxCombined: Number(s.lad_max_combined ?? 0.97), minNet: Number(s.lad_min_net_per_pair ?? 0.005), maxUsd: Number(s.lad_max_usd_per_trade ?? 20),
