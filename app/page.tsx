@@ -9,7 +9,7 @@ import Workspace, { type Sid, type Sub } from "./Workspace";
 
 export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ s?: string; d?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ s?: string; d?: string; t?: string }> }) {
   const sp = await searchParams;
   const sel: Sid = sp.s === "xa" || sp.s === "xc" || sp.s === "xl" || sp.s === "xg" ? sp.s : "xu";
   const sub: Sub = sp.d === "all" ? "all" : "15m";
@@ -39,7 +39,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
   ]);
   const off = (pre: string) => s[`${pre}_enabled`] === false || !!s[`${pre}_kill_switch`] || !!s.kill_switch;
   return (
-    <Workspace sel={sel} sub={sub} xa={xa[0] ?? null}
+    <Workspace sel={sel} sub={sub} gtf={sp.t === "5" ? 5 : 15} xa={xa[0] ?? null}
       xc={xc[0] ?? null} xcRounds={xcRounds}
       xcCfg={{ maxCombined: Number(s.xc15_max_combined ?? 0.97), minNet: Number(s.xc15_min_net_per_pair ?? 0.01), safety: Number(s.xc15_safety_margin ?? 0.005),
         maxUsd: Number(s.xc15_max_usd_per_round ?? 30), maxGapPct: Number(s.xc15_max_ref_gap_pct ?? 0.0003), entryAfter: Number(s.xc15_entry_after_sec ?? 15) * 1000,

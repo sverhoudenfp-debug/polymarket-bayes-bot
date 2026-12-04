@@ -77,6 +77,8 @@ export const FIELDS: Record<string, Field> = {
   xg15_max_ref_gap_pct: { type: "num", min: 0, max: 0.005 },
   xg15_entry_after_sec: { type: "int", min: 0, max: 300 },
   xg15_stop_before_end_sec: { type: "int", min: 30, max: 600 },
+  xg15_5m_entry_after_sec: { type: "int", min: 0, max: 120 },
+  xg15_5m_stop_before_end_sec: { type: "int", min: 15, max: 240 },
   xu15_max_fills: { type: "int", min: 1, max: 10 },
   xu15_entry_after_sec: { type: "int", min: 0, max: 300 },
   xu15_stop_before_end_sec: { type: "int", min: 30, max: 600 },

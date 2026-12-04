@@ -1,4 +1,4 @@
-// Strategie 8 — Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (ALTIJD paper).
+// Strategie 8 — Kruis-arbitrage 15 én 5 min: Polymarket US ↔ Gemini (ALTIJD paper).
 //
 // Polymarket US en Gemini Predictions hebben elke 15 minuten dezelfde vraag voor BTC, ETH, SOL en XRP, in dezelfde
 // vensters. Maar ze gebruiken een ANDERE prijsbron:
@@ -24,7 +24,8 @@ import { loadUs, planWithStake, spotPrices, usBooks, usMarketSlugGuess, usResult
 import { GM_FEE, gmBookRest, gmEvent, gmEventTicker, GmLive, type GMarket, gmResult } from "./gemini.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
-const WIN = 900_000;
+const WEB = "https://web.polymarket.us";
+export const XG_TFS = [15, 5] as const;
 export const XG_ASSETS = ["btc", "eth", "sol", "xrp"] as const;
 const NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP" };
 // deno-lint-ignore no-explicit-any
@@ -45,6 +46,11 @@ export const xgCfg = (s: S): XuCfg => ({
   bigNet: Number(s.xg15_big_net_per_pair ?? 0.05), bigMaxUsd: Number(s.xg15_big_max_usd_per_round ?? 40),
 });
 
+/** Per venster: 5-minutenrondes zijn korter, dus later stoppen en eerder beginnen (instelbaar). */
+export const tfCfg = (c: XuCfg, s: S, tf: number): XuCfg => tf === 5
+  ? { ...c, entryAfter: Number(s.xg15_5m_entry_after_sec ?? 10) * 1000, stopBefore: Number(s.xg15_5m_stop_before_end_sec ?? 60) * 1000 }
+  : c;
+
 export const POLL_MS = 1000, CONFIRM_WINDOW_MS = 3000;
 /** Een live Gemini-boek ouder dan dit telt niet (verbinding hapert). */
 export const GM_MAX_AGE = 15_000;
@@ -57,6 +63,36 @@ export function auditXg(r: any) {
     rule: c.rule.replace(/Kalshi/g, "Gemini").replace("Gemini (7% × 1 × P × (1−P), naar boven op centen)", "Gemini (7% × P × (1−P), naar boven op centen)"),
     detail: c.detail.replace(/Kalshi/g, "Gemini"),
   }));
+}
+
+/**
+ * CF-startprijs uit de koersgeschiedenis van Polymarket US (CF Benchmarks RTI per seconde): gemiddelde van de 60 seconden
+ * vóór de start — dezelfde regel als Polymarket US. Voor de 5-minutenrondes (Kalshi heeft die niet).
+ */
+// deno-lint-ignore no-explicit-any
+export function cfAvgFromCandles(candles: any[], startMs: number): number | null {
+  const tOf = (c: any): number => {
+    const v = c?.time ?? c?.timestamp ?? c?.t ?? c?.openTime ?? c?.startTime ?? c?.start ?? c?.bucketStart;
+    if (v === undefined || v === null) return NaN;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n > 1e12 ? n : n * 1000;
+    return Date.parse(String(v));
+  };
+  const xs = (candles ?? []).map((c) => ({ t: tOf(c), v: Number(c?.close) }))
+    .filter((x) => Number.isFinite(x.t) && Number.isFinite(x.v) && x.v > 0 && x.t >= startMs - 60_000 && x.t < startMs);
+  if (xs.length < 50) return null; // te weinig seconden → liever geen startprijs dan een verkeerde
+  return xs.reduce((a, x) => a + x.v, 0) / xs.length;
+}
+async function cfStartSpot(asset: string, startMs: number): Promise<number | null> {
+  if (Date.now() < startMs + 2_000) return null;
+  try {
+    const r = await fetch(`${WEB}/gateway.asset_prices.v1.AssetPricesService/GetAssetPriceHistory`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assets: [`crypto:${asset}`], bucket: "ASSET_PRICE_BUCKET_1S", from: String(Math.floor(startMs / 1000) - 70), to: String(Math.floor(startMs / 1000) + 1) }),
+    });
+    if (!r.ok) return null;
+    return cfAvgFromCandles((await r.json())?.series?.[0]?.candles ?? [], startMs);
+  } catch { return null; }
 }
 
 /** CF Benchmarks-startprijs (zelfde index en regel als Polymarket US), alleen-lezen via Kalshi. */
@@ -80,33 +116,45 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   const c = xgCfg(s);
   const assets: string[] = (Array.isArray(s.xg15_assets) && s.xg15_assets.length ? s.xg15_assets : [...XG_ASSETS]).filter((a: string) => (XG_ASSETS as readonly string[]).includes(a));
   const t0 = Date.now();
+  const tfs: number[] = (Array.isArray(s.xg15_timeframes) && s.xg15_timeframes.length ? s.xg15_timeframes.map(Number) : [...XG_TFS]).filter((x: number) => x === 15 || x === 5);
   const usC = new Map<string, UsMarket | null>(), gC = new Map<string, GMarket | null>(), cfC = new Map<string, number | null>();
   const live = new GmLive();
   let polls = 0, events: string[] = [];
   let spotCache = new Map<string, number>(), spotAt = 0;
+  let cfCheck = "";
   try {
     while (Date.now() - t0 < 54_000) {
       polls++;
-      const now = Date.now(), start = Math.floor(now / WIN) * WIN, end = start + WIN;
+      const now = Date.now();
       try {
+        const jobs = tfs.flatMap((tf) => assets.map((a) => ({ a, tf })));
         // deno-lint-ignore no-explicit-any
-        const prep = await Promise.all(assets.map(async (a): Promise<{ a: string; pm: UsMarket; g: GMarket; r: any } | null> => {
-          const key = `${a}:${start}`;
-          if (!usC.has(key) || (!usC.get(key) && polls % 20 === 0)) usC.set(key, await loadUs(a, start, c.theta).catch(() => null));
+        const prep = await Promise.all(jobs.map(async ({ a, tf }): Promise<{ a: string; tf: number; start: number; end: number; pm: UsMarket; g: GMarket; r: any } | null> => {
+          const W = tf * 60_000, start = Math.floor(now / W) * W, end = start + W;
+          const key = `${a}:${tf}:${start}`;
+          if (!usC.has(key) || (!usC.get(key) && polls % 20 === 0)) usC.set(key, await loadUs(a, start, c.theta, tf).catch(() => null));
           // Gemini: event opnieuw ophalen zolang de startprijs nog niet bekend is (elke ±10 s, openbare limiet)
           const g0 = gC.get(key);
-          if (!gC.has(key) || ((!g0 || g0.target === null) && polls % 10 === 0)) gC.set(key, await gmEvent(gmEventTicker(a, end)).catch(() => g0 ?? null));
-          if (!cfC.get(key) && (polls === 1 || polls % 10 === 0)) cfC.set(key, await cfStart(a, end));
+          if (!gC.has(key) || ((!g0 || g0.target === null) && polls % 10 === 0)) gC.set(key, await gmEvent(gmEventTicker(a, end, tf)).catch(() => g0 ?? null));
+          if (!cfC.get(key) && (polls === 1 || polls % 10 === 0)) {
+            const cf = tf === 15 ? await cfStart(a, end) : await cfStartSpot(a, start);
+            cfC.set(key, cf);
+            // controle van de berekening: bij 15 min de eigen CF-berekening naast de Kalshi-startprijs leggen
+            if (tf === 15 && cf && !cfCheck) {
+              const mine = await cfStartSpot(a, start);
+              if (mine) cfCheck = `CF-check ${NL[a]}: Kalshi ${cf} · berekend ${mine.toFixed(4)} (${(((mine - cf) / cf) * 100).toFixed(4)}%)`;
+            }
+          }
           const pm = usC.get(key), g = gC.get(key), cf = cfC.get(key) ?? null;
-          let { data: r } = await db.from("pm_xg15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle();
+          let { data: r } = await db.from("pm_xg15_rounds").select("*").eq("asset", a).eq("tf", tf).eq("start_ts", iso(start)).maybeSingle();
           if (!r) {
             await db.from("pm_xg15_rounds").upsert({
-              asset: a, start_ts: iso(start), end_ts: iso(end), pm_slug: pm?.slug ?? usMarketSlugGuess(a, start), pm_market_id: pm?.event ?? null,
+              asset: a, tf, start_ts: iso(start), end_ts: iso(end), pm_slug: pm?.slug ?? usMarketSlugGuess(a, start, tf), pm_market_id: pm?.event ?? null,
               pm_fee_rate: c.theta, k_fee_multiplier: 1, k_ticker: g?.event ?? null, k_symbol: g?.symbol ?? null, k_index: g?.index ?? null,
               k_target: g?.target ?? null, k_open: g?.open ?? null, k_close: g?.close ?? null, pm_open_price: cf, max_gap_pct: c.maxGapPct,
               status: pm && g ? "watching" : "no_trade", note: !pm ? "markt niet gevonden op Polymarket US" : !g ? "markt niet gevonden op Gemini" : null,
-            }, { onConflict: "asset,start_ts", ignoreDuplicates: true });
-            ({ data: r } = await db.from("pm_xg15_rounds").select("*").eq("asset", a).eq("start_ts", iso(start)).maybeSingle());
+            }, { onConflict: "asset,start_ts,tf", ignoreDuplicates: true });
+            ({ data: r } = await db.from("pm_xg15_rounds").select("*").eq("asset", a).eq("tf", tf).eq("start_ts", iso(start)).maybeSingle());
           }
           if (!r || !pm || !g) return null;
           const patch: S = {};
@@ -117,7 +165,7 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
           if (r.k_target === null && g.target !== null) patch.k_target = g.target;
           if (r.pm_open_price === null && cf !== null) patch.pm_open_price = cf;
           if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xg15_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
-          return { a, pm, g, r };
+          return { a, tf, start, end, pm, g, r };
         }));
         const act = prep.filter((x): x is NonNullable<typeof x> => !!x);
         live.keep(act.map((x) => x.g.symbol));
@@ -128,7 +176,7 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
           const cash = await cashFree(db, s);
           for (const x of act) {
             const gb = live.get(x.g.symbol);
-            const ev = await tickXg(db, agent, c, x.a, x.pm, x.g, x.r, pb, gb && gb.ageMs <= GM_MAX_AGE ? gb.book : null, now, start, end, cash, spot.get(x.a) ?? null);
+            const ev = await tickXg(db, agent, tfCfg(c, s, x.tf), x.a, x.tf, x.pm, x.g, x.r, pb, gb && gb.ageMs <= GM_MAX_AGE ? gb.book : null, now, x.start, x.end, cash, spot.get(x.a) ?? null);
             if (ev) events.push(ev);
           }
         }
@@ -142,11 +190,11 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   await db.from("pm_xg15_rounds").update({ status: "no_trade", updated_at: iso() }).eq("status", "watching").lt("end_ts", iso());
   events = [...new Set(events)];
   const ws = live.msgs ? `${live.msgs} Gemini-updates` : "geen live Gemini-prijzen";
-  return `PM US ↔ Gemini 15m (${assets.map((a) => NL[a]).join("/")}): ${polls} prijscontroles, ${ws}${live.errors.length ? ` (${live.errors.length} verbindingsfouten)` : ""}${events.length ? ` · ${events.join(" · ")}` : ""}. ${settled}`;
+  return `PM US ↔ Gemini ${tfs.join("+")} min (${assets.map((a) => NL[a]).join("/")}): ${polls} prijscontroles, ${ws}${live.errors.length ? ` (${live.errors.length} verbindingsfouten)` : ""}${events.length ? ` · ${events.join(" · ")}` : ""}${cfCheck ? ` · ${cfCheck}` : ""}. ${settled}`;
 }
 
 // deno-lint-ignore no-explicit-any
-async function tickXg(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm: UsMarket, g: GMarket, r: any, pb: Map<string, PBook>, gk: KBook | null, now: number, start: number, end: number, cash: { free: number }, spot: number | null): Promise<string | null> {
+async function tickXg(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf: number, pm: UsMarket, g: GMarket, r: any, pb: Map<string, PBook>, gk: KBook | null, now: number, start: number, end: number, cash: { free: number }, spot: number | null): Promise<string | null> {
   const up = pb.get(`${pm.slug}:up`), dn = pb.get(`${pm.slug}:down`);
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(gk?.noAsks) !== null ? r4(best(up?.asks)! + best(gk?.noAsks)!) : null;
@@ -156,7 +204,7 @@ async function tickXg(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
   const patch: S = {};
   if (bestSeen.length && (r.best_combined_seen === null || Math.min(...bestSeen) < Number(r.best_combined_seen))) patch.best_combined_seen = Math.min(...bestSeen);
   const fills: Fill[] = r.fills ?? [];
-  const tag = `${NL[a]} ${hhmm(start)}`;
+  const tag = `${NL[a]} ${tf} min ${hhmm(start)}`;
   const canTrade = ["watching", "entered"].includes(r.status) && now - start >= c.entryAfter && now <= end - c.stopBefore && fills.length < c.maxFills;
   if (!canTrade || !up || !dn || !gk) {
     if (canTrade && !gk) patch.note = "nog geen live prijzen van Gemini";
@@ -301,7 +349,7 @@ async function settleXg(db: SupabaseClient, agent: Agent): Promise<string> {
           let pay = 0, pnl = 0;
           for (const f of r.fills ?? []) { const x = fillPnl(f, pmW, kR); pay += x.payout; pnl += x.pnl; }
           Object.assign(patch, { status: "settled", payout: r4(pay), pnl: r4(pnl) });
-          if (patch.mismatch) await agent.log(pnl >= 0 ? "trade" : "error", `${NL[r.asset]} ${hhmm(Date.parse(r.start_ts))}: PM US en Gemini ONEENS (PM US ${pmW.toUpperCase()}, Gemini ${kR === "yes" ? "JA" : "NEE"}) → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
+          if (patch.mismatch) await agent.log(pnl >= 0 ? "trade" : "error", `${NL[r.asset]} ${r.tf ?? 15} min ${hhmm(Date.parse(r.start_ts))}: PM US en Gemini ONEENS (PM US ${pmW.toUpperCase()}, Gemini ${kR === "yes" ? "JA" : "NEE"}) → ${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}`);
         } else patch.status = "no_trade";
         n++;
       }

@@ -16,7 +16,7 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-const W = 900_000;
+const W15 = 900_000;
 export const XA = ["btc", "eth", "sol", "xrp", "doge", "hype", "bnb"] as const;
 type A = (typeof XA)[number];
 const AS: Record<A, { n: string; full: string; icon: string; c: string }> = {
@@ -44,7 +44,7 @@ type Fill = {
   k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Lv[]; unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
   combined: number; net_expected: number; k_delay_ms: number; simultaneous?: boolean; k_unwind_shares?: number; k_unwind_proceeds?: number;
 };
-export type XRound = {
+export type XRound = { tf?: number;
   id: number; asset: A; start_ts: string; end_ts: string; pm_slug: string | null; pm_fee_rate: number | null; pm_open_price: number | null;
   k_ticker: string | null; k_target: number | null; status: string; fills: Fill[]; pairs: number | null; invested: number | null; fees: number | null;
   net_expected: number | null; best_combined_seen: number | null; pm_winner: string | null; k_result: string | null; mismatch: boolean | null;
@@ -56,7 +56,7 @@ export type XcStats = {
   wins: number; losses: number; pnl: number; expected_open: number; invested_settled: number; fees_paid: number; pairs: number; avg_all_in: number | null;
   best_combined: number | null; compared: number; mismatches: number; mismatches_traded: number;
 };
-export type XcCfg = { maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string };
+export type XcCfg = { maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string; winMs?: number };
 
 const N = (x: unknown) => Number(x ?? 0);
 const ct = (x: number | null | undefined, d = 1) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? "–" : `${(Number(x) * 100).toFixed(d)}¢`);
@@ -71,8 +71,12 @@ const et = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { timeZone
 const local = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
-export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; venue?: Venue }) {
+export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm", tf = 15 }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; venue?: Venue; tf?: number }) {
   const V = VEN[venue], XA = V.assets;
+  // vensterlengte: 15 min (standaard) of 5 min (strategie 8); alleen strategie 8 heeft een tf-kolom
+  const W = tf * 60_000, cfg = useMemo(() => ({ ...cfg0, winMs: W }), [cfg0, W]);
+  const tfQ = venue === "gm" ? `&tf=eq.${tf}` : "";
+  const isTf = (r: XRound) => venue !== "gm" || Number(r.tf ?? 15) === tf;
   const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + NO ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + YES ${V.k}` };
   const [rounds, setRounds] = useState<XRound[]>(initialRounds);
   const [ticks, setTicks] = useState<Record<number, Tick[]>>({});
@@ -93,7 +97,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
     (async () => {
       while (!stop) {
         const start = new Date(Math.floor(Date.now() / W) * W).toISOString();
-        const cur = await get<XRound[]>(`${V.t}_rounds?select=*&start_ts=eq.${encodeURIComponent(start)}`);
+        const cur = await get<XRound[]>(`${V.t}_rounds?select=*&start_ts=eq.${encodeURIComponent(start)}${tfQ}`);
         if (cur) {
           merge(cur);
           const key = cur.map((r) => r.id).sort().join(",");
@@ -129,7 +133,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
   const start = Math.floor(now / W) * W, left = start + W - now;
   const cur = useMemo(() => {
     const o = {} as Record<A, XRound | undefined>;
-    for (const a of XA) o[a] = rounds.find((r) => r.asset === a && Date.parse(r.start_ts) === start);
+    for (const a of XA) o[a] = rounds.find((r) => r.asset === a && Date.parse(r.start_ts) === start && isTf(r));
     return o;
   }, [rounds, start]);
   const lastTick = Object.values(ticks).flat().reduce((m, t) => Math.max(m, Date.parse(t.ts)), 0);
@@ -137,7 +141,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
 
   const evRounds = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt));
   useNewEvents(evRounds, (r) => {
-    const n = `${AS[r.asset].n} 15 min`, out: [string, { kind: "buy" | "win" | "loss" | "warn"; title: string; sub?: string; value?: string }][] = [];
+    const n = `${AS[r.asset].n} ${r.tf ?? 15} min`, out: [string, { kind: "buy" | "win" | "loss" | "warn"; title: string; sub?: string; value?: string }][] = [];
     (r.fills ?? []).forEach((f, i) => out.push([`${r.id}f${i}`, f.pairs > 0
       ? { kind: "buy", title: `${n}: ${f.pairs} paren gekocht`, sub: `${COMBO[f.combo]} · ${ct(f.pm_avg)} + ${ct(f.k_avg)} = ${ct(f.combined)}`, value: usd(f.net_expected, true) }
       : { kind: "warn", title: `${n}: andere kant niet gevuld`, sub: "teruggedraaid tegen de echte biedprijs", value: usd(f.net_expected, true) }]));
@@ -162,8 +166,8 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
 
   return (
     <div className="w-board">
-      <Hero name={`Kruis 15 min · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
-        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
+      <Hero name={`${venue === "gm" ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${venue === "gm" ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : cfg.enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!cfg.enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
@@ -217,7 +221,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
             return (
               <details key={r.id} className="h-row">
                 <summary>
-                  <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}</span>
+                  <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}{venue === "gm" ? <em className="h-tf">{r.tf ?? 15}m</em> : null}</span>
                   <span className={`w-pill ${st[1]}`}>{st[0]}{r.mismatch ? " · ⚠ oneens" : ""}</span>
                   <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}` : `${V.k} niet gevuld → teruggedraaid`).join(" · ") : "–"}</span>
                   <span className="num h-pair">{r.invested && r.pairs ? ct(N(r.invested) / N(r.pairs), 1) : "–"}</span>
@@ -249,7 +253,7 @@ export default function XcBoard({ stats, cfg, initialRounds, venue = "pm" }: { s
 
 function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Venue]; venue: Venue; a: A; r?: XRound; ticks: Tick[]; cfg: XcCfg; now: number; stat?: { pnl: number; traded: number } }) {
   const t = ticks[ticks.length - 1];
-  const start = r ? Date.parse(r.start_ts) : Math.floor(now / W) * W;
+  const start = r ? Date.parse(r.start_ts) : Math.floor(now / (cfg.winMs ?? W15)) * (cfg.winMs ?? W15);
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
   const comboOk = (c: Combo) => !V.gap || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
@@ -324,8 +328,8 @@ function SpotChart({ ticks, start, cfg, r, a, pmName, kn, cfFirst }: { ticks: Ti
   const span = Math.max(...[...pts.map((p) => Math.abs(p.v - (target ?? p.v))), (target ?? last ?? 1) * 0.0004]) * 2.2;
   return (
     <LiveChart height={190} spec={{
-      start, win: 900, free: true, minSpan: span, fmt: fmtUsd, series: [{ key: `sp${a}`, label: `koers ${AS[a].n}`, color: AS[a].c, pts, fill: false }],
-      lines, zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
+      start, win: (cfg.winMs ?? W15) / 1000, free: true, minSpan: span, fmt: fmtUsd, series: [{ key: `sp${a}`, label: `koers ${AS[a].n}`, color: AS[a].c, pts, fill: false }],
+      lines, zones: [{ from: start + (cfg.winMs ?? W15) - cfg.stopBefore, to: start + (cfg.winMs ?? W15), color: "rgba(255,92,92,.06)" }],
       empty: "Koers van deze munt is niet beschikbaar (alleen BTC, ETH, SOL en XRP)",
       title: <><b>Koers {AS[a].n}</b> <span className="muted">· CF Benchmarks-index tegenover de startprijs</span> <Live ticks={ticks} />{diff !== null ? <span className={`lc-chip ${diff >= 0 ? "up" : "down"}`}>{diff >= 0 ? "▲" : "▼"} ${Math.abs(diff).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: last !== null && last < 10 ? 4 : 2 })} · nu {diff >= 0 ? "UP" : "DOWN"}</span> : null}</>,
       legend: <><span className="lg" style={{ color: AS[a].c }}>koers per seconde</span><span className="lg zone-a">{cfFirst ? `startprijs ${pmName} (CF)` : `startprijs (${kn}-doelprijs)`}</span>{cfFirst ? <span className="lg" style={{ color: "#8c8cff" }}>startprijs {kn}</span> : null}<span className="muted small">boven de lijn = UP/JA wint · onder = DOWN/NEE wint</span></>,
@@ -338,8 +342,8 @@ function PlatformChart({ ticks, start, cfg, a, pmName, kn, short, fills }: { tic
   const pt = (k: "pm_up_ask" | "pm_down_ask" | "k_yes_ask" | "k_no_ask") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={220} spec={{
-      start, win: 900, domain: [0, 1],
-      zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.06)" }],
+      start, win: (cfg.winMs ?? W15) / 1000, domain: [0, 1],
+      zones: [{ from: start + (cfg.winMs ?? W15) - cfg.stopBefore, to: start + (cfg.winMs ?? W15), color: "rgba(255,92,92,.06)" }],
       markers: fills.filter((f) => f.pairs > 0).flatMap((f) => [
         { t: Date.parse(f.at), v: f.pm_avg, color: f.pm_side === "up" ? "#22d37a" : "#ff5c5c", label: `${short} ${f.pm_side.toUpperCase()} ${ct(f.pm_avg)}` },
         { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `${kn} ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
@@ -360,8 +364,8 @@ function Chart({ pmName, kn, ticks, start, cfg, fills, a }: { pmName: string; kn
   const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={290} spec={{
-      start, win: 900, minSpan: 0.14, clamp: [0.4, 1.1],
-      zones: [{ from: start + W - cfg.stopBefore, to: start + W, color: "rgba(255,92,92,.08)" }],
+      start, win: (cfg.winMs ?? W15) / 1000, minSpan: 0.14, clamp: [0.4, 1.1],
+      zones: [{ from: start + (cfg.winMs ?? W15) - cfg.stopBefore, to: start + (cfg.winMs ?? W15), color: "rgba(255,92,92,.08)" }],
       bands: [{ lo: 0, hi: cfg.maxCombined, color: "rgba(34,211,122,.07)", label: "kanszone · hier kan de bot kopen" }, { lo: 1, hi: 2, color: "rgba(255,255,255,.015)" }],
       lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1 = uitbetaling", color: "#7d8996" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",

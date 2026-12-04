@@ -20,7 +20,7 @@ async function get<T>(path: string): Promise<T | null> {
 export type Sid = "xu" | "xg" | "xl" | "xc" | "xa";
 export type Sub = "15m" | "all";
 export type Init = {
-  sel: Sid; sub: Sub;
+  sel: Sid; sub: Sub; gtf?: 15 | 5;
   xa: XaStats | null;
   cross: { pairs: XPair[]; opps: XOpp[]; execs: XExec[]; maxCombined: number; minProfit: number; minRoi: number; enabled: boolean; maxHours?: number };
   xc: XcStats | null; xcCfg: XcCfg; xcRounds: XRound[];
@@ -42,6 +42,7 @@ const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" 
 export default function Workspace(init: Init) {
   const [sel, setSel] = useState<Sid>(init.sel);
   const [sub, setSub] = useState<Sub>(init.sub);
+  const [gtf, setGtf] = useState<15 | 5>(init.gtf ?? 15);
   const [xa, setXa] = useState(init.xa);
   const [xc, setXc] = useState(init.xc);
   const [xu, setXu] = useState(init.xu);
@@ -62,8 +63,9 @@ export default function Workspace(init: Init) {
     return () => clearInterval(t);
   }, []);
 
-  const url = (s: Sid, d: Sub) => (s === "xu" ? (d === "all" ? "/?d=all" : "/") : `/?s=${s}`);
+  const url = (s: Sid, d: Sub, g: 15 | 5 = gtf) => (s === "xu" ? (d === "all" ? "/?d=all" : "/") : s === "xg" && g === 5 ? "/?s=xg&t=5" : `/?s=${s}`);
   const pick = (s: Sid) => { setSel(s); try { window.history.replaceState(null, "", url(s, sub)); } catch { /* niet erg */ } };
+  const pickTf = (g: 15 | 5) => { setGtf(g); try { window.history.replaceState(null, "", url("xg", sub, g)); } catch { /* niet erg */ } };
   const pickSub = (d: Sub) => { setSub(d); try { window.history.replaceState(null, "", url("xu", d)); } catch { /* niet erg */ } };
   const bal = (r: { balance?: number | null; bankroll?: number | null } | null, def: number) => {
     const b = Number(r?.balance ?? r?.bankroll ?? def), start = Number(r?.bankroll ?? def);
@@ -109,10 +111,21 @@ export default function Workspace(init: Init) {
           </div>
         ) : null}
 
-        <ToastProvider key={`${sel}-${sub}`}>
+        {sel === "xg" ? (
+          <div className="s6-switch" role="tablist" aria-label="Venster van strategie 8">
+            {([[15, "15 min Up/Down", "BTC · ETH · SOL · XRP"], [5, "5 min Up/Down", "BTC · ETH · SOL · XRP"]] as const).map(([k, t, d]) => (
+              <button key={k} role="tab" aria-selected={gtf === k} className={gtf === k ? "on" : ""} onClick={() => pickTf(k)}>
+                <span><b>{t}</b><em>{d}</em></span>
+                <span className="muted small">één testsaldo</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <ToastProvider key={`${sel}-${sub}-${gtf}`}>
           {sel === "xu" && sub === "15m" ? <XcBoard key="xu" venue="us" stats={xu} cfg={init.xuCfg} initialRounds={init.xuRounds} /> : null}
           {sel === "xu" && sub === "all" ? <UsAllBoard stats={xus} cfg={init.xusCfg} initPairs={init.usPairs} initGroups={init.usGroups} /> : null}
-          {sel === "xg" ? <XcBoard key="xg" venue="gm" stats={xg} cfg={init.xgCfg} initialRounds={init.xgRounds} /> : null}
+          {sel === "xg" ? <XcBoard key={`xg${gtf}`} venue="gm" tf={gtf} stats={xg} cfg={init.xgCfg} initialRounds={init.xgRounds} /> : null}
           {sel === "xl" ? <LadBoard stats={lad} cfg={init.ladCfg} initScan={init.ladScan} initTrades={init.ladTrades} /> : null}
           {sel === "xc" ? <XcBoard key="xc" stats={xc} cfg={init.xcCfg} initialRounds={init.xcRounds} /> : null}
           {sel === "xa" ? <CrossBoard stats={xa} maxHours={init.cross.maxHours} maxCombined={init.cross.maxCombined} minProfit={init.cross.minProfit} minRoi={init.cross.minRoi} enabled={init.cross.enabled}

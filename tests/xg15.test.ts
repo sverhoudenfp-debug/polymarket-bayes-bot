@@ -1,8 +1,8 @@
 // Strategie 8: Polymarket US ↔ Gemini 15 min. Uitvoeren: npx tsx tests/xg15.test.ts
 import assert from "node:assert/strict";
 import { GM_FEE, gmEventTicker, gmSymbol, gmToBook, parseGmEvent } from "../supabase/functions/pm-xarb/gemini.ts";
-import { auditXg, xgCfg } from "../supabase/functions/pm-xarb/xg15.ts";
-import { planWithStake } from "../supabase/functions/pm-xarb/xu15.ts";
+import { auditXg, cfAvgFromCandles, tfCfg, xgCfg } from "../supabase/functions/pm-xarb/xg15.ts";
+import { planWithStake, usEventSlug, usMarketSlugGuess } from "../supabase/functions/pm-xarb/xu15.ts";
 import { comboAllowed, type Fill, fillPnl, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { type FeeModel, type Level, simulateIOC, takerFee } from "../supabase/functions/pm-xarb/xmath.ts";
 
@@ -15,6 +15,27 @@ t("Event-ticker en symbool volgen de eindtijd in UTC", () => {
   assert.equal(gmEventTicker("btc", end), "BTC15M2612040830");
   assert.equal(gmEventTicker("xrp", Date.parse("2027-01-01T00:00:00Z")), "XRP15M2701010000");
   assert.equal(gmSymbol("BTC15M2612040830"), "GEMI-BTC15M2612040830-UP");
+});
+
+t("5 minuten: juiste namen op beide platforms, 15 min onveranderd", () => {
+  const start = Date.parse("2026-12-04T17:40:00Z"), end = start + 300_000;
+  assert.equal(gmEventTicker("btc", end, 5), "BTC05M2612041745");
+  assert.equal(usMarketSlugGuess("btc", start, 5), "cpc-btc-updown-5m-2026-12-04-1740z");
+  assert.equal(usMarketSlugGuess("eth", start, 5), "cpceth-eth-updown-5m-2026-12-04-1740z");
+  assert.equal(usEventSlug("btc", start), "btc-updown-15m-2026-12-04-1740z"); // strategie 6 ongewijzigd
+  const c = xgCfg({}), c5 = tfCfg(c, {}, 5), c15 = tfCfg(c, {}, 15);
+  assert.equal(c5.stopBefore, 60_000); assert.equal(c5.entryAfter, 10_000); assert.equal(c5.maxUsd, 20);
+  assert.equal(c15.stopBefore, 120_000);
+});
+
+t("CF-startprijs: gemiddelde van de 60 seconden vóór de start", () => {
+  const start = Date.parse("2026-12-04T17:40:00Z");
+  const candles = Array.from({ length: 70 }, (_, i) => ({ time: new Date(start - 65_000 + i * 1000).toISOString(), close: String(100 + (i >= 5 && i < 65 ? 1 : 50)) }));
+  assert.equal(cfAvgFromCandles(candles, start), 101); // alleen de 60 seconden vóór de start tellen
+  // tijd in seconden werkt ook
+  assert.equal(cfAvgFromCandles(candles.map((c) => ({ ...c, time: Date.parse(c.time) / 1000 })), start), 101);
+  // te weinig gegevens → geen startprijs (dan koopt de bot niet)
+  assert.equal(cfAvgFromCandles(candles.slice(0, 30), start), null);
 });
 
 t("Echt Gemini-event inlezen (startprijs, index, venster)", () => {

@@ -1,6 +1,6 @@
 // Gemini Predictions (gereguleerde Amerikaanse beurs, Gemini Titan) — alleen-lezen marktdata voor strategie 8.
 //
-// 15-minutenmarkten: event `<MUNT>15M<JJMMDDUUMM>` (eindtijd in UTC), één contract `GEMI-<event>-UP`.
+// 15- en 5-minutenmarkten: event `<MUNT>15M<JJMMDDUUMM>` / `<MUNT>05M…` (eindtijd in UTC), één contract `GEMI-<event>-UP`.
 //   "Up"/JA als de prijs volgens de Lukka-index (LS-LRRR-…) op de eindtijd ≥ de startprijs ("strike", vastgezet bij de start).
 // Let op: een ANDERE prijsbron dan Polymarket US/Kalshi (CF Benchmarks). Daarom de startprijs-controle (zoals strategie 4).
 //
@@ -16,10 +16,10 @@ export const GM_WS = "wss://ws.gemini.com";
 export const GM_FEE: FeeModel = { kind: "kalshi", rate: 0.07, multiplier: 1 };
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 
-/** Event-ticker op Gemini voor het 15-minutenvenster dat eindigt op `endMs` (UTC). */
-export function gmEventTicker(asset: string, endMs: number): string {
+/** Event-ticker op Gemini voor het venster (15 of 5 minuten) dat eindigt op `endMs` (UTC). */
+export function gmEventTicker(asset: string, endMs: number, tf = 15): string {
   const d = new Date(endMs).toISOString(); // 2026-12-04T08:30:00.000Z
-  return `${asset.toUpperCase()}15M${d.slice(2, 4)}${d.slice(5, 7)}${d.slice(8, 10)}${d.slice(11, 13)}${d.slice(14, 16)}`;
+  return `${asset.toUpperCase()}${tf === 5 ? "05" : "15"}M${d.slice(2, 4)}${d.slice(5, 7)}${d.slice(8, 10)}${d.slice(11, 13)}${d.slice(14, 16)}`;
 }
 export const gmSymbol = (eventTicker: string) => `GEMI-${eventTicker}-UP`;
 

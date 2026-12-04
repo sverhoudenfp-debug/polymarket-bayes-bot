@@ -30,10 +30,10 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
-    title: "Strategie 8 — 15 min: Up/Down Polymarket US ↔ Gemini (alleen paper)",
+    title: "Strategie 8 — 15 en 5 min: Up/Down Polymarket US ↔ Gemini (alleen paper)",
     note: "Zelfde aanpak als strategie 6, maar Gemini gebruikt een andere prijsbron (Lukka) dan Polymarket US (CF Benchmarks). Daarom koopt de bot alleen als de startprijzen dicht genoeg bij elkaar liggen. Eigen testsaldo.",
     fields: {
-      xg15_enabled: { label: "Strategie aan", help: "Elke 15 minuten, 4 munten (BTC, ETH, SOL, XRP).", unit: "bool" },
+      xg15_enabled: { label: "Strategie aan", help: "Rondes van 15 én 5 minuten, 4 munten (BTC, ETH, SOL, XRP). Eén gezamenlijk testsaldo.", unit: "bool" },
       xg15_kill_switch: { label: "Noodstop PM US ↔ Gemini", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
       xg15_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie. Standaard $100.", unit: "usd" },
       xg15_max_combined: { label: "Paar maximaal (vóór kosten)", help: "Polymarket US-prijs + Gemini-prijs samen. Standaard 97¢.", unit: "cents" },
@@ -44,7 +44,9 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       xg15_big_max_usd_per_round: { label: "Max inzet bij een grote kans", help: "Geldt alleen als de winst per paar boven de grens hierboven blijft. Standaard $40.", unit: "usd" },
       xg15_max_ref_gap_pct: { label: "Max verschil in startprijs", help: "Verschil tussen de CF-startprijs (Polymarket US) en de Lukka-startprijs (Gemini), in het nadeel van de combinatie. Standaard 0,02%.", unit: "pct" },
       xg15_min_roi: { label: "Minimaal rendement per trade", help: "Winst na kosten ÷ inzet. Standaard 0,5%.", unit: "pct" },
-      xg15_stop_before_end_sec: { label: "Niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 120 s.", unit: "sec" },
+      xg15_stop_before_end_sec: { label: "15 min: niet meer kopen in de laatste", help: "Seconden voor het einde van een 15-minutenronde. Standaard 120 s.", unit: "sec" },
+      xg15_5m_entry_after_sec: { label: "5 min: pas kopen na", help: "Seconden na de start van een 5-minutenronde. Standaard 10 s.", unit: "sec" },
+      xg15_5m_stop_before_end_sec: { label: "5 min: niet meer kopen in de laatste", help: "Seconden voor het einde van een 5-minutenronde. Standaard 60 s.", unit: "sec" },
     },
   },
   {

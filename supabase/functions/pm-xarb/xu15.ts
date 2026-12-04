@@ -77,13 +77,13 @@ export function planWithStake<T extends { pairs: number; netPerPair: number }>(p
 }
 
 /** Event-slug op Polymarket US: <munt>-updown-15m-<JJJJ-MM-DD>-<UUMM>z (starttijd in UTC). */
-export function usEventSlug(asset: string, startMs: number): string {
+export function usEventSlug(asset: string, startMs: number, tf = 15): string {
   const d = new Date(startMs).toISOString();
-  return `${asset}-updown-15m-${d.slice(0, 10)}-${d.slice(11, 13)}${d.slice(14, 16)}z`;
+  return `${asset}-updown-${tf}m-${d.slice(0, 10)}-${d.slice(11, 13)}${d.slice(14, 16)}z`;
 }
 /** Markt-slug zoals Polymarket US die gebruikt (reserve als het event niet opgevraagd kan worden). */
-export function usMarketSlugGuess(asset: string, startMs: number): string {
-  return `${asset === "btc" ? "cpc" : `cpc${asset}`}-${usEventSlug(asset, startMs)}`;
+export function usMarketSlugGuess(asset: string, startMs: number, tf = 15): string {
+  return `${asset === "btc" ? "cpc" : `cpc${asset}`}-${usEventSlug(asset, startMs, tf)}`;
 }
 
 /** Eén Polymarket US-boek (Up-kant) omzetten naar kopen/verkopen van UP en DOWN. */
@@ -114,8 +114,8 @@ export const MAX_BOOK_AGE = 4_000;
 /** Altijd vers ophalen: de gateway cachet anders tot 30 s. */
 export const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
 
-export async function loadUs(asset: string, startMs: number, theta: number): Promise<UsMarket | null> {
-  const event = usEventSlug(asset, startMs);
+export async function loadUs(asset: string, startMs: number, theta: number, tf = 15): Promise<UsMarket | null> {
+  const event = usEventSlug(asset, startMs, tf);
   let slug: string | null = null;
   try {
     const r = await fetch(`${WEB}/gateway.events.v1.EventsService/GetEventBySlug`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: event }) });
@@ -125,7 +125,7 @@ export async function loadUs(asset: string, startMs: number, theta: number): Pro
     if (m && !/CF Benchmarks/i.test(String(m.description ?? ""))) return null;
     if (m?.slug) slug = String(m.slug);
   } catch { /* reserve hieronder */ }
-  slug ??= usMarketSlugGuess(asset, startMs);
+  slug ??= usMarketSlugGuess(asset, startMs, tf);
   const b = await fresh(`${GW}/v1/markets/${slug}/book`);
   if (!b.ok) return null;
   return { slug, event, fee: { kind: "pmus", theta }, theta, minOrder: 1 };
