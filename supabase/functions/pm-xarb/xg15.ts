@@ -121,7 +121,7 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   const live = new GmLive();
   let polls = 0, events: string[] = [];
   let spotCache = new Map<string, number>(), spotAt = 0;
-  let cfCheck = "";
+  let cfCheck = "", cfValid: boolean | null = null; // eigen CF-berekening klopt met Kalshi? Pas dan 5-minutenrondes handelen
   try {
     while (Date.now() - t0 < 54_000) {
       polls++;
@@ -137,13 +137,20 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
           const g0 = gC.get(key);
           if (!gC.has(key) || ((!g0 || g0.target === null) && polls % 10 === 0)) gC.set(key, await gmEvent(gmEventTicker(a, end, tf)).catch(() => g0 ?? null));
           if (!cfC.get(key) && (polls === 1 || polls % 10 === 0)) {
-            const cf = tf === 15 ? await cfStart(a, end) : await cfStartSpot(a, start);
+            let cf: number | null = null;
+            if (tf === 15) {
+              cf = await cfStart(a, end);
+              // controle van de eigen berekening: de CF-startprijs uit de koers per seconde naast die van Kalshi leggen
+              if (cf && cfValid === null) {
+                const mine = await cfStartSpot(a, start);
+                if (mine) {
+                  const d = (mine - cf) / cf;
+                  cfValid = Math.abs(d) <= 0.00003;
+                  cfCheck = `CF-check ${NL[a]}: Kalshi ${cf} · berekend ${mine.toFixed(4)} (${(d * 100).toFixed(4)}%) → 5 min ${cfValid ? "aan" : "uit (startprijs niet betrouwbaar)"}`;
+                }
+              }
+            } else if (cfValid) cf = await cfStartSpot(a, start);
             cfC.set(key, cf);
-            // controle van de berekening: bij 15 min de eigen CF-berekening naast de Kalshi-startprijs leggen
-            if (tf === 15 && cf && !cfCheck) {
-              const mine = await cfStartSpot(a, start);
-              if (mine) cfCheck = `CF-check ${NL[a]}: Kalshi ${cf} · berekend ${mine.toFixed(4)} (${(((mine - cf) / cf) * 100).toFixed(4)}%)`;
-            }
           }
           const pm = usC.get(key), g = gC.get(key), cf = cfC.get(key) ?? null;
           let { data: r } = await db.from("pm_xg15_rounds").select("*").eq("asset", a).eq("tf", tf).eq("start_ts", iso(start)).maybeSingle();

@@ -79,7 +79,9 @@ export async function gmBookRest(symbol: string): Promise<KBook> {
  * `get(symbol)` geeft het laatste boek + leeftijd; verbindingen sluiten met `close()`.
  */
 export class GmLive {
-  private books = new Map<string, { book: KBook; at: number }>();
+  // ruwe tekst bewaren en pas bij gebruik inlezen: scheelt veel rekenwerk (8 contracten × vele updates per seconde)
+  private raw = new Map<string, { text: string; at: number }>();
+  private parsed = new Map<string, { book: KBook; at: number }>();
   private socks = new Map<string, WebSocket>();
   msgs = 0;
   errors: string[] = [];
@@ -91,13 +93,10 @@ export class GmLive {
       this.socks.set(symbol, ws);
       ws.onopen = () => ws.send(JSON.stringify({ id: "1", method: "SUBSCRIBE", params: [`${symbol}@depth20@100ms`] }));
       ws.onmessage = (e) => {
-        try {
-          const raw = JSON.parse(String(e.data));
-          const d = raw?.data ?? raw; // {stream, data} of direct
-          if (!d || (!Array.isArray(d.bids) && !Array.isArray(d.asks))) return;
-          this.msgs++;
-          this.books.set(symbol, { book: gmToBook(d.bids, d.asks), at: Date.now() });
-        } catch { /* negeren */ }
+        const text = String(e.data);
+        if (text.length < 20 || (!text.includes("bids") && !text.includes("asks"))) return;
+        this.msgs++;
+        this.raw.set(symbol, { text, at: Date.now() });
       };
       ws.onerror = () => { this.errors.push(`ws ${symbol}`); };
       ws.onclose = () => { this.socks.delete(symbol); };
@@ -105,12 +104,21 @@ export class GmLive {
   }
   /** Stop met volgen van contracten die niet meer nodig zijn (vorige ronde). */
   keep(symbols: string[]) {
-    for (const [s, ws] of this.socks) if (!symbols.includes(s)) { try { ws.close(); } catch { /* */ } this.socks.delete(s); this.books.delete(s); }
+    for (const [s, ws] of this.socks) if (!symbols.includes(s)) { try { ws.close(); } catch { /* */ } this.socks.delete(s); this.raw.delete(s); this.parsed.delete(s); }
     for (const s of symbols) this.watch(s);
   }
   get(symbol: string): { book: KBook; ageMs: number } | null {
-    const b = this.books.get(symbol);
-    return b ? { book: b.book, ageMs: Date.now() - b.at } : null;
+    const r = this.raw.get(symbol);
+    if (!r) return null;
+    let p = this.parsed.get(symbol);
+    if (!p || p.at !== r.at) {
+      try {
+        const j = JSON.parse(r.text), d = j?.data ?? j;
+        p = { book: gmToBook(d?.bids, d?.asks, r.at), at: r.at };
+        this.parsed.set(symbol, p);
+      } catch { return null; }
+    }
+    return { book: p.book, ageMs: Date.now() - r.at };
   }
   close() { for (const ws of this.socks.values()) { try { ws.close(); } catch { /* */ } } this.socks.clear(); }
 }
