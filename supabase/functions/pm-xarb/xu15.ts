@@ -19,6 +19,7 @@ import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, type KBook } fro
 import { type FeeModel, type Level, simulateIOC, simulateSell } from "./xmath.ts";
 import {
   auditXc, chooseRehedge, COMBO_NL, type Fill, fillCost, fillFees, fillPnl, kalshiEvent, kalshiLimit, levelsUsed, planCombo, type Rehedge, type XcCfg,
+  roundsToSettle,
 } from "./xc15.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
@@ -475,8 +476,7 @@ async function settleShadow(db: SupabaseClient): Promise<void> {
 }
 
 async function settleXu(db: SupabaseClient, agent: Agent): Promise<string> {
-  const { data: open } = await db.from("pm_xu15_rounds").select("*").in("status", ["entered", "no_trade", "watching"]).is("settled_at", null)
-    .lt("end_ts", iso(Date.now() - 30_000)).gt("end_ts", iso(Date.now() - 3 * 86400_000)).order("end_ts", { ascending: true }).limit(20);
+  const open = await roundsToSettle(db, "pm_xu15_rounds", "pm_slug", 30_000);
   let n = 0;
   for (const r of open ?? []) {
     try {

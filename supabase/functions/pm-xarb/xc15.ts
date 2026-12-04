@@ -514,9 +514,31 @@ async function tickXc(db: SupabaseClient, agent: Agent, c: XcCfg, a: string, pm:
 
 // ---------------------------------------------------------------- afwikkelen (alle rondes: ook zonder trade, voor de statistiek)
 
+/**
+ * Welke rondes nu afronden. Eerst rondes MET trades (die mogen nooit achter de rest blijven hangen), daarna de rest.
+ * Rondes zonder trades die nooit af te ronden zijn (markt op een van beide platforms ontbrak, bv. tijdens het wekelijkse
+ * onderhoud van Kalshi, of na `giveUpH` uur nog steeds geen uitslag) worden direct gesloten, zodat ze de rij niet blokkeren.
+ */
+export async function roundsToSettle(db: SupabaseClient, table: string, pmKey: "pm_slug" | "pm_market_id", minAgeMs: number, giveUpH = 6) {
+  const now = Date.now(), cutoff = iso(now - minAgeMs), floor = iso(now - 3 * 86400_000);
+  const base = () => db.from(table).select("*").in("status", ["entered", "no_trade", "watching"]).is("settled_at", null).lt("end_ts", cutoff).gt("end_ts", floor);
+  // deno-lint-ignore no-explicit-any
+  const hasFills = (r: any) => r.status === "entered" || (Array.isArray(r.fills) && r.fills.length > 0);
+  const { data: idle } = await base().neq("status", "entered").order("end_ts", { ascending: true }).limit(200);
+  const dead = (idle ?? []).filter((r) => !hasFills(r) && (!r.k_ticker || !r[pmKey] || Date.parse(r.end_ts) < now - giveUpH * 3600_000));
+  if (dead.length) {
+    await db.from(table).update({ status: "no_trade", settled_at: iso(), updated_at: iso(), note: "geen trade · uitslag niet nodig (markt ontbrak op een platform of uitslag bleef uit)" })
+      .in("id", dead.map((r) => r.id));
+  }
+  const skip = new Set(dead.map((r) => r.id));
+  const { data: withTrades } = await base().eq("status", "entered").order("end_ts", { ascending: true }).limit(20);
+  const rest = (idle ?? []).filter((r) => !skip.has(r.id) && !hasFills(r)).slice(0, 20);
+  const withFillsIdle = (idle ?? []).filter((r) => !skip.has(r.id) && hasFills(r));
+  return [...(withTrades ?? []), ...withFillsIdle, ...rest];
+}
+
 async function settleXc(db: SupabaseClient, agent: Agent): Promise<string> {
-  const { data: open } = await db.from("pm_xc15_rounds").select("*").in("status", ["entered", "no_trade", "watching"]).is("settled_at", null)
-    .lt("end_ts", iso(Date.now() - 45_000)).gt("end_ts", iso(Date.now() - 3 * 86400_000)).order("end_ts", { ascending: true }).limit(20);
+  const open = await roundsToSettle(db, "pm_xc15_rounds", "pm_market_id", 45_000);
   let n = 0;
   for (const r of open ?? []) {
     try {
