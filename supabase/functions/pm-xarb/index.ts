@@ -80,7 +80,7 @@ Deno.serve(async (req) => {
 
 // Alleen-lezen diagnose: één GET naar een publieke API (vaste lijst hosts), eerste 3800 tekens.
 async function probeGet(u: string, f = ""): Promise<string> {
-  const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/"];
+  const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/", "https://api.gemini.com/"];
   if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
   const r = await fetch(u, { headers: { accept: "application/json" } });
   const txt = await r.text();
