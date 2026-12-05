@@ -1,7 +1,7 @@
 // Strategie 8: Polymarket US ↔ Gemini 15 min. Uitvoeren: npx tsx tests/xg15.test.ts
 import assert from "node:assert/strict";
 import { GM_FEE, gmEventTicker, gmSymbol, gmToBook, parseGmEvent } from "../supabase/functions/pm-xarb/gemini.ts";
-import { auditXg, cfAvgFromCandles, tfCfg, xgCfg } from "../supabase/functions/pm-xarb/xg15.ts";
+import { auditXg, parsePriceToBeat, tfCfg, xgCfg } from "../supabase/functions/pm-xarb/xg15.ts";
 import { planWithStake, usEventSlug, usMarketSlugGuess } from "../supabase/functions/pm-xarb/xu15.ts";
 import { comboAllowed, type Fill, fillPnl, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { type FeeModel, type Level, simulateIOC, takerFee } from "../supabase/functions/pm-xarb/xmath.ts";
@@ -28,14 +28,15 @@ t("5 minuten: juiste namen op beide platforms, 15 min onveranderd", () => {
   assert.equal(c15.stopBefore, 120_000);
 });
 
-t("CF-startprijs: gemiddelde van de 60 seconden vóór de start", () => {
-  const start = Date.parse("2026-12-04T17:40:00Z");
-  const candles = Array.from({ length: 70 }, (_, i) => ({ time: new Date(start - 65_000 + i * 1000).toISOString(), close: String(100 + (i >= 5 && i < 65 ? 1 : 50)) }));
-  assert.equal(cfAvgFromCandles(candles, start), 101); // alleen de 60 seconden vóór de start tellen
-  // tijd in seconden werkt ook
-  assert.equal(cfAvgFromCandles(candles.map((c) => ({ ...c, time: Date.parse(c.time) / 1000 })), start), 101);
-  // te weinig gegevens → geen startprijs (dan koopt de bot niet)
-  assert.equal(cfAvgFromCandles(candles.slice(0, 30), start), null);
+t("Startprijs Polymarket US ('price to beat') uit het event, alleen van de juiste ronde", () => {
+  const start = Date.parse("2026-12-05T14:40:00Z");
+  // ingekort echt antwoord van GetEventBySlug (5 min)
+  const ev = { event: { slug: "btc-updown-5m-2026-12-05-1440z", markets: [{ slug: "cpc-btc-updown-5m-2026-12-05-1440z", assetPriceTerms: {
+    marketType: "ASSET_PRICE_MARKET_TYPE_UP_DOWN", indexSymbol: "BRTI", horizon: "5m", windowStart: "2026-12-05T14:40:00Z", windowEnd: "2026-12-05T14:45:00Z",
+    priceToBeat: { value: "42917.39", currency: "USD" } } }] } };
+  assert.equal(parsePriceToBeat(ev, start), 42917.39);
+  assert.equal(parsePriceToBeat(ev, start + 300_000), null); // andere ronde → niet gebruiken
+  assert.equal(parsePriceToBeat({ event: { markets: [{}] } }, start), null); // nog niet vastgelegd
 });
 
 t("Echt Gemini-event inlezen (startprijs, index, venster)", () => {

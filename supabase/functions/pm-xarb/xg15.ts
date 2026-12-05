@@ -20,7 +20,7 @@ import {
   auditXc, chooseRehedge, comboAllowed, type Fill, fillCost, fillFees, fillPnl, kalshiEvent, kalshiLimit, levelsUsed, planCombo, type Rehedge,
   roundsToSettle,
 } from "./xc15.ts";
-import { loadUs, planWithStake, spotPrices, usBooks, usMarketSlugGuess, usResult, type UsMarket, usTheta, type XuCfg, type PBook } from "./xu15.ts";
+import { loadUs, planWithStake, spotPrices, usBooks, usEventSlug, usMarketSlugGuess, usResult, type UsMarket, usTheta, type XuCfg, type PBook } from "./xu15.ts";
 import { GM_FEE, gmBookRest, gmEvent, gmEventTicker, GmLive, type GMarket, gmResult } from "./gemini.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
@@ -66,32 +66,23 @@ export function auditXg(r: any) {
 }
 
 /**
- * CF-startprijs uit de koersgeschiedenis van Polymarket US (CF Benchmarks RTI per seconde): gemiddelde van de 60 seconden
- * vóór de start — dezelfde regel als Polymarket US. Voor de 5-minutenrondes (Kalshi heeft die niet).
+ * De officiële startprijs ("price to beat") van Polymarket US zelf: CF Benchmarks-gemiddelde over de minuut vóór de start,
+ * zoals Polymarket US die na de start vastlegt (`assetPriceTerms.priceToBeat`). Werkt voor 15 én 5 minuten.
  */
 // deno-lint-ignore no-explicit-any
-export function cfAvgFromCandles(candles: any[], startMs: number): number | null {
-  const tOf = (c: any): number => {
-    const v = c?.time ?? c?.timestamp ?? c?.t ?? c?.openTime ?? c?.startTime ?? c?.start ?? c?.bucketStart;
-    if (v === undefined || v === null) return NaN;
-    const n = Number(v);
-    if (Number.isFinite(n)) return n > 1e12 ? n : n * 1000;
-    return Date.parse(String(v));
-  };
-  const xs = (candles ?? []).map((c) => ({ t: tOf(c), v: Number(c?.close) }))
-    .filter((x) => Number.isFinite(x.t) && Number.isFinite(x.v) && x.v > 0 && x.t >= startMs - 60_000 && x.t < startMs);
-  if (xs.length < 50) return null; // te weinig seconden → liever geen startprijs dan een verkeerde
-  return xs.reduce((a, x) => a + x.v, 0) / xs.length;
+export function parsePriceToBeat(ev: any, startMs: number): number | null {
+  const t = ev?.event?.markets?.[0]?.assetPriceTerms ?? ev?.markets?.[0]?.assetPriceTerms;
+  if (!t) return null;
+  if (t.windowStart && Date.parse(t.windowStart) !== startMs) return null; // verkeerde ronde
+  const v = Number(t?.priceToBeat?.value);
+  return Number.isFinite(v) && v > 0 ? v : null;
 }
-async function cfStartSpot(asset: string, startMs: number): Promise<number | null> {
-  if (Date.now() < startMs + 2_000) return null;
+async function usPriceToBeat(asset: string, startMs: number, tf: number): Promise<number | null> {
+  if (Date.now() < startMs) return null;
   try {
-    const r = await fetch(`${WEB}/gateway.asset_prices.v1.AssetPricesService/GetAssetPriceHistory`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ assets: [`crypto:${asset}`], bucket: "ASSET_PRICE_BUCKET_1S", from: String(Math.floor(startMs / 1000) - 70), to: String(Math.floor(startMs / 1000) + 1) }),
-    });
+    const r = await fetch(`${WEB}/gateway.events.v1.EventsService/GetEventBySlug`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: usEventSlug(asset, startMs, tf) }) });
     if (!r.ok) return null;
-    return cfAvgFromCandles((await r.json())?.series?.[0]?.candles ?? [], startMs);
+    return parsePriceToBeat(await r.json(), startMs);
   } catch { return null; }
 }
 
@@ -121,7 +112,7 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   const live = new GmLive();
   let polls = 0, events: string[] = [];
   let spotCache = new Map<string, number>(), spotAt = 0;
-  let cfCheck = "", cfValid: boolean | null = null; // eigen CF-berekening klopt met Kalshi? Pas dan 5-minutenrondes handelen
+  let cfCheck = "";
   try {
     while (Date.now() - t0 < 54_000) {
       polls++;
@@ -136,20 +127,14 @@ export async function jobXg15(db: SupabaseClient, s: S, agent: Agent): Promise<s
           // Gemini: event opnieuw ophalen zolang de startprijs nog niet bekend is (elke ±10 s, openbare limiet)
           const g0 = gC.get(key);
           if (!gC.has(key) || ((!g0 || g0.target === null) && polls % 10 === 0)) gC.set(key, await gmEvent(gmEventTicker(a, end, tf)).catch(() => g0 ?? null));
-          if (!cfC.get(key) && (polls === 1 || polls % 10 === 0)) {
-            let cf: number | null = null;
-            if (tf === 15) {
-              cf = await cfStart(a, end);
-              // controle van de eigen berekening: de CF-startprijs uit de koers per seconde naast die van Kalshi leggen
-              if (cf && cfValid === null) {
-                const mine = await cfStartSpot(a, start);
-                if (mine) {
-                  const d = (mine - cf) / cf;
-                  cfValid = Math.abs(d) <= 0.00003;
-                  cfCheck = `CF-check ${NL[a]}: Kalshi ${cf} · berekend ${mine.toFixed(4)} (${(d * 100).toFixed(4)}%) → 5 min ${cfValid ? "aan" : "uit (startprijs niet betrouwbaar)"}`;
-                }
-              }
-            } else if (cfValid) cf = await cfStartSpot(a, start);
+          if (!cfC.get(key) && now >= start + 2_000 && (polls === 1 || polls % 5 === 0)) {
+            // officiële startprijs van Polymarket US; bij 15 min anders die van Kalshi (zelfde index en regel)
+            let cf = await usPriceToBeat(a, start, tf);
+            if (cf === null && tf === 15) cf = await cfStart(a, end);
+            if (cf !== null && tf === 15 && !cfCheck) {
+              const k = await cfStart(a, end);
+              if (k) cfCheck = `startprijs-check ${NL[a]}: PM US ${cf} · Kalshi ${k}${Math.abs(cf - k) < 0.011 ? " (gelijk)" : " (VERSCHIL)"}`;
+            }
             cfC.set(key, cf);
           }
           const pm = usC.get(key), g = gC.get(key), cf = cfC.get(key) ?? null;
