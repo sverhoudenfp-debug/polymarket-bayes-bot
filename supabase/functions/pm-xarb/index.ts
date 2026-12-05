@@ -25,7 +25,7 @@ import { jobLad } from "./lad.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -45,7 +45,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -67,6 +67,7 @@ Deno.serve(async (req) => {
     else if (job === "xus") msg = await jobXus(db, s, agent);
     else if (job === "lad") msg = await jobLad(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
+    else if (job === "uspost") msg = await probePost(new URL(req.url).searchParams.get("m") ?? "", new URL(req.url).searchParams.get("b") ?? "{}");
     else if (job === "usprobe") msg = (await Promise.all((new URL(req.url).searchParams.get("u") ?? "").split("||").map(async (u) => `## ${u.slice(30)}\n${(await probeGet(u, new URL(req.url).searchParams.get("f") ?? "")).slice(0, 3900 / Math.max(1, (new URL(req.url).searchParams.get("u") ?? "").split("||").length))}`))).join("\n");
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
@@ -82,6 +83,25 @@ Deno.serve(async (req) => {
 });
 
 // Alleen-lezen diagnose: één GET naar een publieke API (vaste lijst hosts), eerste 3800 tekens.
+/** Alleen-lezen opvragingen bij Polymarket US die POST gebruiken (event-gegevens en koersgeschiedenis). */
+async function probePost(m: string, body: string): Promise<string> {
+  const ok: Record<string, string> = {
+    event: "gateway.events.v1.EventsService/GetEventBySlug",
+    prices: "gateway.asset_prices.v1.AssetPricesService/GetAssetPriceHistory",
+  };
+  if (!ok[m]) return "methode niet toegestaan";
+  const r = await fetch(`https://web.polymarket.us/${ok[m]}`, { method: "POST", headers: { "content-type": "application/json" }, body });
+  const txt = await r.text();
+  try {
+    const j = JSON.parse(txt);
+    // lange teksten inkorten zodat alle velden zichtbaar blijven
+    const cut = (x: unknown): unknown => typeof x === "string" ? (x.length > 700 ? x.slice(0, 700) + "…" : x)
+      : Array.isArray(x) ? (x.length > 12 ? [...x.slice(0, 6).map(cut), `…${x.length} items…`, ...x.slice(-4).map(cut)] : x.map(cut))
+      : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, cut(v)])) : x;
+    return `${r.status} ${JSON.stringify(cut(j)).slice(0, 3900)}`;
+  } catch { return `${r.status} ${txt.slice(0, 3900)}`; }
+}
+
 async function probeGet(u: string, f = ""): Promise<string> {
   const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/", "https://api.gemini.com/"];
   if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
