@@ -985,3 +985,14 @@ body { background: var(--bg); background-image: none; font: 14px/1.5 var(--sans)
 @media (max-width: 900px) { .s-tabs.s5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 .h-tf { font-style: normal; margin-left: 6px; padding: 0 5px; border-radius: 5px; font: 600 10px var(--sans); color: var(--text-2); background: rgba(47,211,198,.14); vertical-align: 1px; }
 .stake-strip { margin-top: 10px; border-color: rgba(255,122,182,.35); }
+
+/* saldo-grafiek: periodeknoppen */
+.hp-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.hp-range { display: inline-flex; padding: 3px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.hp-range button { appearance: none; border: 0; background: transparent; color: var(--text-2); font: 600 12px var(--sans); padding: 5px 11px; border-radius: 7px; cursor: pointer; }
+.hp-range button:hover { color: var(--text); }
+.hp-range button.on { background: rgba(255,255,255,.1); color: var(--text); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.hp-range button:focus-visible { outline: 2px solid var(--acc, #7aa2ff); outline-offset: 1px; }
+.hp-chg { display: flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; }
+.hp-chg b { font: 700 15px var(--sans); }
+.hp-chg span { color: var(--muted); font-size: 12px; }

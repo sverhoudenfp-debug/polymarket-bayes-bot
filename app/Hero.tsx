@@ -1,7 +1,7 @@
 "use client";
-// Bovenste blok van elk strategievenster: saldo groot, en de resultaatlijn (cumulatieve winst/verlies) waar je met de muis
-// (of je vinger) overheen gaat om per moment het bedrag te zien.
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+// Bovenste blok van elk strategievenster: saldo groot, en het saldo over tijd (1 uur / 24 uur / 7 dagen / alles) waar je met
+// de muis (of je vinger) overheen gaat om per moment het bedrag te zien.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export type PnlPoint = { t: number; v: number; d?: number; label?: string }; // v = cumulatief, d = deze trade
 export type Fact = { l: string; v: string; c?: string };
@@ -9,60 +9,113 @@ export type Fact = { l: string; v: string; c?: string };
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const when = (t: number) => new Date(t).toLocaleString("nl-NL", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
-function PnlChart({ pts, accent }: { pts: PnlPoint[]; accent: string }) {
+type Range = "1h" | "24h" | "7d" | "all";
+const RANGES: { k: Range; l: string; ms: number }[] = [
+  { k: "1h", l: "1 uur", ms: 3600_000 }, { k: "24h", l: "24 uur", ms: 86400_000 }, { k: "7d", l: "7 dagen", ms: 7 * 86400_000 }, { k: "all", l: "Alles", ms: Infinity },
+];
+const tickFmt = (t: number, span: number) => span <= 2 * 86400_000
+  ? new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })
+  : new Date(t).toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" });
+
+/**
+ * Saldo over tijd. Elke afgewikkelde trade verandert het saldo (trap: vlak tot de volgende trade).
+ * Het saldo op elk moment = startbedrag + alle afgewikkelde winst/verlies tot dat moment — ook trades vóór de gekozen periode
+ * tellen mee, zodat het bedrag aan het begin van de periode exact klopt.
+ */
+function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: string; start: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
   const [hover, setHover] = useState<number | null>(null);
+  const [range, setRange] = useState<Range>("24h");
+  const [now, setNow] = useState(0);
+  useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
   useLayoutEffect(() => {
     const el = ref.current; if (!el) return;
     const ro = new ResizeObserver(([e]) => setW(Math.max(220, Math.round(e.contentRect.width))));
     ro.observe(el); return () => ro.disconnect();
   }, []);
-  const H = w < 500 ? 150 : 190, P = { l: 8, r: 8, t: 14, b: 18 };
-  const data = useMemo(() => (pts.length ? [{ t: pts[0].t - 1, v: 0 }, ...pts] : []), [pts]);
-  if (data.length < 2) return <div ref={ref} className="hp-empty">Zodra de eerste trade is afgewikkeld, verschijnt hier het resultaat over tijd.</div>;
-  const vals = data.map((p) => p.v), lo = Math.min(0, ...vals), hi = Math.max(0, ...vals), pad = (hi - lo) * 0.12 || 1;
-  const x = (i: number) => P.l + (i / (data.length - 1)) * (w - P.l - P.r);
-  const y = (v: number) => P.t + (1 - (v - (lo - pad)) / (hi + pad - (lo - pad))) * (H - P.t - P.b);
-  const line = data.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
-  const last = data[data.length - 1].v, col = last >= 0 ? "#3ddc97" : "#ff6b6b";
+  const H = w < 500 ? 160 : 200, P = { l: 8, r: 8, t: 14, b: 22 };
+  const view = useMemo(() => {
+    const sorted = [...pts].sort((a, b) => a.t - b.t);
+    const tNow = Math.max(now || 0, sorted.length ? sorted[sorted.length - 1].t : 0);
+    const R = RANGES.find((r) => r.k === range)!;
+    const first = sorted.length ? sorted[0].t : tNow;
+    const t0 = R.ms === Infinity ? Math.min(first - 60_000, tNow - 3600_000) : tNow - R.ms;
+    let base = 0;
+    for (const p of sorted) if (p.t < t0) base = p.v; else break;
+    const inside = sorted.filter((p) => p.t >= t0 && p.t <= tNow);
+    const last = inside.length ? inside[inside.length - 1].v : base;
+    // saldo-punten: begin van de periode, elke trade, en nu
+    const data: (PnlPoint & { b: number; trade?: boolean })[] = [
+      { t: t0, v: base, b: start + base },
+      ...inside.map((p) => ({ ...p, b: start + p.v, trade: true })),
+      { t: tNow, v: last, b: start + last },
+    ];
+    return { data, t0, tNow, base, last, n: inside.length };
+  }, [pts, range, now, start]);
+  const { data, t0, tNow, base, last, n } = view;
+  const span = Math.max(1, tNow - t0);
+  const vals = data.map((p) => p.b), lo0 = Math.min(...vals, start + base), hi0 = Math.max(...vals, start + base);
+  const pad = (hi0 - lo0) * 0.15 || Math.max(1, Math.abs(start + base) * 0.01);
+  const lo = lo0 - pad, hi = hi0 + pad;
+  const x = (t: number) => P.l + ((t - t0) / span) * (w - P.l - P.r);
+  const y = (b: number) => P.t + (1 - (b - lo) / (hi - lo)) * (H - P.t - P.b);
+  // trap: het saldo blijft gelijk tot de volgende afgewikkelde trade
+  const line = data.map((p, i) => i ? `H${x(p.t).toFixed(1)} V${y(p.b).toFixed(1)}` : `M${x(p.t).toFixed(1)},${y(p.b).toFixed(1)}`).join(" ");
+  const ref0 = y(start + base), up = last >= base;
+  const chg = last - base, chgPct = start + base ? (chg / (start + base)) * 100 : 0;
+  const trades = data.filter((p) => p.trade);
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const i = Math.round(((e.clientX - r.left - P.l) / (w - P.l - P.r)) * (data.length - 1));
-    setHover(Math.max(1, Math.min(data.length - 1, i)));
+    const r = e.currentTarget.getBoundingClientRect(), tx = t0 + ((e.clientX - r.left - P.l) / (w - P.l - P.r)) * span;
+    if (!trades.length) { setHover(null); return; }
+    // dichtstbijzijnde trade
+    let bi = 0, bd = Infinity;
+    trades.forEach((p, i) => { const d = Math.abs(p.t - tx); if (d < bd) { bd = d; bi = i; } });
+    setHover(bi);
   };
-  const h = hover !== null ? data[hover] as PnlPoint : null;
-  const hx = hover !== null ? x(hover) : 0;
+  const h = hover !== null ? trades[hover] : null;
+  const hx = h ? x(h.t) : 0;
+  const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => t0 + f * span);
   return (
     <div ref={ref} className="hp">
-      <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)} style={{ touchAction: "pan-y" }} role="img" aria-label="Resultaat over tijd">
+      <div className="hp-head">
+        <div className="hp-range" role="tablist" aria-label="Periode">
+          {RANGES.map((r) => <button key={r.k} role="tab" aria-selected={range === r.k} className={range === r.k ? "on" : ""} onClick={() => { setRange(r.k); setHover(null); }}>{r.l}</button>)}
+        </div>
+        <div className="hp-chg">
+          <b className={chg > 0 ? "pos" : chg < 0 ? "neg" : ""}>{usd(chg, true)}</b>
+          <span>{chgPct >= 0 ? "+" : ""}{chgPct.toFixed(2)}% · {range === "all" ? "sinds de start" : `afgelopen ${RANGES.find((r) => r.k === range)!.l}`}</span>
+        </div>
+      </div>
+      <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)} style={{ touchAction: "pan-y" }} role="img" aria-label="Saldo over tijd">
         <defs>
           <linearGradient id="hp-up" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#3ddc97" stopOpacity=".28" /><stop offset="1" stopColor="#3ddc97" stopOpacity="0" /></linearGradient>
           <linearGradient id="hp-dn" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stopColor="#ff6b6b" stopOpacity=".28" /><stop offset="1" stopColor="#ff6b6b" stopOpacity="0" /></linearGradient>
-          <clipPath id="hp-above"><rect x="0" y="0" width={w} height={y(0)} /></clipPath>
-          <clipPath id="hp-below"><rect x="0" y={y(0)} width={w} height={H} /></clipPath>
+          <clipPath id="hp-above"><rect x="0" y="0" width={w} height={ref0} /></clipPath>
+          <clipPath id="hp-below"><rect x="0" y={ref0} width={w} height={H} /></clipPath>
         </defs>
-        <line x1={P.l} x2={w - P.r} y1={y(0)} y2={y(0)} className="hp-zero" />
-        <text x={w - P.r} y={y(0) - 4} textAnchor="end" className="hp-zl">$0</text>
-        <path d={`${line} L${x(data.length - 1)},${y(0)} L${x(0)},${y(0)} Z`} fill="url(#hp-up)" clipPath="url(#hp-above)" />
-        <path d={`${line} L${x(data.length - 1)},${y(0)} L${x(0)},${y(0)} Z`} fill="url(#hp-dn)" clipPath="url(#hp-below)" />
+        <line x1={P.l} x2={w - P.r} y1={ref0} y2={ref0} className="hp-zero" />
+        <text x={P.l + 2} y={ref0 - 4} className="hp-zl">{range === "all" ? `start ${usd(start + base)}` : `begin periode ${usd(start + base)}`}</text>
+        <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill="url(#hp-up)" clipPath="url(#hp-above)" />
+        <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill="url(#hp-dn)" clipPath="url(#hp-below)" />
         <path d={line} fill="none" stroke="#3ddc97" strokeWidth="2" clipPath="url(#hp-above)" strokeLinejoin="round" />
         <path d={line} fill="none" stroke="#ff6b6b" strokeWidth="2" clipPath="url(#hp-below)" strokeLinejoin="round" />
-        <circle cx={x(data.length - 1)} cy={y(last)} r="4" fill={col} stroke="#0d1117" strokeWidth="2" />
+        <circle cx={x(tNow)} cy={y(start + last)} r="4" fill={up ? "#3ddc97" : "#ff6b6b"} stroke="#0d1117" strokeWidth="2" />
+        {ticks.map((t, i) => <text key={i} x={x(t)} y={H - 6} textAnchor={i === 0 ? "start" : i === 3 ? "end" : "middle"} className="hp-zl">{i === 3 ? "nu" : tickFmt(t, span)}</text>)}
         {h ? (<g>
           <line x1={hx} x2={hx} y1={P.t - 6} y2={H - P.b} className="hp-cross" />
-          <circle cx={hx} cy={y(h.v)} r="5" fill={h.v >= 0 ? "#3ddc97" : "#ff6b6b"} stroke="#0d1117" strokeWidth="2" />
+          <circle cx={hx} cy={y(h.b)} r="5" fill={h.b >= start + base ? "#3ddc97" : "#ff6b6b"} stroke="#0d1117" strokeWidth="2" />
         </g>) : null}
         <rect x="0" y="0" width={w} height={H} fill="transparent" />
       </svg>
       {h ? (
-        <div className="hp-tip" style={{ left: Math.min(Math.max(hx, 90), w - 90) }}>
-          <b className={h.v >= 0 ? "pos" : "neg"}>{usd(h.v, true)}</b>
+        <div className="hp-tip" style={{ left: Math.min(Math.max(hx, 100), w - 100) }}>
+          <b>{usd(h.b)}</b>
           <span>{when(h.t)}{h.d !== undefined ? <> · deze trade <em className={h.d >= 0 ? "pos" : "neg"}>{usd(h.d, true)}</em></> : null}</span>
           {h.label ? <span className="hp-tl">{h.label}</span> : null}
         </div>
       ) : null}
-      <div className="hp-foot"><span style={{ color: accent }}>●</span> {data.length - 1} afgewikkelde trades · beweeg over de lijn voor het bedrag</div>
+      <div className="hp-foot"><span style={{ color: accent }}>●</span> {n} afgewikkelde {n === 1 ? "trade" : "trades"} in deze periode · beweeg over de lijn voor het saldo op dat moment</div>
     </div>
   );
 }
@@ -77,7 +130,7 @@ export default function Hero({ name, accent, balance, start, pnl, facts, pts }: 
         <div className={`hero-pnl ${pnl > 0 ? "pos" : pnl < 0 ? "neg" : ""}`}>{usd(pnl, true)} <span>({pct >= 0 ? "+" : ""}{pct.toFixed(2)}%) sinds start {usd(start)}</span></div>
         <dl className="hero-facts">{facts.map((f) => (<div key={f.l}><dt>{f.l}</dt><dd className={f.c ?? ""}>{f.v}</dd></div>))}</dl>
       </div>
-      <div className="hero-r"><PnlChart pts={pts} accent={accent} /></div>
+      <div className="hero-r"><PnlChart pts={pts} accent={accent} start={start} /></div>
     </section>
   );
 }

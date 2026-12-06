@@ -81,6 +81,7 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
   const isTf = (r: XRound) => venue !== "gm" || Number(r.tf ?? 15) === tf;
   const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + NO ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + YES ${V.k}` };
   const [rounds, setRounds] = useState<XRound[]>(initialRounds);
+  const [allSettled, setAllSettled] = useState<XRound[] | null>(null);
   const [ticks, setTicks] = useState<Record<number, Tick[]>>({});
   const [astat, setAstat] = useState<{ asset: A; traded: number; pnl: number; best_combined: number | null; mismatches: number; compared: number }[]>([]);
   const [now, setNow] = useState(0);
@@ -120,12 +121,15 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
   // traag: geschiedenis + per munt
   useEffect(() => {
     const slow = async () => {
-      const [rs, as] = await Promise.all([
+      const [rs, as, al] = await Promise.all([
         get<XRound[]>(`${V.t}_rounds?select=*&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=start_ts.desc&limit=400`),
         get<typeof astat>(`${V.t}_asset_stats?select=*`),
+        // ALLE afgewikkelde trades sinds de start (alleen de velden voor de saldo-grafiek), zodat het saldo in het verleden exact klopt
+        get<XRound[]>(`${V.t}_rounds?select=id,asset,start_ts,settled_at,pnl,mismatch${venue === "gm" ? ",tf" : ""}&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=settled_at.asc&limit=20000`),
       ]);
       if (rs) merge(rs);
       if (as) setAstat(as);
+      if (al) setAllSettled(al);
     };
     slow();
     const t = setInterval(slow, 8000);
@@ -164,7 +168,8 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
   ];
   void roi;
   const history = rounds.filter((r) => Date.parse(r.start_ts) >= Date.parse(cfg.resetAt) && (r.fills?.length || r.mismatch));
-  const settled = rounds.filter((r) => r.status === "settled" && r.settled_at).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
+  // saldo-grafiek: alle afgewikkelde trades (volledige lijst); zolang die nog laadt, wat er al is
+  const settled = (allSettled ? allSettled.filter((r) => r.settled_at) : rounds.filter((r) => r.status === "settled" && r.settled_at)).sort((a, b) => Date.parse(a.settled_at!) - Date.parse(b.settled_at!));
 
   return (
     <div className="w-board">
