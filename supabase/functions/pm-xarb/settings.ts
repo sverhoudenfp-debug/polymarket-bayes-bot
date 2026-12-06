@@ -62,6 +62,9 @@ export const FIELDS: Record<string, Field> = {
   xu15_max_usd_per_round: { type: "num", min: 5, max: 500 },
   xu15_big_net_per_pair: { type: "num", min: 0.01, max: 0.5 },
   xu15_big_max_usd_per_round: { type: "num", min: 5, max: 1000 },
+  xu15_stake_compound: { type: "bool" },
+  xu15_stake_pct: { type: "num", min: 0.01, max: 1 },
+  xu15_big_stake_pct: { type: "num", min: 0.01, max: 1 },
   // strategie 8: Polymarket US ↔ Gemini (15 min)
   xg15_enabled: { type: "bool" },
   xg15_kill_switch: { type: "bool" },

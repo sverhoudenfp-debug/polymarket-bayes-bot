@@ -984,3 +984,4 @@ body { background: var(--bg); background-image: none; font: 14px/1.5 var(--sans)
 .s-tabs.s5 { grid-template-columns: 1.3fr 1fr 1fr 1fr 1fr; }
 @media (max-width: 900px) { .s-tabs.s5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 .h-tf { font-style: normal; margin-left: 6px; padding: 0 5px; border-radius: 5px; font: 600 10px var(--sans); color: var(--text-2); background: rgba(47,211,198,.14); vertical-align: 1px; }
+.stake-strip { margin-top: 10px; border-color: rgba(255,122,182,.35); }

@@ -234,6 +234,7 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   let polls = 0, events: string[] = [];
   let spotCache = new Map<string, number>(), spotAt = 0;
   const lastTick = new Map<string, number>();
+  let stakeNote = "";
   while (Date.now() - t0 < 54_000) {
     polls++;
     const now = Date.now(), start = Math.floor(now / WIN) * WIN, end = start + WIN;
@@ -278,8 +279,10 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
         ]);
         if (needSpot) { spotCache = spot; spotAt = Date.now(); }
         const cash = await cashFree(db, s);
+        const cc = stakeCfg(c, s, cash.balance);
+        stakeNote = cc.maxUsd !== c.maxUsd || s.xu15_stake_compound !== false ? `inzet max $${cc.maxUsd.toFixed(2)} per munt (grote kans $${cc.bigMaxUsd.toFixed(2)}) bij saldo $${cash.balance.toFixed(2)}` : "";
         for (const x of live) {
-          const ev = await tickXu(db, agent, c, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, spot.get(x.a) ?? null, lastTick);
+          const ev = await tickXu(db, agent, cc, x.a, x.pm, x.k, x.r, pb, kb, now, start, end, cash, spot.get(x.a) ?? null, lastTick);
           if (ev) events.push(ev);
         }
       }
@@ -291,7 +294,7 @@ export async function jobXu15(db: SupabaseClient, s: S, agent: Agent): Promise<s
   }
   await db.from("pm_xu15_rounds").update({ status: "no_trade", updated_at: iso() }).eq("status", "watching").lt("end_ts", iso());
   events = [...new Set(events)];
-  return `PM US ↔ Kalshi 15m (${assets.map((a) => NL[a]).join("/")}): ${polls} prijscontroles${events.length ? ` · ${events.join(" · ")}` : ""}. ${settled}`;
+  return `PM US ↔ Kalshi 15m (${assets.map((a) => NL[a]).join("/")}): ${polls} prijscontroles${stakeNote ? ` · ${stakeNote}` : ""}${events.length ? ` · ${events.join(" · ")}` : ""}. ${settled}`;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -505,9 +508,24 @@ async function settleXu(db: SupabaseClient, agent: Agent): Promise<string> {
   return n ? `${n} uitslag(en) vastgelegd.` : "";
 }
 
-async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number }> {
+async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number; balance: number }> {
   const { data } = await db.from("pm_xu15_rounds").select("status, pnl, invested").gte("start_ts", s.xu15_reset_at ?? "1970-01-01").in("status", ["entered", "settled"]);
-  let free = Number(s.xu15_bankroll ?? 1000);
-  for (const r of data ?? []) free += r.status === "settled" ? Number(r.pnl ?? 0) : -Number(r.invested ?? 0);
-  return { free };
+  let free = Number(s.xu15_bankroll ?? 1000), balance = free;
+  for (const r of data ?? []) {
+    if (r.status === "settled") { free += Number(r.pnl ?? 0); balance += Number(r.pnl ?? 0); } else free -= Number(r.invested ?? 0);
+  }
+  return { free, balance };
+}
+
+/**
+ * Meegroeiende inzet: max per munt per ronde = een vast percentage van het huidige saldo (afgewikkelde winst/verlies meegeteld),
+ * zodat de inzet meegroeit als het saldo groeit (en krimpt als het daalt). Standaard 20% (grote kans 40%), geen plafond.
+ * Uit (xu15_stake_compound = false) → de vaste bedragen uit de instellingen.
+ */
+export function stakeCfg(c: XuCfg, s: S, balance: number): XuCfg {
+  if (s.xu15_stake_compound === false || !Number.isFinite(balance)) return c;
+  const pct = Number(s.xu15_stake_pct ?? 0.2), bigPct = Number(s.xu15_big_stake_pct ?? 0.4);
+  const cent = (x: number) => Math.floor(x * 100) / 100;
+  const maxUsd = Math.max(5, cent(balance * pct));
+  return { ...c, maxUsd, bigMaxUsd: Math.max(maxUsd, cent(balance * bigPct)) };
 }

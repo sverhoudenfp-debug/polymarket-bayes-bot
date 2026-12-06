@@ -47,7 +47,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
       xu={xu[0] ?? null} xuRounds={xuRounds}
       xuCfg={{ maxCombined: Number(s.xu15_max_combined ?? 0.97), minNet: Number(s.xu15_min_net_per_pair ?? 0.01), safety: Number(s.xu15_safety_margin ?? 0.005),
         maxUsd: Number(s.xu15_max_usd_per_round ?? 20), maxGapPct: 0, entryAfter: Number(s.xu15_entry_after_sec ?? 15) * 1000,
-        stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, enabled: !off("xu15"), resetAt: resetXu }}
+        stopBefore: Number(s.xu15_stop_before_end_sec ?? 120) * 1000, enabled: !off("xu15"), resetAt: resetXu,
+        stake: s.xu15_stake_compound === false ? undefined : { pct: Number(s.xu15_stake_pct ?? 0.2), bigPct: Number(s.xu15_big_stake_pct ?? 0.4) } }}
       xg={xg[0] ?? null} xgRounds={xgRounds}
       xgCfg={{ maxCombined: Number(s.xg15_max_combined ?? 0.97), minNet: Number(s.xg15_min_net_per_pair ?? 0.005), safety: Number(s.xg15_safety_margin ?? 0.005),
         maxUsd: Number(s.xg15_max_usd_per_round ?? 20), maxGapPct: Number(s.xg15_max_ref_gap_pct ?? 0.0002), entryAfter: Number(s.xg15_entry_after_sec ?? 15) * 1000,

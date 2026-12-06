@@ -1,6 +1,6 @@
 // Strategie 6: Polymarket US ↔ Kalshi 15 min. Uitvoeren: npx tsx tests/xu15.test.ts
 import assert from "node:assert/strict";
-import { planWithStake, shadowEval, shadowPnl, usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
+import { planWithStake, shadowEval, stakeCfg, shadowPnl, usEventSlug, usMarketSlugGuess, usSides, usTheta, xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { auditXc, type Fill, planCombo } from "../supabase/functions/pm-xarb/xc15.ts";
 import { bankersCent, type FeeModel, type Level, simulateIOC, simulateSell } from "../supabase/functions/pm-xarb/xmath.ts";
 
@@ -47,6 +47,20 @@ t("Schaduwteller: prijs na 1 s nog / deels / weg, en uitkomst", () => {
   // uitkomst: precies één kant wint → $1 per paar
   const p = shadowPnl({ pm_side: "down", k_side: "yes", a_pairs: same.a_pairs, a_cost: same.a_cost, b_pairs: gone.b_pairs, b_cost: gone.b_cost }, "down", "no");
   assert.ok(Math.abs(p.a_pnl - same.a_net) < 1e-9); assert.ok(Math.abs(p.b_pnl - gone.b_net) < 1e-9);
+});
+t("Meegroeiende inzet: 20% / 40% van het saldo, zonder plafond", () => {
+  const c = xuCfg({ xu15_max_usd_per_round: 20, xu15_big_max_usd_per_round: 40 });
+  const a = stakeCfg(c, {}, 296.87);
+  assert.equal(a.maxUsd, 59.37); assert.equal(a.bigMaxUsd, 118.74);
+  assert.equal(stakeCfg(c, {}, 100).maxUsd, 20); // start: zelfde als vroeger
+  assert.equal(stakeCfg(c, {}, 5000).maxUsd, 1000); // geen plafond
+  assert.equal(stakeCfg(c, {}, 10).maxUsd, 5); // nooit onder $5
+  assert.equal(stakeCfg(c, {}, 80).maxUsd, 16); // krimpt mee bij verlies
+  // uit → vaste bedragen
+  const off = stakeCfg(c, { xu15_stake_compound: false }, 296.87);
+  assert.equal(off.maxUsd, 20); assert.equal(off.bigMaxUsd, 40);
+  // ander percentage
+  assert.equal(stakeCfg(c, { xu15_stake_pct: 0.3, xu15_big_stake_pct: 0.6 }, 300).maxUsd, 90);
 });
 t("Slugs: venster 14:30 UTC op 1 dec", () => {
   const s = Date.parse("2026-12-01T14:30:00Z");

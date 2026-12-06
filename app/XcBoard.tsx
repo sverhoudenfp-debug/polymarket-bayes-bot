@@ -56,7 +56,9 @@ export type XcStats = {
   wins: number; losses: number; pnl: number; expected_open: number; invested_settled: number; fees_paid: number; pairs: number; avg_all_in: number | null;
   best_combined: number | null; compared: number; mismatches: number; mismatches_traded: number;
 };
-export type XcCfg = { maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string; winMs?: number };
+export type XcCfg = { maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string; winMs?: number;
+  /** meegroeiende inzet (strategie 6 · 15 min): percentage van het saldo */
+  stake?: { pct: number; bigPct: number } };
 
 const N = (x: unknown) => Number(x ?? 0);
 const ct = (x: number | null | undefined, d = 1) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? "–" : `${(Number(x) * 100).toFixed(d)}¢`);
@@ -168,6 +170,17 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
     <div className="w-board">
       <Hero name={`${venue === "gm" ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
         pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${venue === "gm" ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
+
+      {cfg.stake ? (() => {
+        const bal = N(s.balance ?? bank), mx = Math.max(5, Math.floor(bal * cfg.stake.pct * 100) / 100), big = Math.max(mx, Math.floor(bal * cfg.stake.bigPct * 100) / 100);
+        return (
+          <div className="ua-status stake-strip">
+            <span><b>Inzet groeit mee</b> <span className="muted">met het saldo</span></span>
+            <span>max <b className="num">{usd(mx)}</b> per munt per ronde <span className="muted">({Math.round(cfg.stake.pct * 100)}% van {usd(bal)})</span></span>
+            <span>grote kans tot <b className="num">{usd(big)}</b> <span className="muted">({Math.round(cfg.stake.bigPct * 100)}%)</span></span>
+          </div>
+        );
+      })() : null}
 
       <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : cfg.enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!cfg.enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
