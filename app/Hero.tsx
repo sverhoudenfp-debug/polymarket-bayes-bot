@@ -7,7 +7,7 @@ export type PnlPoint = { t: number; v: number; d?: number; label?: string }; // 
 export type Fact = { l: string; v: string; c?: string };
 
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const when = (t: number) => new Date(t).toLocaleString("nl-NL", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const when = (t: number) => new Date(t).toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 type Range = "1h" | "24h" | "7d" | "all";
 const RANGES: { k: Range; l: string; ms: number }[] = [
@@ -66,15 +66,21 @@ export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: stri
   const ref0 = y(start + base), up = last >= base;
   const chg = last - base, chgPct = start + base ? (chg / (start + base)) * 100 : 0;
   const trades = data.filter((p) => p.trade);
+  // muis/vinger overal op de lijn: het saldo op precies dat moment (de laatste afgewikkelde trade ervoor telt)
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect(), tx = t0 + ((e.clientX - r.left - P.l) / (w - P.l - P.r)) * span;
-    if (!trades.length) { setHover(null); return; }
-    // dichtstbijzijnde trade
-    let bi = 0, bd = Infinity;
-    trades.forEach((p, i) => { const d = Math.abs(p.t - tx); if (d < bd) { bd = d; bi = i; } });
-    setHover(bi);
+    const r = e.currentTarget.getBoundingClientRect(), px = Math.max(P.l, Math.min(w - P.r, e.clientX - r.left));
+    setHover(t0 + ((px - P.l) / (w - P.l - P.r)) * span);
   };
-  const h = hover !== null ? trades[hover] : null;
+  const h = (() => {
+    if (hover === null) return null;
+    let cur = data[0];
+    for (const p of data) { if (p.t <= hover) cur = p; else break; }
+    // een trade binnen ±8 pixels? dan laten we die trade ook zien
+    const tol = (8 / (w - P.l - P.r)) * span;
+    let near: (typeof trades)[number] | null = null, nd = Infinity;
+    for (const p of trades) { const d = Math.abs(p.t - hover); if (d <= tol && d < nd) { nd = d; near = p; } }
+    return near ? { t: near.t, b: near.b, d: near.d, label: near.label, snap: true } : { t: hover, b: cur.b, d: undefined as number | undefined, label: undefined as string | undefined, snap: false };
+  })();
   const hx = h ? x(h.t) : 0;
   const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => t0 + f * span);
   // nette stappen voor de bedragen rechts
@@ -138,11 +144,11 @@ export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: stri
       {h ? (
         <div className="hp-tip" style={{ left: Math.min(Math.max(hx, 100), w - 100) }}>
           <b>{usd(h.b)}</b>
-          <span>{when(h.t)}{h.d !== undefined ? <> · deze trade <em className={h.d >= 0 ? "pos" : "neg"}>{usd(h.d, true)}</em></> : null}</span>
+          <span>{when(h.t)}{h.d !== undefined ? <> · deze trade <em className={h.d >= 0 ? "pos" : "neg"}>{usd(h.d, true)}</em></> : <> · <em className={h.b - (start + base) >= 0 ? "pos" : "neg"}>{usd(h.b - (start + base), true)}</em> t.o.v. begin</>}</span>
           {h.label ? <span className="hp-tl">{h.label}</span> : null}
         </div>
       ) : null}
-      <div className="hp-foot"><span style={{ color: accent }}>●</span> {n} afgewikkelde {n === 1 ? "trade" : "trades"} in deze periode · beweeg over de lijn voor het saldo op dat moment</div>
+      <div className="hp-foot"><span style={{ color: accent }}>●</span> {n} afgewikkelde {n === 1 ? "trade" : "trades"} in deze periode · beweeg ergens over de grafiek voor het saldo op dat moment</div>
     </div>
   );
 }

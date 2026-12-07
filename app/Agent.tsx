@@ -19,8 +19,9 @@ const usd = (x: number) => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed(2)}`;
 const hhmmss = (t: number) => new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const hhmm = (t: number) => new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 
-type Blip = { r: number; tr: number; best: number | null; hit: boolean; bought: boolean; confirm: boolean; ping: number; seen: boolean };
-type Packet = { a: A; from: 0 | 1; t0: number; dur: number };
+type Blip = { r: number; tr: number; best: number | null; hit: boolean; bought: boolean; confirm: boolean; ping: number; seen: boolean; trail: [number, number][]; lastTrail: number };
+type Packet = { a: A; from: 0 | 1; t0: number; dur: number; txt?: string; sum?: number; done?: boolean };
+type Float = { a: A; t0: number; text: string; color: string };
 type Burst = { a: A; t0: number; color: string };
 type Line = { id: number; t: number; kind: "cmp" | "hit" | "buy" | "sys" | "warn"; coin?: A; text: string };
 
@@ -36,8 +37,10 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
   const wrap = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const S = useRef({
-    blips: Object.fromEntries(COINS.map((a) => [a, { r: 1.1, tr: 1.1, best: null, hit: false, bought: false, confirm: false, ping: 0, seen: false }])) as Record<A, Blip>,
-    packets: [] as Packet[], bursts: [] as Burst[], flash: [0, 0] as [number, number],
+    blips: Object.fromEntries(COINS.map((a) => [a, { r: 1.1, tr: 1.1, best: null, hit: false, bought: false, confirm: false, ping: 0, seen: false, trail: [] as [number, number][], lastTrail: 0 } as Blip])) as unknown as Record<A, Blip>,
+    packets: [] as Packet[], bursts: [] as Burst[], floats: [] as Float[], flash: [0, 0] as [number, number], beat: 0, sent: [0, 0] as [number, number],
+    stars: Array.from({ length: 70 }, () => [Math.random(), Math.random(), Math.random() * 0.6 + 0.2, Math.random() * Math.PI * 2] as [number, number, number, number]),
+    scope: {} as Record<A, { t: number; v: number }[]>,
     seenTick: {} as Record<number, number>, fills: {} as Record<number, number>, hit: {} as Record<number, boolean>,
     start: 0, rr: 0, cfg, visible: true, dirty: true,
   });
@@ -101,6 +104,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       const d = best === null ? null : best - s.cfg.maxCombined;
       b.hit = d !== null && d <= 1e-9;
       b.tr = d === null ? 1.1 : d <= 0 ? 0.1 + 0.2 * (1 - Math.min(1, -d / 0.04)) : 0.3 + 0.65 * Math.min(1, d / 0.1);
+      s.scope[a] = tk.slice(-200).map((t) => ({ t: t.t, v: bestOf(t) })).filter((p): p is { t: number; v: number } => p.v !== null);
       if (!r) continue;
       // nieuwe prijsregels: lichtpuntjes van beide platforms
       const prev = s.seenTick[r.id] ?? 0;
@@ -110,10 +114,14 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         if (prev) {
           const n = Math.min(3, fresh.length);
           for (let i = 0; i < n; i++) {
-            s.packets.push({ a, from: 0, t0: now + i * 220 + Math.random() * 120, dur: 750 });
-            s.packets.push({ a, from: 1, t0: now + i * 220 + 90 + Math.random() * 120, dur: 750 });
+            const L = legs(fresh[fresh.length - n + i]);
+            const t1 = now + i * 260 + Math.random() * 120;
+            s.packets.push({ a, from: 0, t0: t1, dur: 820, txt: L ? cents(L.pmv, 0) : undefined });
+            s.packets.push({ a, from: 1, t0: t1 + 70, dur: 820, txt: L ? cents(L.kv, 0) : undefined, sum: L?.sum });
+            s.sent[0]++; s.sent[1]++;
           }
           s.flash = [now, now + 90];
+          s.beat = now;
           if (!cmpDone && last) {
             const L = legs(last);
             if (L) {
@@ -180,6 +188,15 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         return [cx + Math.cos(ang) * b.r * R, cy + Math.sin(ang) * b.r * R] as const;
       };
 
+      // sterrenveld dat langzaam voorbij drijft
+      if (!reduced) for (const st of s.stars) {
+        const px = ((st[0] - ts / (160000 / st[2])) % 1 + 1) % 1 * W, py = st[1] * H;
+        ctx.globalAlpha = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(ts / 700 + st[3]));
+        ctx.fillStyle = st[2] > 0.6 ? PM : "#c9d3de";
+        ctx.fillRect(px, py, st[2] > 0.6 ? 1.6 : 1, st[2] > 0.6 ? 1.6 : 1);
+      }
+      ctx.globalAlpha = 1;
+
       // ringen + kruis
       ctx.lineWidth = 1;
       for (let i = 1; i <= 4; i++) {
@@ -193,6 +210,21 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       kz.addColorStop(0, "rgba(61,220,151,.16)"); kz.addColorStop(1, "rgba(61,220,151,.03)");
       ctx.fillStyle = kz; ctx.beginPath(); ctx.arc(cx, cy, R * 0.3, 0, Math.PI * 2); ctx.fill();
       ctx.setLineDash([4, 5]); ctx.strokeStyle = "rgba(61,220,151,.55)"; ctx.beginPath(); ctx.arc(cx, cy, R * 0.3, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      // draaiende ringen (de "motor" van de bot)
+      if (!reduced) {
+        ctx.save(); ctx.translate(cx, cy);
+        ctx.rotate(ts / 9000); ctx.setLineDash([2, 10]); ctx.strokeStyle = "rgba(67,229,255,.28)";
+        ctx.beginPath(); ctx.arc(0, 0, R * 0.52, 0, Math.PI * 2); ctx.stroke();
+        ctx.rotate(-ts / 4500); ctx.setLineDash([R * 0.35, R * 0.18]); ctx.lineWidth = 2; ctx.strokeStyle = "rgba(169,139,255,.18)";
+        ctx.beginPath(); ctx.arc(0, 0, R * 0.96, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore(); ctx.setLineDash([]); ctx.lineWidth = 1;
+      }
+      // hartslag: elke keer dat er nieuwe prijzen binnenkomen
+      const hb = (now - s.beat) / 1300;
+      if (hb < 1 && !reduced) {
+        ctx.strokeStyle = `rgba(67,229,255,${0.32 * (1 - hb)})`; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, R * (0.3 + 0.7 * hb), 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
+      }
 
       // rondeklok rondom
       const start = s.start || Math.floor(now / W15) * W15, done = Math.min(1, (now - start) / W15), left = start + W15 - now;
@@ -229,6 +261,11 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       ctx.setLineDash([]);
 
       // lichtpuntjes (prijzen onderweg)
+      for (const p of s.packets) if (!p.done && p.sum !== undefined && now - p.t0 >= p.dur) {
+        p.done = true;
+        const ok = p.sum <= s.cfg.maxCombined + 1e-9;
+        s.floats.push({ a: p.a, t0: now, text: `= ${cents(p.sum)}`, color: ok ? HIT : "rgba(200,212,230,.85)" });
+      }
       s.packets = s.packets.filter((p) => now - p.t0 < p.dur);
       for (const p of s.packets) {
         const k = (now - p.t0) / p.dur;
@@ -242,6 +279,12 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
           ctx.globalAlpha = (1 - j / 6) * 0.9; ctx.fillStyle = col;
           ctx.beginPath(); ctx.arc(x, y, j ? 1.6 : 2.6, 0, Math.PI * 2); ctx.fill();
         }
+        if (p.txt && k > 0.12 && k < 0.88) {
+          const [x, y] = at(k);
+          ctx.globalAlpha = Math.min(1, (k - 0.12) * 6, (0.88 - k) * 6) * 0.7;
+          ctx.font = font(9.5, 600); ctx.fillStyle = col; ctx.textAlign = "center";
+          ctx.fillText(p.txt, x, y - 7);
+        }
         ctx.globalAlpha = 1;
       }
 
@@ -250,6 +293,23 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         const b = s.blips[a];
         b.r += (b.tr - b.r) * (reduced ? 1 : 0.05);
         const [x, y] = pos(a), col = COIN[a].c;
+        // staart: waar de munt de laatste seconden was (beweegt hij naar het midden, dan wordt hij goedkoper)
+        if (now - b.lastTrail > 90) { b.trail.push([x, y]); b.lastTrail = now; if (b.trail.length > 34) b.trail.shift(); }
+        if (b.trail.length > 2 && !reduced) {
+          ctx.lineCap = "round";
+          for (let i = 1; i < b.trail.length; i++) {
+            ctx.strokeStyle = col; ctx.globalAlpha = (i / b.trail.length) * 0.45; ctx.lineWidth = 1 + (i / b.trail.length) * 2.2;
+            ctx.beginPath(); ctx.moveTo(b.trail[i - 1][0], b.trail[i - 1][1]); ctx.lineTo(b.trail[i][0], b.trail[i][1]); ctx.stroke();
+          }
+          ctx.globalAlpha = 1; ctx.lineWidth = 1; ctx.lineCap = "butt";
+        }
+        // vergrendel-lijn vanuit het midden
+        if (b.hit || b.bought) {
+          ctx.setLineDash([5, 6]); ctx.lineDashOffset = reduced ? 0 : -ts / 25;
+          ctx.strokeStyle = b.bought ? BUY : HIT; ctx.globalAlpha = 0.8;
+          ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+          ctx.setLineDash([]); ctx.lineDashOffset = 0; ctx.globalAlpha = 1;
+        }
         // sweep raakt de munt → ping
         const ang = Math.atan2(y - cy, x - cx), diff = ((sw - ang) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
         if (!reduced && diff < 0.08 && now - b.ping > 1500) b.ping = now;
@@ -295,6 +355,18 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         ctx.globalAlpha = 1; ctx.lineWidth = 1;
       }
 
+      // zwevende uitkomsten "= 98,5¢"
+      s.floats = s.floats.filter((f) => now - f.t0 < 1300);
+      for (const f of s.floats) {
+        const k = (now - f.t0) / 1300, [x, y] = pos(f.a);
+        // naar buiten zweven (weg van het midden), zodat het niet over andere munten valt
+        const dx = x - cx, dy = y - cy, dl = Math.hypot(dx, dy) || 1, ux = dx / dl, uy = dy / dl, dd = 26 + k * 24;
+        ctx.globalAlpha = (k < 0.15 ? k / 0.15 : 1 - (k - 0.15) / 0.85) * 0.9;
+        ctx.font = font(11, 700); ctx.fillStyle = f.color; ctx.textAlign = "center";
+        ctx.fillText(f.text, x + ux * dd, y + uy * dd + 4);
+      }
+      ctx.globalAlpha = 1;
+
       // platformknoppen
       nodes.forEach(([nx, ny], i) => {
         const col = i ? KA : PM, lbl = i ? "Kalshi" : "Polymarket US", fl = Math.max(0, 1 - (now - s.flash[i]) / 400);
@@ -306,15 +378,28 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         ctx.shadowBlur = 0; ctx.lineWidth = 1;
         ctx.fillStyle = col; ctx.beginPath(); ctx.arc(nx - tw / 2 + 11, ny, 3 + fl * 1.5, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = "#e8eef7"; ctx.textAlign = "left"; ctx.fillText(lbl, nx - tw / 2 + 19, ny + 4);
+        if (!narrow) {
+          ctx.font = font(10, 500); ctx.fillStyle = "rgba(160,175,200,.7)"; ctx.textAlign = "center";
+          ctx.fillText(`${s.sent[i].toLocaleString("nl-NL")} prijzen verstuurd`, nx, ny + 28);
+        }
       });
 
-      // midden: klok
-      ctx.textAlign = "center";
-      ctx.font = font(Math.round(R * 0.2), 700); ctx.fillStyle = "#fff";
+      // midden: de "kern" van de bot, klopt mee met binnenkomende prijzen
+      const pulse = Math.max(0, 1 - (now - s.beat) / 600);
+      const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.12);
+      core.addColorStop(0, `rgba(255,255,255,${0.75 + pulse * 0.25})`); core.addColorStop(0.35, `rgba(67,229,255,${0.45 + pulse * 0.4})`); core.addColorStop(1, "rgba(67,229,255,0)");
+      ctx.fillStyle = core; ctx.beginPath(); ctx.arc(cx, cy, R * (0.1 + pulse * 0.03), 0, Math.PI * 2); ctx.fill();
+      ctx.font = font(10, 700); ctx.fillStyle = "#05070d"; ctx.textAlign = "center"; ctx.fillText("S6", cx, cy + 3.5);
+
+      // klok in de hoek (HUD)
       const sec = Math.max(0, Math.floor(left / 1000));
-      ctx.fillText(`${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`, cx, cy + R * 0.06);
-      ctx.font = font(10.5, 600); ctx.fillStyle = inStop ? "#ff8f8f" : "rgba(61,220,151,.85)";
-      ctx.fillText(!s.cfg.enabled ? "gepauzeerd" : inStop ? "stopzone" : "tot einde ronde", cx, cy + R * 0.06 + 16);
+      const hx = 26, hy = H - 46;
+      ctx.textAlign = "left";
+      ctx.font = font(10, 600); ctx.fillStyle = "rgba(140,155,180,.85)"; ctx.fillText("EINDE RONDE OVER", hx, hy - 22);
+      ctx.font = font(30, 700); ctx.fillStyle = inStop ? "#ff8f8f" : "#fff";
+      ctx.fillText(`${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`, hx, hy + 6);
+      ctx.font = font(10.5, 600); ctx.fillStyle = !s.cfg.enabled ? "#8a97ab" : inStop ? "#ff8f8f" : "rgba(61,220,151,.9)";
+      ctx.fillText(!s.cfg.enabled ? "gepauzeerd" : inStop ? "stopzone · koopt niet meer" : "zoekt naar gaten", hx, hy + 22);
       s.dirty = false;
     };
 
@@ -340,6 +425,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
     <div className="ag">
       <div className="ag-radar">
         <div ref={wrap} className="ag-cv"><canvas ref={cv} aria-label="Radar: de bot vergelijkt elke seconde de prijzen van Polymarket US en Kalshi voor BTC, ETH, SOL en XRP" role="img" /></div>
+        <Scope src={S} />
         <div className="ag-legend">
           <span><i style={{ background: PM }} />Polymarket US</span>
           <span><i style={{ background: KA }} />Kalshi</span>
@@ -367,6 +453,84 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
           </ol>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Oscilloscoop: het goedkoopste paar per munt in de laatste 2 minuten, schuift live mee. Onder de groene lijn = kans. */
+function Scope({ src }: { src: { current: { scope: Record<A, { t: number; v: number }[]>; cfg: Cfg; visible: boolean } } }) {
+  const box = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = cv.current, wrap = box.current;
+    if (!el || !wrap) return;
+    const ctx = el.getContext("2d");
+    if (!ctx) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    let W = 0, H = 0, dpr = 1, raf = 0, lo = 0.94, hi = 1.06, last = 0;
+    const size = () => {
+      const r = wrap.getBoundingClientRect(); dpr = Math.min(2, window.devicePixelRatio || 1);
+      W = Math.max(200, r.width); H = Math.max(80, r.height);
+      el.width = Math.round(W * dpr); el.height = Math.round(H * dpr); el.style.width = `${W}px`; el.style.height = `${H}px`;
+    };
+    size();
+    const ro = new ResizeObserver(size); ro.observe(wrap);
+    const SPAN = 120_000, PL = 8, PR = 58, PT = 22, PB = 16;
+    const draw = () => {
+      const s = src.current, now = Date.now(), line = s.cfg.maxCombined;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+      const all = COINS.flatMap((a) => (s.scope[a] ?? []).filter((p) => p.t > now - SPAN).map((p) => p.v));
+      const tlo = Math.min(line - 0.02, ...all), thi = Math.max(line + 0.05, ...all);
+      lo += (tlo - lo) * (reduced ? 1 : 0.08); hi += (thi - hi) * (reduced ? 1 : 0.08);
+      const x = (t: number) => PL + (1 - (now - t) / SPAN) * (W - PL - PR);
+      const y = (v: number) => PT + (1 - (v - lo) / (hi - lo || 1)) * (H - PT - PB);
+      // tijdraster
+      ctx.font = `500 9.5px ui-monospace, monospace`; ctx.textAlign = "center";
+      for (let k = 0; k <= 120; k += 30) {
+        const gx = x(now - k * 1000);
+        ctx.strokeStyle = "rgba(140,170,255,.07)"; ctx.beginPath(); ctx.moveTo(gx, PT); ctx.lineTo(gx, H - PB); ctx.stroke();
+        ctx.fillStyle = "rgba(111,124,145,.9)"; ctx.fillText(k ? `−${k}s` : "nu", gx, H - 4);
+      }
+      // kanszone + koopgrens
+      const ly = y(line);
+      ctx.fillStyle = "rgba(61,220,151,.07)"; ctx.fillRect(PL, ly, W - PL - PR, H - PB - ly);
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = "rgba(61,220,151,.6)"; ctx.beginPath(); ctx.moveTo(PL, ly); ctx.lineTo(W - PR, ly); ctx.stroke(); ctx.setLineDash([]);
+      // lijnen per munt
+      const tags: { y: number; c: string; t: string }[] = [];
+      ctx.save(); ctx.beginPath(); ctx.rect(PL, 0, W - PL - PR, H); ctx.clip();
+      for (const a of COINS) {
+        const pts = (s.scope[a] ?? []).filter((p) => p.t > now - SPAN - 5000);
+        if (!pts.length) continue;
+        ctx.strokeStyle = COIN[a].c; ctx.lineWidth = 1.8; ctx.shadowColor = COIN[a].c; ctx.shadowBlur = 6;
+        ctx.beginPath();
+        pts.forEach((p, i) => { const px = x(p.t), py = y(p.v); if (i) { ctx.lineTo(px, y(pts[i - 1].v)); ctx.lineTo(px, py); } else ctx.moveTo(px, py); });
+        const lp = pts[pts.length - 1];
+        ctx.lineTo(x(now), y(lp.v)); ctx.stroke(); ctx.shadowBlur = 0;
+        ctx.fillStyle = COIN[a].c; ctx.beginPath(); ctx.arc(x(now), y(lp.v), 2.6, 0, Math.PI * 2); ctx.fill();
+        tags.push({ y: y(lp.v), c: COIN[a].c, t: `${COIN[a].n} ${cents(lp.v, 1)}` });
+      }
+      ctx.restore(); ctx.lineWidth = 1;
+      // labels rechts, niet over elkaar
+      tags.sort((p, q) => p.y - q.y);
+      for (let i = 1; i < tags.length; i++) tags[i].y = Math.max(tags[i].y, tags[i - 1].y + 12);
+      const over = tags.length ? tags[tags.length - 1].y - (H - PB - 3) : 0;
+      if (over > 0) for (const t of tags) t.y -= over;
+      ctx.font = `700 9.5px "Chakra Petch", ui-sans-serif`; ctx.textAlign = "left";
+      for (const t of tags) { ctx.fillStyle = t.c; ctx.fillText(t.t, W - PR + 5, t.y + 3); }
+      if (!all.length) { ctx.fillStyle = "rgba(111,124,145,.9)"; ctx.textAlign = "center"; ctx.font = "500 11px ui-sans-serif"; ctx.fillText("wacht op prijzen…", W / 2, H / 2); }
+    };
+    const loop = (ts: number) => {
+      raf = requestAnimationFrame(loop);
+      if (!src.current.visible || document.hidden) return;
+      if (ts - last < (reduced ? 1000 : 33)) return;
+      last = ts; draw();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [src]);
+  return (
+    <div className="ag-scope">
+      <span className="ag-scope-t">goedkoopste paar per munt · laatste 2 minuten</span>
+      <div ref={box} className="ag-scope-cv"><canvas ref={cv} aria-hidden /></div>
     </div>
   );
 }

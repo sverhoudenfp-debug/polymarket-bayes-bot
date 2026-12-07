@@ -1,6 +1,6 @@
 "use client";
 // Strategie 6 · 15 min Up/Down — het commandocentrum. Eén pagina met alles: saldo, live rondes, inzichten, trades,
-// en onderaan de volledige detailweergave (grafieken per munt, bewijs per trade, schaduwteller).
+// en onderaan de volledige detailweergave (grafieken per munt, bewijs per trade).
 import Link from "next/link";
 import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
 import { PnlChart } from "./Hero";
@@ -27,7 +27,6 @@ const COIN: Record<A, { n: string; full: string; c: string; g: string }> = {
 };
 export type SRow = { id: number; asset: A; start_ts: string; settled_at: string | null; pnl: number | null; invested: number | null; pairs: number | null; mismatch: boolean | null };
 type FeedRow = { id: number; asset: A; start_ts: string; status: string; pnl: number | null; net_expected: number | null; pairs: number | null; invested: number | null; updated_at: string };
-type Shadow = { seen: number; full_ok: number; partial: number; gone: number; b_pnl: number; b_open: number };
 
 const N = (x: unknown) => Number(x ?? 0);
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -65,18 +64,15 @@ function useNow(ms: number) {
 export default function Command({ stats: s0, cfg, initialRounds, initialSettled }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; initialSettled: SRow[] }) {
   const [stats, setStats] = useState(s0);
   const [settled, setSettled] = useState<SRow[]>(initialSettled);
-  const [shadow, setShadow] = useState<Shadow | null>(null);
   const now = useNow(1000);
   useEffect(() => {
     const load = async () => {
-      const [st, al, sh] = await Promise.all([
+      const [st, al] = await Promise.all([
         get<XcStats[]>("pm_xu15_stats?select=*"),
         get<SRow[]>(`pm_xu15_rounds?select=id,asset,start_ts,settled_at,pnl,invested,pairs,mismatch&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=settled_at.asc&limit=20000`),
-        get<Shadow[]>("pm_xu15_shadow_stats?select=*"),
       ]);
       if (st?.[0]) setStats(st[0]);
       if (al) setSettled(al);
-      if (sh?.[0]) setShadow(sh[0]);
     };
     load();
     const t = setInterval(load, 10_000);
@@ -132,12 +128,12 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
 
       <Kpis s={s} settled={settled} now={now} />
 
-      <Insights settled={settled} now={now} shadow={shadow} />
+      <Insights settled={settled} now={now} />
 
       <Feed />
 
       <section id="diepte" className="cx-deep cx-in" style={{ "--i": 6 } as CSSProperties}>
-        <div className="cx-h2"><span>Diepte</span><b>Grafieken per munt, bewijs per trade en de schaduwteller</b></div>
+        <div className="cx-h2"><span>Diepte</span><b>Grafieken per munt en bewijs per trade</b></div>
         <XcBoard venue="us" stats={stats} cfg={cfg} initialRounds={initialRounds} bare />
       </section>
     </main>
@@ -290,7 +286,7 @@ function Spark({ pts, line, color, start }: { pts: { t: number; v: number }[]; l
 
 // ---------------------------------------------------------------- inzichten
 
-function Insights({ settled, now, shadow }: { settled: SRow[]; now: number; shadow: Shadow | null }) {
+function Insights({ settled, now }: { settled: SRow[]; now: number }) {
   const hours = useMemo(() => {
     const h = Array.from({ length: 24 }, () => ({ pnl: 0, n: 0 }));
     for (const r of settled) { const k = new Date(r.start_ts).getHours(); h[k].pnl += N(r.pnl); h[k].n++; }
@@ -366,17 +362,6 @@ function Insights({ settled, now, shadow }: { settled: SRow[]; now: number; shad
         {worst.length ? <><div className="cx-h3">Grootste verliezen</div><ol>{worst.map((r) => <li key={r.id}><i style={{ color: COIN[r.asset]?.c }}>{COIN[r.asset]?.n}</i><span>{fmtT(r.start_ts)}</span><b className="neg">{usd(N(r.pnl), true)}</b></li>)}</ol></> : null}
       </div>
 
-      <div className="cx-card cx-miss">
-        <div className="cx-h2"><span>Gemiste flitsen</span><b>Gaten die maar 1 seconde bestonden</b></div>
-        {shadow ? (
-          <div className="cx-miss-g">
-            <div><b><Count v={N(shadow.seen)} fmt={(x) => Math.round(x).toLocaleString("nl-NL")} /></b><span>keer 1× gezien</span></div>
-            <div><b>{N(shadow.full_ok) + N(shadow.partial)}</b><span>na 1 s nog te krijgen</span></div>
-            <div><b className={N(shadow.b_pnl) + N(shadow.b_open) >= 0 ? "pos" : "neg"}>{usd(N(shadow.b_pnl) + N(shadow.b_open), true)}</b><span>als je ze wél had gekocht</span></div>
-          </div>
-        ) : <div className="cx-muted">laden…</div>}
-        <p className="cx-muted">De bot koopt pas als hij een gat 2× ziet. Deze teller laat zien wat die regel je bespaart.</p>
-      </div>
     </section>
   );
 }
