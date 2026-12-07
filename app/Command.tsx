@@ -347,7 +347,7 @@ function Insights({ settled, now, shadow }: { settled: SRow[]; now: number; shad
         ))}
       </div>
 
-      <div className="cx-card cx-top">
+      <div className="cx-card cx-best">
         <div className="cx-h2"><span>Toppers</span><b>Grootste winsten</b></div>
         <ol>{top.map((r) => <li key={r.id}><i style={{ color: COIN[r.asset]?.c }}>{COIN[r.asset]?.n}</i><span>{fmtT(r.start_ts)}</span><b className="pos">{usd(N(r.pnl), true)}</b></li>)}</ol>
         {worst.length ? <><div className="cx-h3">Grootste verliezen</div><ol>{worst.map((r) => <li key={r.id}><i style={{ color: COIN[r.asset]?.c }}>{COIN[r.asset]?.n}</i><span>{fmtT(r.start_ts)}</span><b className="neg">{usd(N(r.pnl), true)}</b></li>)}</ol></> : null}
