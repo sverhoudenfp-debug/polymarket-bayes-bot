@@ -22,7 +22,7 @@ const tickFmt = (t: number, span: number) => span <= 2 * 86400_000
  * Het saldo op elk moment = startbedrag + alle afgewikkelde winst/verlies tot dat moment — ook trades vóór de gekozen periode
  * tellen mee, zodat het bedrag aan het begin van de periode exact klopt.
  */
-function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: string; start: number }) {
+export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: string; start: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
   const [hover, setHover] = useState<number | null>(null);

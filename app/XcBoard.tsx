@@ -73,7 +73,7 @@ const et = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { timeZone
 const local = (iso: string) => new Date(iso).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const mmss = (ms: number) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
-export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm", tf = 15 }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; venue?: Venue; tf?: number }) {
+export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm", tf = 15, bare = false }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; venue?: Venue; tf?: number; bare?: boolean }) {
   const V = VEN[venue], XA = V.assets;
   // vensterlengte: 15 min (standaard) of 5 min (strategie 8); alleen strategie 8 heeft een tf-kolom
   const W = tf * 60_000, cfg = useMemo(() => ({ ...cfg0, winMs: W }), [cfg0, W]);
@@ -173,10 +173,10 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
 
   return (
     <div className="w-board">
-      <Hero name={`${venue === "gm" ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
-        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${venue === "gm" ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />
+      {bare ? null : <Hero name={`${venue === "gm" ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${venue === "gm" ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />}
 
-      {cfg.stake ? (() => {
+      {cfg.stake && !bare ? (() => {
         const bal = N(s.balance ?? bank), mx = Math.max(5, Math.floor(bal * cfg.stake.pct * 100) / 100), big = Math.max(mx, Math.floor(bal * cfg.stake.bigPct * 100) / 100);
         return (
           <div className="ua-status stake-strip">
@@ -187,12 +187,12 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
         );
       })() : null}
 
-      <div className="w-timer">
+      {bare ? null : <div className="w-timer">
         <span className={`w-pill fixed ${live ? "ok" : cfg.enabled ? "warn" : "bad"}`}><i className={`w-dot ${live ? "live" : ""}`} />{!cfg.enabled ? "UIT" : live ? "LIVE" : "WACHT"}</span>
         <span>Venster <b className="num">{et(new Date(start).toISOString())}–{et(new Date(start + W).toISOString())} ET</b> <span className="muted">({local(new Date(start).toISOString()).slice(0, 5)} jouw tijd)</span></span>
         <div className="w-tbar"><i style={{ width: `${((W - left) / W) * 100}%` }} /><em style={{ left: `${(cfg.entryAfter / W) * 100}%` }} /><em className="stop" style={{ left: `${(1 - cfg.stopBefore / W) * 100}%` }} /></div>
         <b className="num w-left">{mmss(left)}</b>
-      </div>
+      </div>}
 
       <div className="w-card">
         <div className="c-head"><span>Alle munten nu</span><span className="muted small">klik op een munt voor de grafiek</span></div>

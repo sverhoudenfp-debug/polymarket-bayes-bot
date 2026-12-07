@@ -120,6 +120,8 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
 ];
+// Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));
@@ -204,7 +206,7 @@ export default function SettingsPage() {
       </div>
       {msg ? <div className={`msg ${msg.ok ? "pos" : "neg"}`}>{msg.text}</div> : null}
 
-      {pending.length ? (
+      {false && pending.length ? (
         <section className="panel">
           <div className="panel-head"><span>Koppelingen om te beoordelen</span><span className="hint">alleen jij kunt een koppeling "goedkeuren"</span></div>
           <div className="panel-note">De AI heeft de contractvoorwaarden vergeleken. Lees beide markten na op Polymarket en Kalshi voordat je goedkeurt.</div>
@@ -225,7 +227,7 @@ export default function SettingsPage() {
         </section>
       ) : null}
 
-      {GROUPS.map((g) => (
+      {ACTIVE.map((g) => (
         <section className="panel" key={g.title}>
           <div className="panel-head"><span>{g.title}</span></div>
           {g.note ? <div className="panel-note">{g.note}</div> : null}
