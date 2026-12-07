@@ -100,6 +100,7 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
         <div className="cx-top-r">
           <span className={`cx-live ${live ? "on" : ""}`}><i />{live ? "Live" : "Gepauzeerd"}</span>
           <span className="cx-clock">{clock}</span>
+          <Link href="/limitless" className="cx-btn">Test: Limitless</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>

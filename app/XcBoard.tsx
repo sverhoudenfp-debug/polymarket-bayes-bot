@@ -28,7 +28,7 @@ const AS: Record<A, { n: string; full: string; icon: string; c: string }> = {
 type Lv = { price: number; size: number };
 type Check = { rule: string; ok: boolean; detail: string };
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
-export type Venue = "pm" | "us" | "gm";
+export type Venue = "pm" | "us" | "gm" | "ll";
 const usLink = (r: XRound) => `https://polymarket.us/event/${String(r.pm_slug ?? "").replace(/^cpc[a-z]*-/, "")}`;
 // k = het tweede platform: Kalshi (4 en 6) of Gemini (8). gap = andere prijsbron → startprijs-controle tonen.
 const VEN = {
@@ -38,7 +38,11 @@ const VEN = {
     k: "Kalshi", ks: "K", kLink: (a: A) => `https://kalshi.com/markets/kx${a}15m`, gap: false, kTarget: "Doelprijs Kalshi" },
   gm: { n: "8", pm: "Polymarket US", short: "PM US", t: "pm_xg15", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#2fd3c6", link: usLink,
     k: "Gemini", ks: "G", kLink: () => "https://www.gemini.com/predictions/crypto", gap: true, kTarget: "Startprijs Gemini (Lukka)" },
+  // strategie 9 (test): Limitless heeft Up/Down in plaats van Ja/Nee
+  ll: { n: "9", pm: "Polymarket", short: "PM", t: "pm_xl", assets: ["btc", "eth"] as A[], accent: "#9b8cff", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
+    k: "Limitless", ks: "L", kLink: () => "https://limitless.exchange/", gap: false, kTarget: "Startprijs Limitless (Chainlink)", kYes: "UP", kNo: "DOWN" },
 };
+const kYN = (V: (typeof VEN)[Venue], x: string | null | undefined) => { const v = String(x ?? "").toLowerCase(); return "kYes" in V && v === "yes" ? V.kYes : "kNo" in V && v === "no" ? V.kNo : v.toUpperCase(); };
 type Fill = {
   at: string; combo: Combo; pairs: number; pm_side: string; k_side: string; pm_shares: number; pm_avg: number; pm_cost: number; pm_fees: number; pm_levels: Lv[];
   k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Lv[]; unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
@@ -77,9 +81,10 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
   const V = VEN[venue], XA = V.assets;
   // vensterlengte: 15 min (standaard) of 5 min (strategie 8); alleen strategie 8 heeft een tf-kolom
   const W = tf * 60_000, cfg = useMemo(() => ({ ...cfg0, winMs: W }), [cfg0, W]);
-  const tfQ = venue === "gm" ? `&tf=eq.${tf}` : "";
-  const isTf = (r: XRound) => venue !== "gm" || Number(r.tf ?? 15) === tf;
-  const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + NO ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + YES ${V.k}` };
+  const hasTf = venue === "gm" || venue === "ll";
+  const tfQ = hasTf ? `&tf=eq.${tf}` : "";
+  const isTf = (r: XRound) => !hasTf || Number(r.tf ?? 15) === tf;
+  const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + ${kYN(V, "no")} ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + ${kYN(V, "yes")} ${V.k}` };
   const [rounds, setRounds] = useState<XRound[]>(initialRounds);
   const [allSettled, setAllSettled] = useState<XRound[] | null>(null);
   const [ticks, setTicks] = useState<Record<number, Tick[]>>({});
@@ -125,7 +130,7 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
         get<XRound[]>(`${V.t}_rounds?select=*&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=start_ts.desc&limit=400`),
         get<typeof astat>(`${V.t}_asset_stats?select=*`),
         // ALLE afgewikkelde trades sinds de start (alleen de velden voor de saldo-grafiek), zodat het saldo in het verleden exact klopt
-        get<XRound[]>(`${V.t}_rounds?select=id,asset,start_ts,settled_at,pnl,mismatch${venue === "gm" ? ",tf" : ""}&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=settled_at.asc&limit=20000`),
+        get<XRound[]>(`${V.t}_rounds?select=id,asset,start_ts,settled_at,pnl,mismatch${hasTf ? ",tf" : ""}&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=settled_at.asc&limit=20000`),
       ]);
       if (rs) merge(rs);
       if (as) setAstat(as);
@@ -151,7 +156,7 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
     (r.fills ?? []).forEach((f, i) => out.push([`${r.id}f${i}`, f.pairs > 0
       ? { kind: "buy", title: `${n}: ${f.pairs} paren gekocht`, sub: `${COMBO[f.combo]} · ${ct(f.pm_avg)} + ${ct(f.k_avg)} = ${ct(f.combined)}`, value: usd(f.net_expected, true) }
       : { kind: "warn", title: `${n}: andere kant niet gevuld`, sub: "teruggedraaid tegen de echte biedprijs", value: usd(f.net_expected, true) }]));
-    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}${r.mismatch ? " (platforms oneens)" : ""}`, sub: `${V.pm} ${String(r.pm_winner).toUpperCase()} · ${V.k} ${String(r.k_result).toUpperCase()}`, value: usd(r.pnl, true) }]);
+    if (r.status === "settled" && r.pnl !== null) out.push([`${r.id}s`, { kind: N(r.pnl) >= 0 ? "win" : "loss", title: `${n}: ${N(r.pnl) >= 0 ? "winst" : "verlies"}${r.mismatch ? " (platforms oneens)" : ""}`, sub: `${V.pm} ${String(r.pm_winner).toUpperCase()} · ${V.k} ${kYN(V, r.k_result)}`, value: usd(r.pnl, true) }]);
     return out;
   }, now > 0);
   if (!now) return <div className="w-boot"><span className="w-logo">{V.n}</span> Strategie laden…</div>;
@@ -173,8 +178,8 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
 
   return (
     <div className="w-board">
-      {bare ? null : <Hero name={`${venue === "gm" ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
-        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${venue === "gm" ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />}
+      {bare ? null : <Hero name={`${hasTf ? "Kruis 15 + 5 min" : "Kruis 15 min"} · ${V.pm} ↔ ${V.k}`} accent={V.accent} balance={N(s.balance ?? bank)} start={bank} pnl={N(s.pnl)} facts={facts}
+        pts={(() => { let c = 0; return settled.map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${AS[r.asset].n}${hasTf ? ` ${r.tf ?? 15}m` : ""} ${et(r.start_ts)} ET${r.mismatch ? " · platforms oneens" : ""}` })); })()} />}
 
       {cfg.stake && !bare ? (() => {
         const bal = N(s.balance ?? bank), mx = Math.max(5, Math.floor(bal * cfg.stake.pct * 100) / 100), big = Math.max(mx, Math.floor(bal * cfg.stake.bigPct * 100) / 100);
@@ -197,7 +202,7 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
       <div className="w-card">
         <div className="c-head"><span>Alle munten nu</span><span className="muted small">klik op een munt voor de grafiek</span></div>
         <div className="xc-table">
-          <div className="xc-tr xc-th"><span>Munt</span><span className="hide-sm">{V.short} UP</span><span className="hide-sm">{V.short} DOWN</span><span className="hide-sm">{V.k} YES</span><span className="hide-sm">{V.k} NO</span><span>UP + NO</span><span>DOWN + YES</span><span className="hide-sm">{V.gap ? "Startprijzen" : "Bron"}</span><span className="hide-sm">Status</span></div>
+          <div className="xc-tr xc-th"><span>Munt</span><span className="hide-sm">{V.short} UP</span><span className="hide-sm">{V.short} DOWN</span><span className="hide-sm">{V.k} {kYN(V, "yes")}</span><span className="hide-sm">{V.k} {kYN(V, "no")}</span><span>UP + {kYN(V, "no")}</span><span>DOWN + {kYN(V, "yes")}</span><span className="hide-sm">{V.gap ? "Startprijzen" : "Bron"}</span><span className="hide-sm">Status</span></div>
           {XA.map((a) => {
             const r = cur[a], tk = r ? ticks[r.id] ?? [] : [], t = tk[tk.length - 1];
             const ok = (v: number | null | undefined) => (v !== null && v !== undefined && Number(v) <= cfg.maxCombined + 1e-9 ? "pos" : "");
@@ -239,9 +244,9 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
             return (
               <details key={r.id} className="h-row">
                 <summary>
-                  <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}{venue === "gm" ? <em className="h-tf">{r.tf ?? 15}m</em> : null}</span>
+                  <span className="num h-time"><i className="h-asset" style={{ color: AS[r.asset].c }}>{AS[r.asset].n}</i> {et(r.start_ts)}{hasTf ? <em className="h-tf">{r.tf ?? 15}m</em> : null}</span>
                   <span className={`w-pill ${st[1]}`}>{st[0]}{r.mismatch ? " · ⚠ oneens" : ""}</span>
-                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? "UP+NO" : "DOWN+YES"} ${ct(f.combined)}` : `${V.k} niet gevuld → teruggedraaid`).join(" · ") : "–"}</span>
+                  <span className="h-legs small">{r.fills?.length ? r.fills.map((f) => f.pairs ? `${f.pairs}× ${f.combo === "pm_up_k_no" ? `UP+${kYN(V, "no")}` : `DOWN+${kYN(V, "yes")}`} ${ct(f.combined)}` : `${V.k} niet gevuld → teruggedraaid`).join(" · ") : "–"}</span>
                   <span className="num h-pair">{r.invested && r.pairs ? ct(N(r.invested) / N(r.pairs), 1) : "–"}</span>
                   <span className="small h-win">{r.pm_winner ? `${V.short} ${r.pm_winner.toUpperCase()} · ${V.ks} ${String(r.k_result ?? "?").toUpperCase()}` : ""}</span>
                   <span className={`num h-pnl ${cls(r.pnl ?? r.net_expected)}`}>{r.pnl !== null ? usd(r.pnl, true) : r.net_expected !== null ? <span className="muted">≈ {usd(r.net_expected, true)}</span> : ""}</span>
@@ -302,7 +307,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
           const allowed = comboOk(c);
           return (
             <div key={c} className={`w-tile ${c === "pm_up_k_no" ? "up" : "down"} ${inside && allowed !== false ? "target" : ""}`}>
-              <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ NO ${V.k}` : `▼ DOWN ${V.short} + ▲ YES ${V.k}`}</span></div>
+              <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ ${kYN(V, "no")} ${V.k}` : `▼ DOWN ${V.short} + ▲ ${kYN(V, "yes")} ${V.k}`}</span></div>
               <div className="t-ask num">{ct(sum)}</div>
               <div className="t-lbl">{ct(pmP)} + {ct(kP)} · grens ≤ {ct(cfg.maxCombined)}</div>
               <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? "⛔ startprijzen ongunstig voor deze combinatie" : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>

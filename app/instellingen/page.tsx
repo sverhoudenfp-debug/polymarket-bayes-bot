@@ -33,6 +33,18 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 9 (test) — 15 en 5 min: Up/Down Polymarket ↔ Limitless (alleen paper)",
+    note: "Gebruikt exact de regels van strategie 6 (koopgrens, winst, marge, inzet) met een eigen testsaldo. Hieronder alleen wat bij deze test hoort.",
+    fields: {
+      xl_enabled: { label: "Test aan", help: "BTC en ETH, rondes van 15 én 5 minuten.", unit: "bool" },
+      xl_kill_switch: { label: "Noodstop Polymarket ↔ Limitless", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xl_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      xl_ll_fee_rate: { label: "Kostentarief Limitless", help: "Takerkosten: tarief × aantal × p × (1 − p). Standaard 5%.", unit: "pct" },
+      xl_5m_entry_after_sec: { label: "5 min: pas kopen na", help: "Seconden na de start. Standaard 10 s.", unit: "sec" },
+      xl_5m_stop_before_end_sec: { label: "5 min: niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 60 s.", unit: "sec" },
+    },
+  },
+  {
     title: "Strategie 8 — 15 en 5 min: Up/Down Polymarket US ↔ Gemini (alleen paper)",
     note: "Zelfde aanpak als strategie 6, maar Gemini gebruikt een andere prijsbron (Lukka) dan Polymarket US (CF Benchmarks). Daarom koopt de bot alleen als de startprijzen dicht genoeg bij elkaar liggen. Eigen testsaldo.",
     fields: {
@@ -121,7 +133,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));

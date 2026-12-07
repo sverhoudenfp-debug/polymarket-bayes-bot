@@ -5,6 +5,7 @@
 //   ?job=xdaily   -> dagoverzicht via Telegram                                  (dagelijks 14:07 UTC)
 //   ?job=xc15     -> strategie 4: kruis-arbitrage 15 min Polymarket ↔ Kalshi (elke minuut, loopt ±55 s)
 //   ?job=xu15     -> strategie 6: kruis-arbitrage 15 min Polymarket US ↔ Kalshi (elke minuut, loopt ±55 s)
+//   ?job=xl       -> strategie 9 (test): Polymarket ↔ Limitless 15 + 5 min (elke minuut, loopt ±55 s)
 //   ?job=xg15     -> strategie 8: kruis-arbitrage 15 min Polymarket US ↔ Gemini (elke minuut, loopt ±55 s)
 //   ?job=xus      -> strategie 6 deel 2: alle markten Polymarket US ↔ Kalshi (geen sport, ≤ 48 uur), elke minuut
 //   ?job=lad      -> strategie 7: trap-arbitrage (JA lage drempel + NEE hoge drempel), elke minuut
@@ -20,12 +21,13 @@ import { handleSettings } from "./settings.ts";
 import { jobXc15, probeHourly } from "./xc15.ts";
 import { jobXu15 } from "./xu15.ts";
 import { jobXg15 } from "./xg15.ts";
+import { jobXl } from "./xl.ts";
 import { jobXus } from "./xus.ts";
 import { jobLad } from "./lad.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -45,7 +47,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -64,6 +66,7 @@ Deno.serve(async (req) => {
     else if (job === "xc15") msg = await jobXc15(db, s, agent);
     else if (job === "xu15") msg = await jobXu15(db, s, agent);
     else if (job === "xg15") msg = await jobXg15(db, s, agent);
+    else if (job === "xl") msg = await jobXl(db, s, agent);
     else if (job === "xus") msg = await jobXus(db, s, agent);
     else if (job === "lad") msg = await jobLad(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
