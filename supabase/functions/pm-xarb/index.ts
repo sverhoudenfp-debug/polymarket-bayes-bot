@@ -103,7 +103,7 @@ async function probePost(m: string, body: string): Promise<string> {
 }
 
 async function probeGet(u: string, f = ""): Promise<string> {
-  const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/", "https://api.gemini.com/"];
+  const ok = ["https://gateway.polymarket.us/", "https://api.elections.kalshi.com/", "https://gamma-api.polymarket.com/", "https://api.gemini.com/", "https://api.limitless.exchange/", "https://clob.polymarket.com/"];
   if (!ok.some((h) => u.startsWith(h))) return "host niet toegestaan";
   const r = await fetch(u, { headers: { accept: "application/json" } });
   const txt = await r.text();
