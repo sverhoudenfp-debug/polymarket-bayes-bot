@@ -1,7 +1,7 @@
 "use client";
 // Bovenste blok van elk strategievenster: saldo groot, en het saldo over tijd (1 uur / 24 uur / 7 dagen / alles) waar je met
 // de muis (of je vinger) overheen gaat om per moment het bedrag te zien.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export type PnlPoint = { t: number; v: number; d?: number; label?: string }; // v = cumulatief, d = deze trade
 export type Fact = { l: string; v: string; c?: string };
@@ -34,7 +34,8 @@ export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: stri
     const ro = new ResizeObserver(([e]) => setW(Math.max(220, Math.round(e.contentRect.width))));
     ro.observe(el); return () => ro.disconnect();
   }, []);
-  const H = w < 500 ? 160 : 200, P = { l: 8, r: 8, t: 14, b: 22 };
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const H = w < 500 ? 190 : 250, P = { l: 8, r: w < 500 ? 52 : 62, t: 16, b: 24 };
   const view = useMemo(() => {
     const sorted = [...pts].sort((a, b) => a.t - b.t);
     const tNow = Math.max(now || 0, sorted.length ? sorted[sorted.length - 1].t : 0);
@@ -76,6 +77,13 @@ export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: stri
   const h = hover !== null ? trades[hover] : null;
   const hx = h ? x(h.t) : 0;
   const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => t0 + f * span);
+  // nette stappen voor de bedragen rechts
+  const rawStep = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(rawStep || 1)), fr = rawStep / mag;
+  const gStep = (fr <= 1 ? 1 : fr <= 2 ? 2 : fr <= 2.5 ? 2.5 : fr <= 5 ? 5 : 10) * mag;
+  const grid: number[] = [];
+  for (let g = Math.ceil(lo / gStep) * gStep; g <= hi; g += gStep) grid.push(g);
+  const dots = trades.length <= 160 ? trades : [];
+  const gfmt = (v: number) => `$${v.toLocaleString("en-US", { maximumFractionDigits: gStep < 1 ? 2 : 0, minimumFractionDigits: gStep < 1 ? 2 : 0 })}`;
   return (
     <div ref={ref} className="hp">
       <div className="hp-head">
@@ -89,22 +97,41 @@ export function PnlChart({ pts, accent, start }: { pts: PnlPoint[]; accent: stri
       </div>
       <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)} style={{ touchAction: "pan-y" }} role="img" aria-label="Saldo over tijd">
         <defs>
-          <linearGradient id="hp-up" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#3ddc97" stopOpacity=".28" /><stop offset="1" stopColor="#3ddc97" stopOpacity="0" /></linearGradient>
-          <linearGradient id="hp-dn" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stopColor="#ff6b6b" stopOpacity=".28" /><stop offset="1" stopColor="#ff6b6b" stopOpacity="0" /></linearGradient>
-          <clipPath id="hp-above"><rect x="0" y="0" width={w} height={ref0} /></clipPath>
-          <clipPath id="hp-below"><rect x="0" y={ref0} width={w} height={H} /></clipPath>
+          <linearGradient id={`${uid}u`} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#3ddc97" stopOpacity=".34" /><stop offset="1" stopColor="#3ddc97" stopOpacity="0" /></linearGradient>
+          <linearGradient id={`${uid}d`} x1="0" x2="0" y1="1" y2="0"><stop offset="0" stopColor="#ff6b6b" stopOpacity=".3" /><stop offset="1" stopColor="#ff6b6b" stopOpacity="0" /></linearGradient>
+          <clipPath id={`${uid}a`}><rect x="0" y="0" width={w} height={ref0} /></clipPath>
+          <clipPath id={`${uid}b`}><rect x="0" y={ref0} width={w} height={H} /></clipPath>
+          <filter id={`${uid}g`} x="-5%" y="-20%" width="110%" height="140%"><feGaussianBlur stdDeviation="4" /></filter>
         </defs>
+        {grid.map((g) => (
+          <g key={g}>
+            <line x1={P.l} x2={w - P.r} y1={y(g)} y2={y(g)} className="hp-grid" />
+            <text x={w - P.r + 8} y={y(g) + 4} className="hp-yl">{gfmt(g)}</text>
+          </g>
+        ))}
         <line x1={P.l} x2={w - P.r} y1={ref0} y2={ref0} className="hp-zero" />
-        <text x={P.l + 2} y={ref0 - 4} className="hp-zl">{range === "all" ? `start ${usd(start + base)}` : `begin periode ${usd(start + base)}`}</text>
-        <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill="url(#hp-up)" clipPath="url(#hp-above)" />
-        <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill="url(#hp-dn)" clipPath="url(#hp-below)" />
-        <path d={line} fill="none" stroke="#3ddc97" strokeWidth="2" clipPath="url(#hp-above)" strokeLinejoin="round" />
-        <path d={line} fill="none" stroke="#ff6b6b" strokeWidth="2" clipPath="url(#hp-below)" strokeLinejoin="round" />
-        <circle cx={x(tNow)} cy={y(start + last)} r="4" fill={up ? "#3ddc97" : "#ff6b6b"} stroke="#0d1117" strokeWidth="2" />
+        <text x={P.l + 2} y={ref0 - 5} className="hp-zl">{range === "all" ? `start ${usd(start + base)}` : `begin periode ${usd(start + base)}`}</text>
+        <g key={range} className="hp-anim">
+          <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill={`url(#${uid}u)`} clipPath={`url(#${uid}a)`} className="hp-area" />
+          <path d={`${line} L${x(tNow)},${ref0} L${x(t0)},${ref0} Z`} fill={`url(#${uid}d)`} clipPath={`url(#${uid}b)`} className="hp-area" />
+          <path d={line} fill="none" stroke="#3ddc97" strokeWidth="5" opacity=".45" filter={`url(#${uid}g)`} clipPath={`url(#${uid}a)`} />
+          <path d={line} fill="none" stroke="#ff6b6b" strokeWidth="5" opacity=".45" filter={`url(#${uid}g)`} clipPath={`url(#${uid}b)`} />
+          <path d={line} fill="none" stroke="#3ddc97" strokeWidth="2.2" clipPath={`url(#${uid}a)`} strokeLinejoin="round" pathLength={1} className="hp-line" />
+          <path d={line} fill="none" stroke="#ff6b6b" strokeWidth="2.2" clipPath={`url(#${uid}b)`} strokeLinejoin="round" pathLength={1} className="hp-line" />
+          {dots.map((p, i) => <circle key={i} cx={x(p.t)} cy={y(p.b)} r="2.2" className={`hp-dot ${(p.d ?? 0) >= 0 ? "pos" : "neg"}`} />)}
+        </g>
+        <circle cx={x(tNow)} cy={y(start + last)} r="9" fill={up ? "#3ddc97" : "#ff6b6b"} className="hp-pulse" />
+        <circle cx={x(tNow)} cy={y(start + last)} r="4.5" fill={up ? "#3ddc97" : "#ff6b6b"} stroke="#05070d" strokeWidth="2" />
+        <g transform={`translate(${w - P.r + 4},${y(start + last)})`}>
+          <rect x="0" y="-10" width={P.r - 6} height="20" rx="6" fill={up ? "#3ddc97" : "#ff6b6b"} />
+          <text x="6" y="4" className="hp-now">{gfmt(start + last).replace(/\.\d+$/, "")}</text>
+        </g>
         {ticks.map((t, i) => <text key={i} x={x(t)} y={H - 6} textAnchor={i === 0 ? "start" : i === 3 ? "end" : "middle"} className="hp-zl">{i === 3 ? "nu" : tickFmt(t, span)}</text>)}
         {h ? (<g>
           <line x1={hx} x2={hx} y1={P.t - 6} y2={H - P.b} className="hp-cross" />
-          <circle cx={hx} cy={y(h.b)} r="5" fill={h.b >= start + base ? "#3ddc97" : "#ff6b6b"} stroke="#0d1117" strokeWidth="2" />
+          <line x1={P.l} x2={w - P.r} y1={y(h.b)} y2={y(h.b)} className="hp-cross" />
+          <circle cx={hx} cy={y(h.b)} r="10" fill={h.b >= start + base ? "#3ddc97" : "#ff6b6b"} opacity=".25" />
+          <circle cx={hx} cy={y(h.b)} r="5" fill={h.b >= start + base ? "#3ddc97" : "#ff6b6b"} stroke="#05070d" strokeWidth="2" />
         </g>) : null}
         <rect x="0" y="0" width={w} height={H} fill="transparent" />
       </svg>

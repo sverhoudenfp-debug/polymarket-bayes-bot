@@ -2,9 +2,11 @@
 // Strategie 6 · 15 min Up/Down — het commandocentrum. Eén pagina met alles: saldo, live rondes, inzichten, trades,
 // en onderaan de volledige detailweergave (grafieken per munt, bewijs per trade, schaduwteller).
 import Link from "next/link";
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
 import { PnlChart } from "./Hero";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
+import Agent from "./Agent";
+import { bestOf, useLive } from "./useLive";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -24,8 +26,6 @@ const COIN: Record<A, { n: string; full: string; c: string; g: string }> = {
   xrp: { n: "XRP", full: "XRP", c: "#c9d3de", g: "✕" },
 };
 export type SRow = { id: number; asset: A; start_ts: string; settled_at: string | null; pnl: number | null; invested: number | null; pairs: number | null; mismatch: boolean | null };
-type LiveRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; note: string | null; fills: unknown[] | null };
-type LTick = { round_id: number; ts: string; c_up_no: number | null; c_down_yes: number | null };
 type FeedRow = { id: number; asset: A; start_ts: string; status: string; pnl: number | null; net_expected: number | null; pairs: number | null; invested: number | null; updated_at: string };
 type Shadow = { seen: number; full_ok: number; partial: number; gone: number; b_pnl: number; b_open: number };
 
@@ -107,8 +107,9 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>
+      <Nav />
 
-      <section className="cx-hero cx-in" style={{ "--i": 0 } as CSSProperties}>
+      <section id="saldo" className="cx-hero cx-in" style={{ "--i": 0 } as CSSProperties}>
         <div className="cx-hero-l">
           <span className="cx-k">Saldo</span>
           <div className="cx-bal"><Count v={bal} fmt={(x) => usd(x)} ms={1400} /></div>
@@ -127,19 +128,43 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
         <div className="cx-hero-r"><PnlChart pts={pts} accent="#ff5fa2" start={bank} /></div>
       </section>
 
-      <Kpis s={s} settled={settled} now={now} />
+      <LiveRound cfg={cfg} />
 
-      <LiveRound cfg={cfg} now={now} />
+      <Kpis s={s} settled={settled} now={now} />
 
       <Insights settled={settled} now={now} shadow={shadow} />
 
       <Feed />
 
-      <section className="cx-deep cx-in" style={{ "--i": 6 } as CSSProperties}>
+      <section id="diepte" className="cx-deep cx-in" style={{ "--i": 6 } as CSSProperties}>
         <div className="cx-h2"><span>Diepte</span><b>Grafieken per munt, bewijs per trade en de schaduwteller</b></div>
         <XcBoard venue="us" stats={stats} cfg={cfg} initialRounds={initialRounds} bare />
       </section>
     </main>
+  );
+}
+
+const NAV: [string, string][] = [["saldo", "Saldo"], ["live", "Live"], ["cijfers", "Cijfers"], ["inzichten", "Inzichten"], ["trades", "Trades"], ["diepte", "Details"]];
+
+/** Vaste menubalk: springt naar een onderdeel en licht op welk onderdeel je nu bekijkt. */
+function Nav() {
+  const [on, setOn] = useState("saldo");
+  useEffect(() => {
+    const els = NAV.map(([id]) => document.getElementById(id)).filter((x): x is HTMLElement => !!x);
+    const io = new IntersectionObserver((es) => {
+      const v = es.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+      if (v) setOn(v.target.id);
+    }, { rootMargin: "-30% 0px -60% 0px" });
+    els.forEach((e) => io.observe(e));
+    return () => io.disconnect();
+  }, []);
+  return (
+    <nav className="cx-nav" aria-label="Onderdelen">
+      {NAV.map(([id, l]) => (
+        <a key={id} href={`#${id}`} className={on === id ? "on" : ""} aria-current={on === id ? "true" : undefined}
+          onClick={(e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }); history.replaceState(null, "", `#${id}`); }}>{l}</a>
+      ))}
+    </nav>
   );
 }
 
@@ -175,7 +200,7 @@ function Kpis({ s, settled, now }: { s: XcStats; settled: SRow[]; now: number })
     { k: "Platforms oneens", v: N(s.mismatches), f: (x) => `${Math.round(x)}`, sub: `van ${N(s.compared).toLocaleString("nl-NL")} rondes`, c: N(s.mismatches_traded) ? "neg" : "" },
   ];
   return (
-    <section className="cx-kpis cx-in" style={{ "--i": 1 } as CSSProperties}>
+    <section id="cijfers" className="cx-kpis cx-in" style={{ "--i": 2 } as CSSProperties}>
       {items.map((x, i) => (
         <div key={x.k} className="cx-kpi" style={{ "--j": i } as CSSProperties}>
           <span>{x.k}</span>
@@ -190,87 +215,75 @@ function Kpis({ s, settled, now }: { s: XcStats; settled: SRow[]; now: number })
 
 // ---------------------------------------------------------------- live ronde
 
-function LiveRound({ cfg, now }: { cfg: XcCfg; now: number }) {
-  const start = now ? Math.floor(now / W) * W : 0, left = start + W - now, done = now ? (now - start) / W : 0;
-  const [rounds, setRounds] = useState<LiveRound[]>([]);
-  const [ticks, setTicks] = useState<Record<number, LTick[]>>({});
-  useEffect(() => {
-    let stop = false;
-    (async () => {
-      while (!stop) {
-        const st = new Date(Math.floor(Date.now() / W) * W).toISOString();
-        const rs = await get<LiveRound[]>(`pm_xu15_rounds?select=id,asset,status,pairs,net_expected,note,fills&start_ts=eq.${encodeURIComponent(st)}`);
-        if (rs) {
-          setRounds(rs);
-          if (rs.length) {
-            const tk = await get<LTick[]>(`pm_xu15_ticks?select=round_id,ts,c_up_no,c_down_yes&round_id=in.(${rs.map((r) => r.id).join(",")})&order=id.desc&limit=${rs.length * 90}`);
-            if (tk) {
-              const g: Record<number, LTick[]> = {};
-              for (const t of tk.reverse()) (g[t.round_id] ??= []).push(t);
-              setTicks(g);
-            }
-          }
-        }
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-    })();
-    return () => { stop = true; };
-  }, []);
-  const R = 46, C = 2 * Math.PI * R;
+const STAGES = ["Zoeken", "Gat", "Check", "Koop"];
+
+function LiveRound({ cfg }: { cfg: XcCfg }) {
+  const live = useLive();
+  const now = useNow(1000);
+  const start = live.start || (now ? Math.floor(now / W) * W : 0), left = start + W - now;
   const inStop = now && left <= cfg.stopBefore, beforeEntry = now && now - start < cfg.entryAfter;
   const phase = !cfg.enabled ? "Gepauzeerd" : inStop ? "Stopzone · niet meer kopen" : beforeEntry ? "Opstarten" : "Zoekt naar gaten";
+  const fresh = live.last && now ? Math.round((now - live.last) / 1000) : null;
   return (
-    <section className="cx-live-p cx-in" style={{ "--i": 2 } as CSSProperties}>
+    <section id="live" className="cx-live-p cx-in" style={{ "--i": 1 } as CSSProperties}>
       <div className="cx-scan" aria-hidden />
-      <div className="cx-ring">
-        <svg viewBox="0 0 120 120" aria-label="Tijd in deze ronde">
-          <circle cx="60" cy="60" r={R} className="cx-ring-bg" />
-          <circle cx="60" cy="60" r={R} className="cx-ring-stop" strokeDasharray={`${(cfg.stopBefore / W) * C} ${C}`} transform={`rotate(${-90 + (1 - cfg.stopBefore / W) * 360} 60 60)`} />
-          <circle cx="60" cy="60" r={R} className={`cx-ring-fg ${inStop ? "stop" : ""}`} strokeDasharray={`${C}`} strokeDashoffset={`${C * (1 - done)}`} transform="rotate(-90 60 60)" />
-        </svg>
-        <div className="cx-ring-t">
-          <b>{now ? `${Math.floor(Math.max(0, left) / 60000)}:${String(Math.floor((Math.max(0, left) % 60000) / 1000)).padStart(2, "0")}` : "–"}</b>
-          <span>{start ? `${new Date(start).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${new Date(start + W).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` : ""}</span>
-        </div>
-      </div>
-      <div className="cx-live-r">
-        <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>koopgrens ≤ {ct(cfg.maxCombined, 0)} voor een paar · elke seconde gecontroleerd</em></div>
-        <div className="cx-pods">
-          {COINS.map((a, i) => {
-            const r = rounds.find((x) => x.asset === a), tk = r ? ticks[r.id] ?? [] : [];
-            const best = (t?: LTick) => { const v = [t?.c_up_no, t?.c_down_yes].filter((x): x is number => x !== null && x !== undefined).map(Number); return v.length ? Math.min(...v) : null; };
-            const last = best(tk[tk.length - 1]);
-            const series = tk.map(best).filter((x): x is number => x !== null);
-            const hit = last !== null && last <= cfg.maxCombined + 1e-9;
-            const bought = !!r?.fills?.length;
-            const waiting = r?.note?.includes("bevestiging");
-            return (
-              <div key={a} className={`cx-pod ${hit ? "hit" : ""} ${bought ? "bought" : ""}`} style={{ "--c": COIN[a].c, "--j": i } as CSSProperties}>
-                <div className="cx-pod-h"><i>{COIN[a].g}</i><b>{COIN[a].n}</b><span className={`cx-chip ${bought ? "ok" : waiting ? "warn" : hit ? "ok" : ""}`}>{bought ? `${Math.round(N(r?.pairs))} paren` : waiting ? "bevestigen…" : hit ? "kans" : r ? "kijkt" : "–"}</span></div>
-                <div className="cx-pod-v"><b>{ct(last)}</b><span>beste paar</span></div>
-                <Spark vals={series} line={cfg.maxCombined} color={COIN[a].c} />
-                <div className="cx-pod-f">{last === null ? "nog geen prijzen" : hit ? "onder de koopgrens" : `nog ${((last - cfg.maxCombined) * 100).toFixed(1)}¢ te duur`}{bought && r?.net_expected !== null ? ` · verwacht ${usd(N(r?.net_expected), true)}` : ""}</div>
-              </div>
-            );
-          })}
-        </div>
+      <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>ronde {start ? `${new Date(start).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${new Date(start + W).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` : "–"} · prijzen {fresh === null ? "laden…" : fresh <= 3 ? "live" : `${fresh} s oud`}</em></div>
+      <Agent live={live} cfg={cfg} />
+      <div className="cx-pods">
+        {COINS.map((a, i) => {
+          const r = live.rounds.find((x) => x.asset === a), tk = r ? live.ticks[r.id] ?? [] : [];
+          const last = bestOf(tk[tk.length - 1]);
+          const series = tk.map((t) => ({ t: t.t, v: bestOf(t) })).filter((p): p is { t: number; v: number } => p.v !== null);
+          const lowest = series.length ? Math.min(...series.map((p) => p.v)) : null;
+          const hit = last !== null && last <= cfg.maxCombined + 1e-9;
+          const bought = !!r?.fills?.length;
+          const confirm = !!r?.note?.includes("bevestiging");
+          const stage = bought ? 3 : confirm ? 2 : hit ? 1 : 0;
+          return (
+            <div key={a} className={`cx-pod ${hit ? "hit" : ""} ${bought ? "bought" : ""}`} style={{ "--c": COIN[a].c, "--j": i } as CSSProperties}>
+              <div className="cx-pod-h"><i>{COIN[a].g}</i><b>{COIN[a].n}</b><span className={`cx-chip ${bought ? "ok" : confirm ? "warn" : hit ? "ok" : ""}`}>{bought ? `${Math.round(N(r?.pairs))} paren` : confirm ? "controleren…" : hit ? "kans" : r ? "kijkt" : "–"}</span></div>
+              <div className="cx-pod-v"><b>{ct(last)}</b><span>goedkoopste paar nu</span></div>
+              <Spark pts={series} line={cfg.maxCombined} color={COIN[a].c} start={start} />
+              <ol className="cx-steps" aria-label={`Stap: ${STAGES[stage]}`}>
+                {STAGES.map((x, k) => <li key={x} className={k < stage ? "done" : k === stage ? "on" : ""}><i />{x}</li>)}
+              </ol>
+              <div className="cx-pod-f">{last === null ? "nog geen prijzen" : hit ? "onder de koopgrens" : `nog ${((last - cfg.maxCombined) * 100).toFixed(1)}¢ te duur`}{lowest !== null ? ` · laagste ${ct(lowest)}` : ""}{bought && r?.net_expected !== null ? ` · verwacht ${usd(N(r?.net_expected), true)}` : ""}</div>
+            </div>
+          );
+        })}
       </div>
     </section>
   );
 }
 
-function Spark({ vals, line, color }: { vals: number[]; line: number; color: string }) {
-  const w = 220, h = 46;
-  if (vals.length < 2) return <svg className="cx-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden><line x1="0" x2={w} y1={h / 2} y2={h / 2} className="cx-spark-l" /></svg>;
-  const lo = Math.min(line - 0.01, ...vals), hi = Math.max(line + 0.03, ...vals);
-  const x = (i: number) => (i / (vals.length - 1)) * w, y = (v: number) => h - 3 - ((v - lo) / (hi - lo || 1)) * (h - 6);
-  const d = vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+/** Mini-grafiek over de hele ronde (tijd van links naar rechts), met de koopgrens en de kanszone eronder. */
+function Spark({ pts, line, color, start }: { pts: { t: number; v: number }[]; line: number; color: string; start: number }) {
+  const w = 240, h = 58, id = `sp${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const vals = pts.map((p) => p.v);
+  const lo = Math.min(line - 0.015, ...vals), hi = Math.max(line + 0.05, ...vals);
+  const x = (t: number) => Math.max(0, Math.min(w, ((t - start) / W) * w)), y = (v: number) => h - 4 - ((v - lo) / (hi - lo || 1)) * (h - 10);
+  const ly = y(line);
+  if (pts.length < 2) return (
+    <svg className="cx-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <rect x="0" y={ly} width={w} height={h - ly} className="cx-spark-zone" />
+      <line x1="0" x2={w} y1={ly} y2={ly} className="cx-spark-l" />
+    </svg>
+  );
+  const d = pts.map((p, i) => `${i ? "H" + x(p.t).toFixed(1) + " V" : "M" + x(p.t).toFixed(1) + ","}${y(p.v).toFixed(1)}`).join(" ");
+  const lx = x(pts[pts.length - 1].t), lyv = y(pts[pts.length - 1].v);
   return (
     <svg className="cx-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
-      <rect x="0" y={y(line)} width={w} height={h - y(line)} className="cx-spark-zone" />
-      <line x1="0" x2={w} y1={y(line)} y2={y(line)} className="cx-spark-l" />
-      <path d={d} fill="none" stroke={color} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
-      <circle cx={x(vals.length - 1)} cy={y(vals[vals.length - 1])} r="2.6" fill={color} />
+      <defs>
+        <linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={color} stopOpacity=".35" /><stop offset="1" stopColor={color} stopOpacity="0" /></linearGradient>
+        <clipPath id={`${id}c`}><rect x="0" y={ly} width={w} height={h} /></clipPath>
+      </defs>
+      <rect x="0" y={ly} width={w} height={h - ly} className="cx-spark-zone" />
+      <path d={`${d} V${h} H${x(pts[0].t).toFixed(1)} Z`} fill={`url(#${id})`} />
+      <path d={d} fill="none" stroke={color} strokeWidth="1.8" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+      <path d={d} fill="none" stroke="#3ddc97" strokeWidth="2.4" vectorEffect="non-scaling-stroke" clipPath={`url(#${id}c)`} />
+      <line x1="0" x2={w} y1={ly} y2={ly} className="cx-spark-l" />
+      <line x1={lx} x2={lx} y1="0" y2={h} className="cx-spark-now" />
+      <circle cx={lx} cy={lyv} r="3" fill={color} className="cx-spark-dot" />
     </svg>
   );
 }
@@ -307,7 +320,7 @@ function Insights({ settled, now, shadow }: { settled: SRow[]; now: number; shad
   const worst = [...settled].sort((a, b) => N(a.pnl) - N(b.pnl)).slice(0, 3).filter((r) => N(r.pnl) < 0);
   const fmtT = (iso: string) => new Date(iso).toLocaleString("nl-NL", { weekday: "short", hour: "2-digit", minute: "2-digit" });
   return (
-    <section className="cx-ins cx-in" style={{ "--i": 3 } as CSSProperties}>
+    <section id="inzichten" className="cx-ins cx-in" style={{ "--i": 3 } as CSSProperties}>
       <div className="cx-card cx-hours">
         <div className="cx-h2"><span>Uren van de dag</span><b>Beste uur: {String(bestHour).padStart(2, "0")}:00 – {String((bestHour + 1) % 24).padStart(2, "0")}:00</b><em>winst per uur waarin de ronde startte (jouw tijd)</em></div>
         <div className="cx-heat">
@@ -390,7 +403,7 @@ function Feed() {
     return () => clearInterval(t);
   }, []);
   return (
-    <section className="cx-feed cx-in" style={{ "--i": 4 } as CSSProperties}>
+    <section id="trades" className="cx-feed cx-in" style={{ "--i": 4 } as CSSProperties}>
       <div className="cx-h2"><span>Trade-feed</span><b>Nieuwste trades</b><em>ververst elke 5 seconden</em></div>
       <ul>
         {rows.map((r) => {
