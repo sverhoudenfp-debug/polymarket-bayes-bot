@@ -275,7 +275,7 @@ async function loadK(db: SupabaseClient, asset: string, endMs: number): Promise<
 /** Polymarket-startprijs ("price to beat") zoals de website die toont. */
 async function pmOpenPrice(asset: string, startMs: number): Promise<number | null> {
   try {
-    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=fifteen&endDate=${iso(startMs + WIN)}`;
+    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=fifteen&endDate=${iso(startMs + WIN)}&twapEnabled=true&twapLookbackSeconds=60`;
     const j = await (await fetch(u, { headers: { accept: "application/json" } })).json();
     const v = Number(j?.openPrice);
     return Number.isFinite(v) && v > 0 ? v : null;

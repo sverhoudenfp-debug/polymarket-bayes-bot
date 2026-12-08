@@ -76,10 +76,14 @@ export function gapCheck(S: number | null, T: number | null, maxGapPct: number):
   return { ok, gap, pct, why: ok ? "" : `startprijzen liggen $${gap < 1 ? gap.toFixed(4) : gap.toFixed(2)} (${(pct * 100).toFixed(4)}%) uit elkaar — max ${(maxGapPct * 100).toFixed(4)}%: deze ronde niet kopen` };
 }
 
-/** Polymarket-startprijs ("price to beat") zoals de website die toont (15 en 5 min). */
+/**
+ * Polymarket-startprijs ("price to beat") zoals de website die toont (15 en 5 min): het 60-secondengemiddelde (TWAP) van
+ * Chainlink BTC/USD vlak vóór de start. LET OP: zonder twapEnabled geeft dezelfde URL een losse koers die tot $60 kan afwijken
+ * (fout ontdekt 8-12-2026, 17:40 — rondes daarvoor hadden een verkeerde Polymarket-startprijs).
+ */
 async function pmOpenPrice(asset: string, startMs: number, tf: number): Promise<number | null> {
   try {
-    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=${tf === 5 ? "fiveminute" : "fifteen"}&endDate=${iso(startMs + tf * 60_000)}`;
+    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=${tf === 5 ? "fiveminute" : "fifteen"}&endDate=${iso(startMs + tf * 60_000)}&twapEnabled=true&twapLookbackSeconds=60`;
     const j = await (await fetch(u, { headers: { accept: "application/json" } })).json();
     const v = Number(j?.openPrice);
     return Number.isFinite(v) && v > 0 ? v : null;
@@ -163,6 +167,7 @@ export function auditXp(r: any) {
 // ---------------------------------------------------------------- de taak (elke minuut, loopt ±54 s)
 
 const SEEN = new Map<string, number>();
+const OPEN_OK = new Set<number>(); // rondes waarvan de Polymarket-startprijs twee keer gelijk is opgehaald
 const PFB = new Map<string, KBook>(); // laatst opgehaalde predict.fun-boeken (per markt-id)
 
 export async function jobXp(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
@@ -204,7 +209,11 @@ export async function jobXp(db: SupabaseClient, s: S, agent: Agent): Promise<str
           Object.assign(patch, { pm_market_id: pm.id, pm_slug: pm.slug, pm_fee_rate: pm.rate, k_ticker: pf.id, k_fee_multiplier: pf.feeBps, k_delay_ms: pf.delayMs, k_open: iso(pf.start), k_close: iso(pf.end), status: "watching", note: null });
         }
         if (r.k_target === null && pf.startPrice !== null) patch.k_target = pf.startPrice;
-        if (r.pm_open_price === null && now - start >= 2000 && polls % 3 === 1) { const op = await pmOpenPrice(a, start, tf); if (op) patch.pm_open_price = op; }
+        // startprijs pas vertrouwen als twee opvragingen na elkaar precies hetzelfde geven (anders niet kopen)
+        if (!OPEN_OK.has(r.id) && now - start >= 2000 && polls % 2 === 1) {
+          const op = await pmOpenPrice(a, start, tf);
+          if (op) { if (r.pm_open_price !== null && Math.abs(op - Number(r.pm_open_price)) < 1e-6) OPEN_OK.add(r.id); else patch.pm_open_price = op; }
+        }
         // regel vastleggen bij de ronde — alleen als er nog niets gekocht is (anders blijft de regel gelden waaronder gekocht werd)
         if ((r.min_buffer_pct === null || r.min_buffer_pct === undefined) && !(r.fills ?? []).length) patch.min_buffer_pct = xpMinBuffer(s);
         if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xp_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
@@ -264,8 +273,8 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XpCfg, a: string, tf:
   }
   // startprijzen nog onbekend → (nog) niet kopen
   const S0 = r.pm_open_price === null ? null : Number(r.pm_open_price), T0 = r.k_target === null ? null : Number(r.k_target);
-  if (!(S0 && T0 && S0 > 0 && T0 > 0)) {
-    const why = "wacht op de startprijs van beide platforms";
+  if (!(S0 && T0 && S0 > 0 && T0 > 0) || !OPEN_OK.has(r.id)) {
+    const why = "wacht op de startprijs van beide platforms (Polymarket: 60-secondengemiddelde, twee keer gecontroleerd)";
     if (why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: why, updated_at: iso() }).eq("id", r.id);
     return null;
   }
