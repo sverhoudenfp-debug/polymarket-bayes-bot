@@ -145,7 +145,10 @@ export function auditXp(r: any) {
       const S = r.pm_open_price === null ? null : Number(r.pm_open_price), T = r.k_target === null ? null : Number(r.k_target);
       const mb = r.min_buffer_pct === null || r.min_buffer_pct === undefined ? null : Number(r.min_buffer_pct);
       const mx = r.max_gap_pct === null || r.max_gap_pct === undefined ? null : Number(r.max_gap_pct);
-      const prices = S && T ? `Polymarket $${S.toFixed(2)} · predict.fun $${T.toFixed(2)}` : "startprijs onbekend";
+      const fixedNote = r.pm_open_wrong || r.k_target_wrong
+        ? ` · let op: de bot had bij het kopen ${r.pm_open_wrong ? `Polymarket $${Number(r.pm_open_wrong).toFixed(2)}` : ""}${r.pm_open_wrong && r.k_target_wrong ? " en " : ""}${r.k_target_wrong ? `predict.fun $${Number(r.k_target_wrong).toFixed(2)}` : ""} (verkeerd opgehaald) — hierboven de officiële startprijzen`
+        : r.starts_checked_at ? " · gecontroleerd met de officiële startprijzen" : "";
+      const prices = (S && T ? `Polymarket $${S.toFixed(2)} · predict.fun $${T.toFixed(2)}` : "startprijs onbekend") + fixedNote;
       if (!f || (mb === null && mx === null)) return { rule: `${n} Startprijzen (trade van vóór de startprijs-regel)`, ok: true, detail: prices };
       if (mb !== null) {
         const b = bufferCheck(f.combo, S, T, mb);
@@ -409,10 +412,33 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XpCfg, a: string, tf:
 
 // ---------------------------------------------------------------- afwikkelen
 
+/**
+ * Na afloop van een ronde de startprijzen vergelijken met de officiële waarden (Polymarket: 60-secondengemiddelde;
+ * predict.fun: startprijs van de afgelopen ronde). Wijkt er een af, dan wordt die verbeterd en de oude waarde bewaard,
+ * zodat de controle per trade eerlijk laat zien waarmee de bot destijds rekende. Werkt ook oudere rondes bij (max 12 per keer).
+ */
+async function checkStarts(db: SupabaseClient): Promise<void> {
+  const { data: rs } = await db.from("pm_xp_rounds").select("*").is("starts_checked_at", null).not("k_ticker", "is", null)
+    .lt("end_ts", iso(Date.now() - 60_000)).gt("end_ts", iso(Date.now() - 4 * 3600_000)).order("end_ts", { ascending: false }).limit(12);
+  for (const r of rs ?? []) {
+    try {
+      const start = Date.parse(r.start_ts), tf = Number(r.tf);
+      const [pmF, pf] = await Promise.all([pmOpenPrice(r.asset, start, tf), pfRound(r.asset, tf, start, true).catch(() => null)]);
+      if (!pmF || !pf?.startPrice) continue;
+      const patch: S = { starts_checked_at: iso() };
+      if (r.pm_open_price === null || Math.abs(Number(r.pm_open_price) - pmF) > 1e-6) { if (r.pm_open_price !== null) patch.pm_open_wrong = r.pm_open_price; patch.pm_open_price = pmF; }
+      if (r.k_target === null || Math.abs(Number(r.k_target) - pf.startPrice) > 1e-9) { if (r.k_target !== null) patch.k_target_wrong = r.k_target; patch.k_target = pf.startPrice; }
+      const { data: upd } = await db.from("pm_xp_rounds").update(patch).eq("id", r.id).select("*");
+      if (upd?.[0] && (upd[0].fills ?? []).length) await db.from("pm_xp_rounds").update({ audit: auditXp(upd[0]) }).eq("id", r.id);
+    } catch { /* volgende keer */ }
+  }
+}
+
 async function settleXp(db: SupabaseClient, agent: Agent): Promise<string> {
   // eenmalig herstel: oudere controles rekenden de predict.fun-kosten bij een tweede poging met de Kalshi-formule
   const { data: oldA } = await db.from("pm_xp_rounds").select("*").in("status", ["entered", "settled"]).filter("audit", "cs", JSON.stringify([{ ok: false }])).limit(40);
   for (const r of oldA ?? []) await db.from("pm_xp_rounds").update({ audit: auditXp(r) }).eq("id", r.id);
+  await checkStarts(db);
   const open = await roundsToSettle(db, "pm_xp_rounds", "pm_market_id", 60_000);
   let n = 0;
   for (const r of open) {

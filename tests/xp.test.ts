@@ -156,6 +156,19 @@ t("Controle per trade: buffer-regel groen bij genoeg buffer, rood als er toch zo
   assert.equal(rule({ ...base, min_buffer_pct: null, max_gap_pct: null }).ok, true);
 });
 
+t("Controle toont eerlijk als de bot met een verkeerd opgehaalde startprijs kocht", () => {
+  const f = { at: "2026-12-08T16:26:00Z", combo: "pm_up_k_no", pm_side: "up", k_side: "no", pairs: 10, pairs_first: 10, rehedge: null,
+    pm_shares: 10, pm_avg: 0.4, pm_cost: 4, pm_fees: 0.024, pm_levels: [{ price: 0.4, size: 10 }], k_shares: 10, k_avg: 0.5, k_cost: 5, k_fees: 0.2, k_levels: [{ price: 0.5, size: 10 }],
+    unwind_shares: 0, unwind_proceeds: 0, unwind_fees: 0, k_unwind_shares: 0, simultaneous: true, pm_delay_ms: 20, k_delay_ms: 390, combined: 0.9, net_expected: 0.776, gap_zone: 0,
+    limits: { max_combined: 0.97, min_net: 0.005, safety: 0.005 }, book_pm: [], book_k: [] } as unknown as Fill;
+  // de echte zaak van 17:25: officieel 46393,29 vs 46393,685 → buffer $0,39 → rood, met de verkeerde prijs erbij
+  const r = { fills: [f], pm_open_price: 46393.29, pm_open_wrong: 46368.73, k_target: 46393.685, min_buffer_pct: 0.0002, start_ts: "2026-12-08T16:25:00Z", end_ts: "2026-12-08T16:30:00Z", k_open: "2026-12-08T16:25:00Z", k_close: "2026-12-08T16:30:00Z", tf: 5, k_fee_multiplier: 200, pm_fee_rate: 0.05 };
+  const c = auditXp(r).find((x) => /Startprijzen/.test(x.rule))!;
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /46368\.73/);
+  assert.match(c.detail, /verkeerd opgehaald/);
+});
+
 console.log(out.join("\n"));
 console.log(`\n${passed}/${out.length} geslaagd`);
 if (passed !== out.length) process.exit(1);

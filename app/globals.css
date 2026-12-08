@@ -1375,3 +1375,4 @@ body:has(.cx) { background: #05070d; }
 @keyframes sg-move { to { background-position: 34px 0; } }
 @media (prefers-reduced-motion: reduce) { .sg-gap { animation: none; } }
 @media (max-width: 560px) { .sg-row { grid-template-columns: 1fr 1fr; } .sg-row > div:last-child { grid-column: 1 / -1; } }
+.cx-ph { border-radius: 18px; background: var(--cx-panel); border: 1px solid var(--cx-line); }

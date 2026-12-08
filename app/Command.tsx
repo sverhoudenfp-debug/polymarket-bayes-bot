@@ -141,7 +141,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>
-      <Nav />
+      <Nav ready={!!now} />
 
       <section id="saldo" className="cx-hero cx-in" style={{ "--i": 0 } as CSSProperties}>
         <div className="cx-hero-l">
@@ -160,7 +160,8 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
           ) : null}
           {P.gapRule ? <p className="cx-rule">Extra regel: de bot koopt een combinatie alleen als de startprijzen minstens {((cfg.minBufferPct ?? PF_BUFFER_DEFAULT) * 100).toFixed(2)}% in haar voordeel uit elkaar liggen (± ${(47500 * (cfg.minBufferPct ?? PF_BUFFER_DEFAULT)).toFixed(2)} bij BTC). Liggen ze ongewoon dicht bij elkaar, dan slaat hij de ronde over.</p> : null}
         </div>
-        <div className="cx-hero-r"><PnlChart pts={pts} accent={P.accent} start={bank} /></div>
+        {/* tijden hangen af van jouw tijdzone: pas tekenen in de browser (voorkomt verschil tussen server en browser) */}
+        <div className="cx-hero-r">{now ? <PnlChart pts={pts} accent={P.accent} start={bank} /> : <div className="cx-ph" style={{ minHeight: 300 }} />}</div>
       </section>
 
       {P.tfs.length > 1 ? (
@@ -171,9 +172,9 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
 
       <LiveRound key={tf} cfg={cfg} prof={P} tf={tf} />
 
-      <Kpis s={s} settled={settled} now={now} prof={P} />
+      {now ? <Kpis s={s} settled={settled} now={now} prof={P} /> : <div id="cijfers" className="cx-ph" style={{ minHeight: 120 }} />}
 
-      <Insights settled={settled} now={now} prof={P} />
+      {now ? <Insights settled={settled} now={now} prof={P} /> : <div id="inzichten" className="cx-ph" style={{ minHeight: 420 }} />}
 
       <Feed prof={P} />
 
@@ -188,7 +189,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
 const NAV: [string, string][] = [["saldo", "Saldo"], ["live", "Live"], ["cijfers", "Cijfers"], ["inzichten", "Inzichten"], ["trades", "Trades"], ["diepte", "Details"]];
 
 /** Vaste menubalk: springt naar een onderdeel en licht op welk onderdeel je nu bekijkt. */
-function Nav() {
+function Nav({ ready }: { ready: boolean }) {
   const [on, setOn] = useState("saldo");
   useEffect(() => {
     const els = NAV.map(([id]) => document.getElementById(id)).filter((x): x is HTMLElement => !!x);
@@ -198,7 +199,7 @@ function Nav() {
     }, { rootMargin: "-30% 0px -60% 0px" });
     els.forEach((e) => io.observe(e));
     return () => io.disconnect();
-  }, []);
+  }, [ready]);
   return (
     <nav className="cx-nav" aria-label="Onderdelen">
       {NAV.map(([id, l]) => (
