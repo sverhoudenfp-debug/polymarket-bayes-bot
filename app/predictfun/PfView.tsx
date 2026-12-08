@@ -38,8 +38,9 @@ export default function PfView({ tf: tf0, stats: st0, rounds, cfg15, cfg5 }: { t
         <p className="muted small" style={{ margin: "0 0 10px" }}>
           Let op: <b>andere prijsbron</b>. Polymarket gebruikt Chainlink BTC/USD (60 s-gemiddelde), predict.fun Chainlink BTC/USDT (middenprijs van Binance).
           Liggen de startprijzen uit elkaar en eindigt de koers daartussen, dan kunnen <b>beide kanten verliezen</b>. Daarom één extra regel bovenop
-          strategie 6: liggen de startprijzen meer dan <b>{((cfg15.maxGapPct ?? 0) * 100).toFixed(4)}%</b> uit elkaar (± ${(47500 * (cfg15.maxGapPct ?? 0)).toFixed(2)} bij BTC),
-          dan koopt de bot die hele ronde niet. Bij elke ronde zie je of de uitslagen gelijk waren. Gelijke prijs op predict.fun = 50/50 uitbetaling.
+          strategie 6: een combinatie die in het gat tussen de startprijzen <b>aan beide kanten verliest</b>, wordt geblokkeerd als dat gat groter is dan
+          <b>{((cfg15.maxGapPct ?? 0) * 100).toFixed(4)}%</b> (± ${(47500 * (cfg15.maxGapPct ?? 0)).toFixed(2)} bij BTC). De andere combinatie mag gewoon:
+          eindigt de koers in dat gat, dan win je daar juist aan beide kanten. Bij elke ronde zie je of de uitslagen gelijk waren. Gelijke prijs op predict.fun = 50/50 uitbetaling.
           Kosten predict.fun worden voorzichtig gerekend (ingehouden aandelen tellen als $1).
         </p>
         {!stats || !Number((stats as { rounds?: number }).rounds ?? 0) ? (

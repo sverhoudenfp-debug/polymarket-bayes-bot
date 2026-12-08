@@ -4,7 +4,7 @@ import { parsePfRound, pfFee, pfSeries, pfToBook } from "../supabase/functions/p
 import { fillPnlPf, gapCheck, legLimit, xpCfg } from "../supabase/functions/pm-xarb/xp.ts";
 import { omxNet, parseOmxRounds } from "../supabase/functions/pm-xarb/omenx.ts";
 import { xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
-import { type Fill, fillCost, rehedgeLimit } from "../supabase/functions/pm-xarb/xc15.ts";
+import { comboAllowed, type Fill, fillCost, rehedgeLimit } from "../supabase/functions/pm-xarb/xc15.ts";
 import { type Level, takerFee, unitFee } from "../supabase/functions/pm-xarb/xmath.ts";
 
 const L = (...xs: [number, number][]): Level[] => xs.map(([price, size]) => ({ price, size }));
@@ -86,6 +86,19 @@ t("Startprijs-controle: BTC $3 verschil mag, $21,80 (zoals de verliesronde van 1
   assert.equal(gapCheck(1455.37, 1455.47, 0.00008).ok, true);
   assert.equal(gapCheck(1455.37, 1455.60, 0.00008).ok, false);
   assert.equal(xpCfg({}, 15, 100).maxGapPct, 0.00008);
+});
+
+t("Per combinatie: predict.fun $24,59 hoger → DOWN PM + UP predict.fun geblokkeerd, UP PM + DOWN predict.fun mag", () => {
+  const S = 47056.34, T = 47080.935, mx = 0.00008;
+  assert.equal(comboAllowed("pm_down_k_yes", S, T, mx).ok, false);
+  const up = comboAllowed("pm_up_k_no", S, T, mx);
+  assert.equal(up.ok, true);
+  assert.equal(up.zone, 0);
+  // omgekeerd (predict.fun lager) → andersom
+  assert.equal(comboAllowed("pm_up_k_no", T, S, mx).ok, false);
+  assert.equal(comboAllowed("pm_down_k_yes", T, S, mx).ok, true);
+  // klein verschil ($3) → beide mogen
+  assert.equal(comboAllowed("pm_down_k_yes", 47500, 47503, mx).ok, true);
 });
 
 console.log(out.join("\n"));

@@ -285,7 +285,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   const t = ticks[ticks.length - 1];
   const start = r ? Date.parse(r.start_ts) : Math.floor(now / (cfg.winMs ?? W15)) * (cfg.winMs ?? W15);
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
-  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : venue === "pf" ? Math.abs(gapPct) <= cfg.maxGapPct + 1e-12 : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
+  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
     <div className="w-card live">
       <div className="lr-head">
@@ -317,7 +317,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
               <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ ${kYN(V, "no")} ${V.k}` : `▼ DOWN ${V.short} + ▲ ${kYN(V, "yes")} ${V.k}`}</span></div>
               <div className="t-ask num">{ct(sum)}</div>
               <div className="t-lbl">{ct(pmP)} + {ct(kP)} · grens ≤ {ct(cfg.maxCombined)}</div>
-              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? (venue === "pf" ? "⛔ startprijzen te ver uit elkaar — deze ronde niet kopen" : "⛔ startprijzen ongunstig voor deze combinatie") : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
+              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? "⛔ startprijzen ongunstig voor deze combinatie (kan aan beide kanten verliezen)" : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
             </div>
           );
         })}

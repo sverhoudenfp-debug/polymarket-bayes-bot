@@ -21,7 +21,7 @@ import { type KBook } from "./kalshi.ts";
 import { pfBook, pfFee, pfKey, type PfMarket, pfRound } from "./predictfun.ts";
 import { type FeeModel, type Level, simulateIOC, simulateSell, takerFee, unitFee } from "./xmath.ts";
 import {
-  auditXc, chooseRehedge, type Fill, fillCost, fillFees, holdings, levelsUsed, planCombo, type Rehedge, roundsToSettle,
+  auditXc, chooseRehedge, comboAllowed, type Fill, fillCost, fillFees, holdings, levelsUsed, planCombo, type Rehedge, roundsToSettle,
 } from "./xc15.ts";
 import { loadPm, type PBook, pmBooks, type PmM, pmWinnerOf } from "./xl.ts";
 import { planWithStake, stakeCfg, xuCfg, type XuCfg } from "./xu15.ts";
@@ -115,10 +115,13 @@ export function auditXp(r: any) {
       return { rule: c.rule.replace("Kalshi", "predict.fun"), ok: !!f && (f.k_shares === 0 || (Math.abs(sz - f.k_shares) < 0.001 && Math.abs(cs - f.k_cost) < 0.001)), detail: c.detail.replace(/Kalshi/g, "predict.fun") };
     }
     if (/Startprijzen veilig/.test(c.rule)) {
-      const g = gapCheck(r.pm_open_price === null ? null : Number(r.pm_open_price), r.k_target === null ? null : Number(r.k_target), Number(r.max_gap_pct ?? XP_MAX_GAP_DEFAULT));
-      const n = c.rule.split(" ")[0];
-      return { rule: `${n} Startprijzen dicht genoeg bij elkaar (max ${(Number(r.max_gap_pct ?? XP_MAX_GAP_DEFAULT) * 100).toFixed(4)}%)`, ok: r.max_gap_pct === null || r.max_gap_pct === undefined ? true : g.ok,
-        detail: g.gap === null ? "startprijs onbekend (trade van vóór deze regel)" : `Polymarket $${Number(r.pm_open_price).toFixed(2)} · predict.fun $${Number(r.k_target).toFixed(2)} → verschil $${g.gap.toFixed(2)} (${((g.pct ?? 0) * 100).toFixed(4)}%)${r.max_gap_pct === null || r.max_gap_pct === undefined ? " — trade van vóór deze regel" : ""}` };
+      const n = c.rule.split(" ")[0], f = fills[Number(n.slice(1)) - 1];
+      const mx = r.max_gap_pct === null || r.max_gap_pct === undefined ? null : Number(r.max_gap_pct);
+      const S = r.pm_open_price === null ? null : Number(r.pm_open_price), T = r.k_target === null ? null : Number(r.k_target);
+      if (mx === null || !f) return { rule: `${n} Startprijzen (trade van vóór de startprijs-regel)`, ok: true, detail: S && T ? `Polymarket $${S.toFixed(2)} · predict.fun $${T.toFixed(2)}` : "startprijs onbekend" };
+      const a = comboAllowed(f.combo, S, T, mx);
+      return { rule: `${n} Startprijzen: geen "allebei verlies"-gebied groter dan ${(mx * 100).toFixed(4)}%`, ok: a.ok,
+        detail: a.zone === null ? "startprijs onbekend" : `Polymarket $${S!.toFixed(2)} · predict.fun $${T!.toFixed(2)} → verlies-gebied voor deze combinatie $${a.zone.toFixed(2)}${a.zone === 0 ? " (geen — eindigt de koers ertussen, dan win je juist aan beide kanten)" : ""}` };
     }
     return {
       ...c,
@@ -229,12 +232,16 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
     if (Object.keys(patch).length && patch.note !== r.note) await db.from("pm_xp_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  // startprijzen te ver uit elkaar (of nog onbekend) → deze ronde niet kopen
-  const g = gapCheck(r.pm_open_price === null ? null : Number(r.pm_open_price), r.k_target === null ? null : Number(r.k_target), c.maxGapPct);
-  if (!g.ok) {
-    if (g.why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: g.why, updated_at: iso() }).eq("id", r.id);
+  // startprijzen nog onbekend → (nog) niet kopen
+  const S0 = r.pm_open_price === null ? null : Number(r.pm_open_price), T0 = r.k_target === null ? null : Number(r.k_target);
+  if (!(S0 && T0 && S0 > 0 && T0 > 0)) {
+    const why = "wacht op de startprijs van beide platforms";
+    if (why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: why, updated_at: iso() }).eq("id", r.id);
     return null;
   }
+  // per combinatie: alleen blokkeren als die combinatie in het gat tussen de startprijzen aan BEIDE kanten verliest
+  const allowed = (combo: Combo) => comboAllowed(combo, S0, T0, c.maxGapPct);
+  const blocked = (["pm_up_k_no", "pm_down_k_yes"] as Combo[]).filter((x) => !allowed(x).ok);
   const spent = fills.reduce((s2, f) => s2 + fillCost(f), 0);
   if (Math.min(Math.max(c.maxUsd, c.bigMaxUsd) - spent, cash.free - 1) < 2) {
     if (cash.free < c.maxUsd) patch.note = `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`;
@@ -244,6 +251,7 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
   type Cand = { combo: Combo; plan: ReturnType<typeof planCombo>; budget: number; big: boolean; pmBids: Level[] };
   const cands: Cand[] = [];
   for (const combo of ["pm_up_k_no", "pm_down_k_yes"] as Combo[]) {
+    if (blocked.includes(combo)) continue;
     const pmAsks = combo === "pm_up_k_no" ? up.asks : dn.asks, pmBids = combo === "pm_up_k_no" ? up.bids : dn.bids;
     const kAsks = combo === "pm_up_k_no" ? lk.noAsks : lk.yesAsks;
     const ps = planWithStake(planMin(pmAsks, kAsks, pm, kfee, c), c, spent, cash.free);
@@ -251,7 +259,8 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
   }
   if (!cands.length) {
     const lo = bestSeen.length ? Math.min(...bestSeen) : null;
-    patch.note = lo === null ? "geen aanbod" : `beste paar nu ${(lo * 100).toFixed(1)}¢ — na kosten nog geen ${(c.minNet * 100).toFixed(1)}¢ winst per paar`;
+    patch.note = (lo === null ? "geen aanbod" : `beste paar nu ${(lo * 100).toFixed(1)}¢ — na kosten nog geen ${(c.minNet * 100).toFixed(1)}¢ winst per paar`)
+      + (blocked.length === 2 ? "" : blocked.length ? ` · ${blocked[0] === "pm_up_k_no" ? "UP PM + DOWN predict.fun" : "DOWN PM + UP predict.fun"} geblokkeerd (startprijzen $${Math.abs(S0 - T0).toFixed(2)} uit elkaar, verlies-gebied)` : "");
     if (patch.note !== r.note || Object.keys(patch).length > 1) await db.from("pm_xp_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
@@ -337,7 +346,7 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
     simultaneous: true, pm_delay_ms: pmArr,
     combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
-    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: 0, big_stake: pick.big || undefined,
+    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: allowed(pick.combo).zone ?? 0, big_stake: pick.big || undefined,
   };
   f.net_expected = r4(f.pairs - fillCost(f));
   const all = [...fills, f];
