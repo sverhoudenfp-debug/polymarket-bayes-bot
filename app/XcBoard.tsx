@@ -28,7 +28,7 @@ const AS: Record<A, { n: string; full: string; icon: string; c: string }> = {
 type Lv = { price: number; size: number };
 type Check = { rule: string; ok: boolean; detail: string };
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
-export type Venue = "pm" | "us" | "gm" | "ll";
+export type Venue = "pm" | "us" | "gm" | "ll" | "pf";
 const usLink = (r: XRound) => `https://polymarket.us/event/${String(r.pm_slug ?? "").replace(/^cpc[a-z]*-/, "")}`;
 // k = het tweede platform: Kalshi (4 en 6) of Gemini (8). gap = andere prijsbron → startprijs-controle tonen.
 const VEN = {
@@ -41,6 +41,9 @@ const VEN = {
   // strategie 9 (test): Limitless heeft Up/Down in plaats van Ja/Nee
   ll: { n: "9", pm: "Polymarket", short: "PM", t: "pm_xl", assets: ["btc", "eth"] as A[], accent: "#9b8cff", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
     k: "Limitless", ks: "L", kLink: () => "https://limitless.exchange/", gap: false, kTarget: "Startprijs Limitless (Chainlink)", kYes: "UP", kNo: "DOWN" },
+  // strategie 10 (test): predict.fun — andere bron (Chainlink BTC/USDT, Binance)
+  pf: { n: "10", pm: "Polymarket", short: "PM", t: "pm_xp", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#f0b90b", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
+    k: "predict.fun", ks: "P", kLink: () => "https://predict.fun/", gap: false, kTarget: "Startprijs predict.fun (Binance via Chainlink)", kYes: "UP", kNo: "DOWN" },
 };
 const kYN = (V: (typeof VEN)[Venue], x: string | null | undefined) => { const v = String(x ?? "").toLowerCase(); return "kYes" in V && v === "yes" ? V.kYes : "kNo" in V && v === "no" ? V.kNo : v.toUpperCase(); };
 type Fill = {
@@ -81,7 +84,7 @@ export default function XcBoard({ stats, cfg: cfg0, initialRounds, venue = "pm",
   const V = VEN[venue], XA = V.assets;
   // vensterlengte: 15 min (standaard) of 5 min (strategie 8); alleen strategie 8 heeft een tf-kolom
   const W = tf * 60_000, cfg = useMemo(() => ({ ...cfg0, winMs: W }), [cfg0, W]);
-  const hasTf = venue === "gm" || venue === "ll";
+  const hasTf = venue === "gm" || venue === "ll" || venue === "pf";
   const tfQ = hasTf ? `&tf=eq.${tf}` : "";
   const isTf = (r: XRound) => !hasTf || Number(r.tf ?? 15) === tf;
   const COMBO: Record<Combo, string> = { pm_up_k_no: `UP ${V.pm} + ${kYN(V, "no")} ${V.k}`, pm_down_k_yes: `DOWN ${V.pm} + ${kYN(V, "yes")} ${V.k}` };

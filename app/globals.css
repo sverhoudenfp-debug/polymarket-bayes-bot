@@ -1304,3 +1304,9 @@ body:has(.cx) { background: #05070d; }
   .ag-alert, .ag-alert b::before, .ag-alert b::after { animation: none !important; }
   .hp-line, .hp-area, .hp-dot, .hp-pulse, .ag-term li, .ag-term li.last span, .ag-term li.last span::after { animation: none !important; }
 }
+
+/* OmenX meekijken */
+.omx-t { width: 100%; border-collapse: collapse; font-size: 13px; }
+.omx-t th { text-align: left; font-weight: 600; color: var(--muted, #8a97ab); padding: 6px 8px; border-bottom: 1px solid rgba(140,170,255,.14); white-space: nowrap; }
+.omx-t td { padding: 6px 8px; border-bottom: 1px solid rgba(140,170,255,.07); white-space: nowrap; }
+.omx-t td.num { font-variant-numeric: tabular-nums; }

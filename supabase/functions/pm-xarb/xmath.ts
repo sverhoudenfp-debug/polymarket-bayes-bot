@@ -13,6 +13,9 @@ export type FeeModel =
   | { kind: "kalshi"; rate: number; multiplier: number }
   // Polymarket US (docs.polymarket.us/fees): fee = Θ × C × p × (1 − p) per order, op hele centen (bankiersafronding)
   | { kind: "pmus"; theta: number }
+  // predict.fun (dev.predict.fun/trading/fees): fee = rateBps/10000 × min(p, 1 − p) × aandelen, bij KOPEN ingehouden in aandelen
+  // (fee / p aandelen minder). Voorzichtig gewaardeerd: elk ingehouden aandeel telt als $1 → per aandeel rate × min(p, 1 − p) / p.
+  | { kind: "predict"; rateBps: number }
   | { kind: "unknown"; reason: string };
 
 /** Afronden op hele centen, "round half to even" (bankiersafronding), zoals Polymarket US. */
@@ -48,17 +51,20 @@ export function takerFee(model: FeeModel, shares: number, price: number): number
       return ceilCent(model.multiplier * model.rate * shares * price * (1 - price));
     case "pmus": // exact; afronding gebeurt over de hele order (orderFeeTotal)
       return Math.round(model.theta * shares * price * (1 - price) * 1e8) / 1e8;
+    case "predict":
+      return r5(shares * (model.rateBps / 10000) * Math.min(price, 1 - price) / price);
   }
 }
 
 /** Kosten per aandeel zonder afronding (voor de marginale afweging per prijsniveau). */
-function unitFee(model: FeeModel, price: number): number | null {
+export function unitFee(model: FeeModel, price: number): number | null {
   switch (model.kind) {
     case "none": return 0;
     case "unknown": return null;
     case "polymarket": return model.exponent === 1 ? model.rate * price * (1 - price) : null;
     case "kalshi": return model.multiplier * model.rate * price * (1 - price);
     case "pmus": return model.theta * price * (1 - price);
+    case "predict": return (model.rateBps / 10000) * Math.min(price, 1 - price) / price;
   }
 }
 

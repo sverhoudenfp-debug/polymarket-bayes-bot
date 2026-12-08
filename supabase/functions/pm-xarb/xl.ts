@@ -67,15 +67,15 @@ export function parsePmMarket(m: any, slug: string): PmM | null {
   return { id: String(m.id), slug, up: toks[iu], down: toks[id], fee, rate: Number.isFinite(rate) ? rate : 0, minOrder: Number(m.orderMinSize) || 5, closed: !!m.closed };
 }
 
-async function loadPm(asset: string, startMs: number, tf: number): Promise<PmM | null> {
+export async function loadPm(asset: string, startMs: number, tf: number): Promise<PmM | null> {
   const slug = pmSlugTf(asset, startMs, tf);
   const r = await fetch(`${GAMMA}/events?slug=${slug}`, { headers: { accept: "application/json" } });
   if (!r.ok) throw new Error(`Gamma ${r.status}`);
   return parsePmMarket((await r.json())?.[0]?.markets?.[0], slug);
 }
 
-type PBook = { asks: Level[]; bids: Level[] };
-async function pmBooks(tokens: string[]): Promise<Map<string, PBook>> {
+export type PBook = { asks: Level[]; bids: Level[] };
+export async function pmBooks(tokens: string[]): Promise<Map<string, PBook>> {
   const r = await fetch(`${CLOB}/books`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(tokens.map((t) => ({ token_id: t }))) });
   if (!r.ok) throw new Error(`Polymarket-orderboek ${r.status}`);
   const out = new Map<string, PBook>();

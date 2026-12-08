@@ -20,7 +20,7 @@ import { Agent } from "./agent.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
 import { kalshiBook, kalshiFeeModel, kalshiMarket, type KBook } from "./kalshi.ts";
 import { spotPrices } from "./xu15.ts";
-import { bankersCent, type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
+import { bankersCent, type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee, unitFee } from "./xmath.ts";
 
 const K = "https://api.elections.kalshi.com/trade-api/v2";
 const CLOB = "https://clob.polymarket.com";
@@ -138,7 +138,7 @@ export const holdings = (f: Fill) => ({
  */
 export function rehedgeLimit(haveAllIn: number, fee: FeeModel, cap = REHEDGE_CAP): number {
   const unit = (p: number) => fee.kind === "kalshi" ? fee.multiplier * fee.rate * p * (1 - p) : fee.kind === "polymarket" ? fee.rate * p * (1 - p)
-    : fee.kind === "pmus" ? fee.theta * p * (1 - p) : 0;
+    : fee.kind === "pmus" ? fee.theta * p * (1 - p) : (unitFee(fee, p) ?? 1);
   let p = Math.min(0.99, Math.floor((cap - haveAllIn) * 1000 + 1e-9) / 1000);
   while (p > 0 && haveAllIn + p + unit(p) > cap + 1e-9) p = r4(p - 0.001);
   return p;
