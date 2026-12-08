@@ -31,7 +31,7 @@ import { jobLad } from "./lad.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", pfprobe: "Diagnose predict.fun (alleen-lezen)", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
