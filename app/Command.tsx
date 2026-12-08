@@ -1,12 +1,13 @@
 "use client";
-// Strategie 6 · 15 min Up/Down — het commandocentrum. Eén pagina met alles: saldo, live rondes, inzichten, trades,
-// en onderaan de volledige detailweergave (grafieken per munt, bewijs per trade).
+// Het commandocentrum. Eén pagina met alles: saldo, live rondes, inzichten, trades, en onderaan de volledige detailweergave
+// (grafieken per munt, bewijs per trade). Bovenaan wissel je tussen strategie 6 (hoofdstrategie) en strategie 10.
 import Link from "next/link";
 import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
 import { PnlChart } from "./Hero";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
 import Agent from "./Agent";
-import { bestOf, useLive } from "./useLive";
+import { type A, bestOf, useLive } from "./useLive";
+import { COIN_INFO as COIN, PROFS, type Prof } from "./strategies";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -17,16 +18,9 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-type A = "btc" | "eth" | "sol" | "xrp";
-const COINS: A[] = ["btc", "eth", "sol", "xrp"];
-const COIN: Record<A, { n: string; full: string; c: string; g: string }> = {
-  btc: { n: "BTC", full: "Bitcoin", c: "#f7931a", g: "₿" },
-  eth: { n: "ETH", full: "Ether", c: "#8c8cff", g: "Ξ" },
-  sol: { n: "SOL", full: "Solana", c: "#2fe0a8", g: "◎" },
-  xrp: { n: "XRP", full: "XRP", c: "#c9d3de", g: "✕" },
-};
-export type SRow = { id: number; asset: A; start_ts: string; settled_at: string | null; pnl: number | null; invested: number | null; pairs: number | null; mismatch: boolean | null };
-type FeedRow = { id: number; asset: A; start_ts: string; status: string; pnl: number | null; net_expected: number | null; pairs: number | null; invested: number | null; updated_at: string };
+export type SRow = { id: number; asset: A; start_ts: string; settled_at: string | null; pnl: number | null; invested: number | null; pairs: number | null; mismatch: boolean | null; tf?: number };
+type FeedRow = { id: number; asset: A; start_ts: string; status: string; pnl: number | null; net_expected: number | null; pairs: number | null; invested: number | null; updated_at: string; tf?: number };
+export type SData = { stats: XcStats | null; cfg: XcCfg; cfg5?: XcCfg; initialRounds: XRound[]; initialSettled: SRow[] };
 
 const N = (x: unknown) => Number(x ?? 0);
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -61,15 +55,58 @@ function useNow(ms: number) {
 
 // ---------------------------------------------------------------- pagina
 
-export default function Command({ stats: s0, cfg, initialRounds, initialSettled }: { stats: XcStats | null; cfg: XcCfg; initialRounds: XRound[]; initialSettled: SRow[] }) {
+/** Bovenste laag: kies welke strategie je bekijkt. Strategie 6 blijft de hoofdstrategie (standaard). */
+export default function Command({ data, initial }: { data: Record<"6" | "10", SData>; initial: "6" | "10" }) {
+  const [which, setWhich] = useState<"6" | "10">(initial);
+  const pick = (w: "6" | "10") => { setWhich(w); try { window.history.replaceState(null, "", w === "10" ? "/?s=10" : "/"); } catch { /* niet erg */ } window.scrollTo({ top: 0, behavior: "smooth" }); };
+  return (
+    <main className={`cx cx-s${which}`}>
+      <div className="cx-bg" aria-hidden />
+      <StratSwitch data={data} which={which} pick={pick} />
+      <View key={which} prof={PROFS[which]} {...data[which]} />
+    </main>
+  );
+}
+
+/** Twee vensters naast elkaar: tik om te wisselen. Elk toont zijn eigen saldo en resultaat (ververst elke 10 s). */
+function StratSwitch({ data, which, pick }: { data: Record<"6" | "10", SData>; which: "6" | "10"; pick: (w: "6" | "10") => void }) {
+  const [st, setSt] = useState<Record<string, XcStats | null>>({ "6": data["6"].stats, "10": data["10"].stats });
+  useEffect(() => {
+    const load = async () => {
+      const [a, b] = await Promise.all([get<XcStats[]>("pm_xu15_stats?select=*"), get<XcStats[]>("pm_xp_stats?select=*")]);
+      setSt((p) => ({ "6": a?.[0] ?? p["6"], "10": b?.[0] ?? p["10"] }));
+    };
+    const t = setInterval(load, 10_000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="cx-sw" role="tablist" aria-label="Strategie">
+      {(["6", "10"] as const).map((w) => {
+        const P = PROFS[w], x = st[w] ?? ({} as XcStats), bank = N(x.bankroll ?? 100), bal = N(x.balance ?? bank), pnl = bal - bank;
+        return (
+          <button key={w} role="tab" aria-selected={which === w} className={`cx-sw-b ${which === w ? "on" : ""}`} style={{ "--a": P.accent } as CSSProperties} onClick={() => pick(w)}>
+            <i className="cx-sw-n">{w}</i>
+            <span className="cx-sw-t"><b>{w === "6" ? "Hoofdstrategie" : "Test"} · {P.pm} ⇄ {P.k}</b><em>{w === "6" ? "15 min · zelfde prijsbron" : "5 + 15 min · startprijs-regel"}</em></span>
+            <span className="cx-sw-v"><b>{usd(bal)}</b><em className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl, true)}</em></span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled }: { prof: Prof } & SData) {
+  const P = prof, T = P.table;
+  const [tf, setTf] = useState<15 | 5>(P.tfs[0]);
+  const cfg = tf === 5 && cfg5 ? cfg5 : cfg15;
   const [stats, setStats] = useState(s0);
   const [settled, setSettled] = useState<SRow[]>(initialSettled);
   const now = useNow(1000);
   useEffect(() => {
     const load = async () => {
       const [st, al] = await Promise.all([
-        get<XcStats[]>("pm_xu15_stats?select=*"),
-        get<SRow[]>(`pm_xu15_rounds?select=id,asset,start_ts,settled_at,pnl,invested,pairs,mismatch&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg.resetAt)}&order=settled_at.asc&limit=20000`),
+        get<XcStats[]>(`${T}_stats?select=*`),
+        get<SRow[]>(`${T}_rounds?select=id,asset,start_ts,settled_at,pnl,invested,pairs,mismatch${P.tfs.length > 1 ? ",tf" : ""}&status=eq.settled&start_ts=gte.${encodeURIComponent(cfg15.resetAt)}&order=settled_at.asc&limit=20000`),
       ]);
       if (st?.[0]) setStats(st[0]);
       if (al) setSettled(al);
@@ -77,31 +114,29 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
     load();
     const t = setInterval(load, 10_000);
     return () => clearInterval(t);
-  }, [cfg.resetAt]);
+  }, [cfg15.resetAt, T, P.tfs.length]);
 
   const s = stats ?? ({} as XcStats);
   const bank = N(s.bankroll ?? 100), bal = N(s.balance ?? bank), pnl = N(s.pnl);
-  const pts = useMemo(() => { let c = 0; return settled.filter((r) => r.settled_at).map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${COIN[r.asset]?.n ?? r.asset} · ronde ${new Date(r.start_ts).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` })); }, [settled]);
+  const pts = useMemo(() => { let c = 0; return settled.filter((r) => r.settled_at).map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${COIN[r.asset]?.n ?? r.asset}${r.tf ? ` ${r.tf}m` : ""} · ronde ${new Date(r.start_ts).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` })); }, [settled]);
   const stake = cfg.stake ? { mx: Math.max(5, Math.floor(bal * cfg.stake.pct * 100) / 100), big: Math.max(5, Math.floor(bal * cfg.stake.bigPct * 100) / 100) } : null;
   const live = cfg.enabled;
   const clock = now ? new Date(now).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
 
   return (
-    <main className="cx">
-      <div className="cx-bg" aria-hidden />
+    <>
       <header className="cx-top">
         <div className="cx-brand">
           <Mark />
           <div>
-            <b>Strategie 6</b>
-            <span>Polymarket US ⇄ Kalshi · 15 min Up/Down · nep-geld</span>
+            <b>{P.title}</b>
+            <span>{P.sub}</span>
           </div>
         </div>
         <div className="cx-top-r">
           <span className={`cx-live ${live ? "on" : ""}`}><i />{live ? "Live" : "Gepauzeerd"}</span>
           <span className="cx-clock">{clock}</span>
           <Link href="/limitless" className="cx-btn">Test: Limitless</Link>
-          <Link href="/predictfun" className="cx-btn">Test: predict.fun</Link>
           <Link href="/omenxkalshi" className="cx-btn">OmenX ↔ Kalshi</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
@@ -123,23 +158,30 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
               <b><Count v={stake.big} fmt={(x) => usd(x)} /></b><em>bij een grote kans</em>
             </div>
           ) : null}
+          {P.gapRule ? <p className="cx-rule">Extra regel: liggen de startprijzen meer dan {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}% uit elkaar (± ${(47500 * (cfg.maxGapPct ?? 0)).toFixed(2)} bij BTC), dan koopt de bot de combinatie niet die daardoor aan beide kanten kan verliezen.</p> : null}
         </div>
-        <div className="cx-hero-r"><PnlChart pts={pts} accent="#ff5fa2" start={bank} /></div>
+        <div className="cx-hero-r"><PnlChart pts={pts} accent={P.accent} start={bank} /></div>
       </section>
 
-      <LiveRound cfg={cfg} />
+      {P.tfs.length > 1 ? (
+        <div className="cx-tf" role="tablist" aria-label="Venster">
+          {P.tfs.map((x) => <button key={x} role="tab" aria-selected={tf === x} className={tf === x ? "on" : ""} onClick={() => setTf(x)}><b>{x} min</b><em>{x === 5 ? "elke 5 minuten een ronde" : "elke 15 minuten een ronde"}</em></button>)}
+        </div>
+      ) : null}
 
-      <Kpis s={s} settled={settled} now={now} />
+      <LiveRound key={tf} cfg={cfg} prof={P} tf={tf} />
 
-      <Insights settled={settled} now={now} />
+      <Kpis s={s} settled={settled} now={now} prof={P} />
 
-      <Feed />
+      <Insights settled={settled} now={now} prof={P} />
+
+      <Feed prof={P} />
 
       <section id="diepte" className="cx-deep cx-in" style={{ "--i": 6 } as CSSProperties}>
-        <div className="cx-h2"><span>Diepte</span><b>Grafieken per munt en bewijs per trade</b></div>
-        <XcBoard venue="us" stats={stats} cfg={cfg} initialRounds={initialRounds} bare />
+        <div className="cx-h2"><span>Diepte</span><b>Grafieken per munt en bewijs per trade{P.tfs.length > 1 ? ` · ${tf} min` : ""}</b></div>
+        <XcBoard key={`${P.id}-${tf}`} venue={P.venue} tf={tf} stats={stats} cfg={cfg} initialRounds={initialRounds} bare />
       </section>
-    </main>
+    </>
   );
 }
 
@@ -180,7 +222,7 @@ function Mark() {
 
 // ---------------------------------------------------------------- kerncijfers
 
-function Kpis({ s, settled, now }: { s: XcStats; settled: SRow[]; now: number }) {
+function Kpis({ s, settled, now, prof }: { s: XcStats; settled: SRow[]; now: number; prof: Prof }) {
   const dayStart = useMemo(() => { const d = new Date(now || Date.now()); d.setHours(0, 0, 0, 0); return d.getTime(); }, [now]);
   const today = settled.filter((r) => r.settled_at && Date.parse(r.settled_at) >= dayStart);
   const todayPnl = today.reduce((a, r) => a + N(r.pnl), 0);
@@ -195,7 +237,7 @@ function Kpis({ s, settled, now }: { s: XcStats; settled: SRow[]; now: number })
     { k: "Trades", v: N(s.traded), f: (x) => Math.round(x).toLocaleString("nl-NL"), sub: `${Math.round(N(s.pairs)).toLocaleString("nl-NL")} paren` },
     { k: "Paar incl. kosten", v: N(s.avg_all_in) * 100, f: (x) => `${x.toFixed(2)}¢`, sub: "gemiddeld betaald voor $1", c: "pos" },
     { k: "Winstreeks", v: streak, f: (x) => `${Math.round(x)}×`, sub: "op rij in de plus" },
-    { k: "Kosten betaald", v: N(s.fees_paid), f: (x) => usd(x), sub: "Polymarket US + Kalshi" },
+    { k: "Kosten betaald", v: N(s.fees_paid), f: (x) => usd(x), sub: prof.fees },
     { k: "Platforms oneens", v: N(s.mismatches), f: (x) => `${Math.round(x)}`, sub: `van ${N(s.compared).toLocaleString("nl-NL")} rondes`, c: N(s.mismatches_traded) ? "neg" : "" },
   ];
   return (
@@ -216,9 +258,10 @@ function Kpis({ s, settled, now }: { s: XcStats; settled: SRow[]; now: number })
 
 const STAGES = ["Zoeken", "Gat", "Check", "Koop"];
 
-function LiveRound({ cfg }: { cfg: XcCfg }) {
-  const live = useLive();
+function LiveRound({ cfg, prof, tf }: { cfg: XcCfg; prof: Prof; tf: number }) {
+  const live = useLive({ table: prof.table, tf, gapRule: prof.gapRule, maxGap: cfg.maxGapPct });
   const now = useNow(1000);
+  const W = tf * 60_000;
   const start = live.start || (now ? Math.floor(now / W) * W : 0), left = start + W - now;
   const inStop = now && left <= cfg.stopBefore, beforeEntry = now && now - start < cfg.entryAfter;
   const phase = !cfg.enabled ? "Gepauzeerd" : inStop ? "Stopzone · niet meer kopen" : beforeEntry ? "Opstarten" : "Zoekt naar gaten";
@@ -227,10 +270,12 @@ function LiveRound({ cfg }: { cfg: XcCfg }) {
     <section id="live" className="cx-live-p cx-in" style={{ "--i": 1 } as CSSProperties}>
       <div className="cx-scan" aria-hidden />
       <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>ronde {start ? `${new Date(start).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${new Date(start + W).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` : "–"} · prijzen {fresh === null ? "laden…" : fresh <= 3 ? "live" : `${fresh} s oud`}</em></div>
-      <Agent live={live} cfg={cfg} />
+      <Agent live={live} cfg={cfg} prof={prof} />
       <div className="cx-pods">
-        {COINS.map((a, i) => {
+        {prof.coins.map((a, i) => {
           const r = live.rounds.find((x) => x.asset === a), tk = r ? live.ticks[r.id] ?? [] : [];
+          const blk = r ? live.blocked[r.id] ?? [] : [];
+          const gap = r && Number(r.pm_open_price) > 0 && Number(r.k_target) > 0 ? Number(r.k_target) - Number(r.pm_open_price) : null;
           const last = bestOf(tk[tk.length - 1]);
           const series = tk.map((t) => ({ t: t.t, v: bestOf(t) })).filter((p): p is { t: number; v: number } => p.v !== null);
           const lowest = series.length ? Math.min(...series.map((p) => p.v)) : null;
@@ -242,7 +287,15 @@ function LiveRound({ cfg }: { cfg: XcCfg }) {
             <div key={a} className={`cx-pod ${hit ? "hit" : ""} ${bought ? "bought" : ""}`} style={{ "--c": COIN[a].c, "--j": i } as CSSProperties}>
               <div className="cx-pod-h"><i>{COIN[a].g}</i><b>{COIN[a].n}</b><span className={`cx-chip ${bought ? "ok" : confirm ? "warn" : hit ? "ok" : ""}`}>{bought ? `${Math.round(N(r?.pairs))} paren` : confirm ? "controleren…" : hit ? "kans" : r ? "kijkt" : "–"}</span></div>
               <div className="cx-pod-v"><b>{ct(last)}</b><span>goedkoopste paar nu</span></div>
-              <Spark pts={series} line={cfg.maxCombined} color={COIN[a].c} start={start} />
+              <Spark pts={series} line={cfg.maxCombined} color={COIN[a].c} start={start} win={W} />
+              {prof.gapRule ? (
+                <div className={`cx-gap ${blk.length === 2 ? "wait" : blk.length ? "blk" : "ok"}`}>
+                  {blk.length === 2 ? "wacht op beide startprijzen" : <>
+                    <span>startprijzen {gap === null ? "–" : `${gap >= 0 ? "+" : "−"}$${Math.abs(gap) < 1 ? Math.abs(gap).toFixed(4) : Math.abs(gap).toFixed(2)}`}</span>
+                    <b>{blk.length ? `⛔ ${blk[0] === "c_up_no" ? "UP PM + DOWN P" : "DOWN PM + UP P"} geblokkeerd` : "✓ beide combinaties mogen"}</b>
+                  </>}
+                </div>
+              ) : null}
               <ol className="cx-steps" aria-label={`Stap: ${STAGES[stage]}`}>
                 {STAGES.map((x, k) => <li key={x} className={k < stage ? "done" : k === stage ? "on" : ""}><i />{x}</li>)}
               </ol>
@@ -256,11 +309,11 @@ function LiveRound({ cfg }: { cfg: XcCfg }) {
 }
 
 /** Mini-grafiek over de hele ronde (tijd van links naar rechts), met de koopgrens en de kanszone eronder. */
-function Spark({ pts, line, color, start }: { pts: { t: number; v: number }[]; line: number; color: string; start: number }) {
+function Spark({ pts, line, color, start, win = W }: { pts: { t: number; v: number }[]; line: number; color: string; start: number; win?: number }) {
   const w = 240, h = 58, id = `sp${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const vals = pts.map((p) => p.v);
   const lo = Math.min(line - 0.015, ...vals), hi = Math.max(line + 0.05, ...vals);
-  const x = (t: number) => Math.max(0, Math.min(w, ((t - start) / W) * w)), y = (v: number) => h - 4 - ((v - lo) / (hi - lo || 1)) * (h - 10);
+  const x = (t: number) => Math.max(0, Math.min(w, ((t - start) / win) * w)), y = (v: number) => h - 4 - ((v - lo) / (hi - lo || 1)) * (h - 10);
   const ly = y(line);
   if (pts.length < 2) return (
     <svg className="cx-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
@@ -289,7 +342,7 @@ function Spark({ pts, line, color, start }: { pts: { t: number; v: number }[]; l
 
 // ---------------------------------------------------------------- inzichten
 
-function Insights({ settled, now }: { settled: SRow[]; now: number }) {
+function Insights({ settled, now, prof }: { settled: SRow[]; now: number; prof: Prof }) {
   const hours = useMemo(() => {
     const h = Array.from({ length: 24 }, () => ({ pnl: 0, n: 0 }));
     for (const r of settled) { const k = new Date(r.start_ts).getHours(); h[k].pnl += N(r.pnl); h[k].n++; }
@@ -310,7 +363,7 @@ function Insights({ settled, now }: { settled: SRow[]; now: number }) {
     return out;
   }, [settled, now]);
   const maxD = Math.max(0.01, ...days.map((x) => Math.abs(x.pnl)));
-  const coins = COINS.map((a) => {
+  const coins = prof.coins.map((a) => {
     const rs = settled.filter((r) => r.asset === a), w = rs.filter((r) => N(r.pnl) > 0).length;
     return { a, pnl: rs.reduce((s, r) => s + N(r.pnl), 0), n: rs.length, wr: rs.length ? w / rs.length : 0 };
   });
@@ -371,13 +424,13 @@ function Insights({ settled, now }: { settled: SRow[]; now: number }) {
 
 // ---------------------------------------------------------------- trade-feed
 
-function Feed() {
+function Feed({ prof }: { prof: Prof }) {
   const [rows, setRows] = useState<FeedRow[]>([]);
   const seen = useRef<Set<number> | null>(null);
   const [fresh, setFresh] = useState<Set<number>>(new Set());
   useEffect(() => {
     const load = async () => {
-      const r = await get<FeedRow[]>("pm_xu15_rounds?select=id,asset,start_ts,status,pnl,net_expected,pairs,invested,updated_at&status=in.(entered,settled)&order=start_ts.desc,id.desc&limit=14");
+      const r = await get<FeedRow[]>(`${prof.table}_rounds?select=id,asset,start_ts,status,pnl,net_expected,pairs,invested,updated_at${prof.tfs.length > 1 ? ",tf" : ""}&status=in.(entered,settled)&order=start_ts.desc,id.desc&limit=14`);
       if (!r) return;
       if (seen.current) {
         const nw = new Set(r.filter((x) => !seen.current!.has(x.id)).map((x) => x.id));
@@ -389,7 +442,7 @@ function Feed() {
     load();
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
-  }, []);
+  }, [prof.table, prof.tfs.length]);
   return (
     <section id="trades" className="cx-feed cx-in" style={{ "--i": 4 } as CSSProperties}>
       <div className="cx-h2"><span>Trade-feed</span><b>Nieuwste trades</b><em>ververst elke 5 seconden</em></div>
@@ -399,7 +452,7 @@ function Feed() {
           return (
             <li key={r.id} className={`${fresh.has(r.id) ? "new" : ""} ${r.status}`} style={{ "--c": COIN[r.asset]?.c } as CSSProperties}>
               <i>{COIN[r.asset]?.g}</i>
-              <b>{COIN[r.asset]?.n}</b>
+              <b>{COIN[r.asset]?.n}{r.tf ? <em className="cx-f-tf">{r.tf}m</em> : null}</b>
               <span className="cx-f-t">{new Date(r.start_ts).toLocaleString("nl-NL", { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span>
               <span className="cx-f-p">{Math.round(N(r.pairs))} paren · {r.invested && r.pairs ? ct(N(r.invested) / N(r.pairs), 1) : "–"} per paar</span>
               <span className={`cx-chip ${r.status === "settled" ? (v >= 0 ? "ok" : "bad") : "warn"}`}>{r.status === "settled" ? "afgewikkeld" : "wacht op uitslag"}</span>

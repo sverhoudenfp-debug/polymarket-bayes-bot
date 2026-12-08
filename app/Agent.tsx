@@ -1,18 +1,14 @@
 "use client";
-// "Bot-brein": een radar die laat zien hoe strategie 6 werkt.
-// - De twee platforms (Polymarket US en Kalshi) sturen elke seconde prijzen (lichtpuntjes) naar de vier munten.
+// "Bot-brein": een radar die laat zien hoe een strategie werkt (strategie 6 of 10, via `prof`).
+// - De twee platforms sturen elke seconde prijzen (lichtpuntjes) naar de munten.
 // - Hoe dichter een munt bij het midden staat, hoe goedkoper het paar: binnen de groene cirkel = onder de koopgrens = kans.
 // - De buitenste ring is de klok van de ronde (rood stuk = stopzone).
 // - Rechts typt het logboek mee wat de bot ziet en doet. Alles komt uit de echte live gegevens.
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { type A, type LiveState, type LTick, bestOf, W15 } from "./useLive";
+import type { Prof } from "./strategies";
+import { type A, type LiveState, type LTick, bestOf } from "./useLive";
 
 type Cfg = { maxCombined: number; stopBefore: number; entryAfter: number; enabled: boolean };
-const COINS: A[] = ["btc", "eth", "sol", "xrp"];
-const COIN: Record<A, { n: string; c: string; ang: number }> = {
-  btc: { n: "BTC", c: "#f7931a", ang: -2.36 }, eth: { n: "ETH", c: "#8c8cff", ang: -0.79 },
-  sol: { n: "SOL", c: "#2fe0a8", ang: 0.79 }, xrp: { n: "XRP", c: "#c9d3de", ang: 2.36 },
-};
 const PM = "#43e5ff", KA = "#a98bff", HIT = "#3ddc97", BUY = "#ff5fa2";
 const cents = (x: number, d = 1) => `${(x * 100).toFixed(d).replace(".", ",")}¢`;
 const usd = (x: number) => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed(2)}`;
@@ -30,14 +26,16 @@ const radOf = (d: number | null) => d === null ? 1.1 : d <= 0 ? 0.1 + 0.2 * (1 -
 type Alert = { id: number; kind: "hit" | "buy" | "round"; title: string; sub: string; coin?: A };
 
 /** Welke combinatie is het goedkoopst, en uit welke twee prijzen bestaat die? */
-function legs(t: LTick) {
+function legs(t: LTick, P: Prof) {
   const a = t.c_up_no, b = t.c_down_yes;
-  if (a !== null && (b === null || Number(a) <= Number(b))) return { pm: "PM Omhoog", pmv: Number(t.pm_up_ask), k: "Kalshi Nee", kv: Number(t.k_no_ask), sum: Number(a) };
-  if (b !== null) return { pm: "PM Omlaag", pmv: Number(t.pm_down_ask), k: "Kalshi Ja", kv: Number(t.k_yes_ask), sum: Number(b) };
+  if (a !== null && (b === null || Number(a) <= Number(b))) return { pm: "PM Omhoog", pmv: Number(t.pm_up_ask), k: `${P.k} ${P.kNo}`, kv: Number(t.k_no_ask), sum: Number(a) };
+  if (b !== null) return { pm: "PM Omlaag", pmv: Number(t.pm_down_ask), k: `${P.k} ${P.kYes}`, kv: Number(t.k_yes_ask), sum: Number(b) };
   return null;
 }
 
-export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
+export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; prof: Prof }) {
+  // per strategie (het component wordt opnieuw opgebouwd als je van strategie of venster wisselt)
+  const P = prof, COINS = P.coins, COIN = P.coinMap, W15 = live.win || 900_000;
   const wrap = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const S = useRef({
@@ -83,10 +81,10 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
   // rustige momenten: laat zien welke controles de bot steeds doet (deze doet hij echt)
   useEffect(() => {
     const idle = [
-      () => "orderboeken van Polymarket US en Kalshi ververst",
-      () => "startprijs Polymarket US ↔ Kalshi vergeleken: zelfde ronde",
+      () => `orderboeken van ${P.pm} en ${P.k} ververst`,
+      () => P.gapRule ? `startprijzen ${P.pm} ↔ ${P.k} vergeleken: combinatie met "allebei verlies"-gebied geblokkeerd` : `startprijs ${P.pm} ↔ ${P.k} vergeleken: zelfde ronde`,
       () => "kosten van beide platforms meegerekend in de prijs per paar",
-      () => `koopgrens ${cents(S.current.cfg.maxCombined, 0)} voor Ja + Nee samen — daaronder is winst vast`,
+      () => `koopgrens ${cents(S.current.cfg.maxCombined, 0)} voor beide kanten samen — daaronder is winst vast`,
       () => "beide kanten tegelijk kopen: welke kant ook wint, één paar betaalt $1 uit",
       () => `laatste ${Math.round(S.current.cfg.stopBefore / 60000)} min van een ronde: niet meer kopen`,
     ];
@@ -108,7 +106,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       s.start = live.start;
     }
     let cmpDone = false;
-    const order = [...COINS.slice(rr.current % 4), ...COINS.slice(0, rr.current % 4)];
+    const order = [...COINS.slice(rr.current % COINS.length), ...COINS.slice(0, rr.current % COINS.length)];
     rr.current++;
     for (const a of order) {
       const r = live.rounds.find((x) => x.asset === a), b = s.blips[a];
@@ -131,7 +129,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
         if (prev) {
           const n = Math.min(3, fresh.length);
           for (let i = 0; i < n; i++) {
-            const L = legs(fresh[fresh.length - n + i]);
+            const L = legs(fresh[fresh.length - n + i], P);
             const t1 = now + i * 260 + Math.random() * 120;
             s.packets.push({ a, from: 0, t0: t1, dur: 820, txt: L ? cents(L.pmv, 0) : undefined });
             s.packets.push({ a, from: 1, t0: t1 + 70, dur: 820, txt: L ? cents(L.kv, 0) : undefined, sum: L?.sum });
@@ -140,7 +138,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
           s.flash = [now, now + 90];
           s.beat = now;
           if (!cmpDone && last) {
-            const L = legs(last);
+            const L = legs(last, P);
             if (L) {
               const diff = L.sum - s.cfg.maxCombined;
               push({ kind: "cmp", coin: a, text: `${L.pm} ${cents(L.pmv, 0)} + ${L.k} ${cents(L.kv, 0)} = ${cents(L.sum)}  ${diff > 0 ? `· ${cents(diff)} te duur` : "· ONDER DE GRENS"}` });
@@ -200,7 +198,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       const cx = W / 2, cy = narrow ? H / 2 - 4 : H / 2, R = Math.min(narrow ? H * 0.34 : H * 0.42, narrow ? W * 0.34 : W * 0.26);
       // platformknooppunten
       ctx.font = font(11.5, 700);
-      const nw = [ctx.measureText("Polymarket US").width + 26, ctx.measureText("Kalshi").width + 26];
+      const nw = [ctx.measureText(P.pm).width + 26, ctx.measureText(P.k).width + 26];
       const nodes: [number, number][] = narrow
         ? [[nw[0] / 2 + 8, 22], [W - nw[1] / 2 - 8, 22]]
         : [[Math.max(nw[0] / 2 + 14, cx - R - 170), cy], [Math.min(W - nw[1] / 2 - 14, cx + R + 170), cy]];
@@ -433,7 +431,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
 
       // platformknoppen
       nodes.forEach(([nx, ny], i) => {
-        const col = i ? KA : PM, lbl = i ? "Kalshi" : "Polymarket US", fl = Math.max(0, 1 - (now - s.flash[i]) / 400);
+        const col = i ? KA : PM, lbl = i ? P.k : P.pm, fl = Math.max(0, 1 - (now - s.flash[i]) / 400);
         // zendmast-golven als er prijzen vertrekken
         if (!reduced) for (let w2 = 0; w2 < 2; w2++) {
           const k2 = (now - s.flash[i] - w2 * 180) / 900;
@@ -461,7 +459,7 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
       const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.12);
       core.addColorStop(0, `rgba(255,255,255,${0.75 + pulse * 0.25})`); core.addColorStop(0.35, `rgba(67,229,255,${0.45 + pulse * 0.4})`); core.addColorStop(1, "rgba(67,229,255,0)");
       ctx.fillStyle = core; ctx.beginPath(); ctx.arc(cx, cy, R * (0.1 + pulse * 0.03), 0, Math.PI * 2); ctx.fill();
-      ctx.font = font(10, 700); ctx.fillStyle = "#05070d"; ctx.textAlign = "center"; ctx.fillText("S6", cx, cy + 3.5);
+      ctx.font = font(10, 700); ctx.fillStyle = "#05070d"; ctx.textAlign = "center"; ctx.fillText(P.core, cx, cy + 3.5);
       if (!reduced) for (let o = 0; o < 3; o++) {
         const oa = ts / (900 + o * 380) + (o * Math.PI * 2) / 3, orr = R * (0.15 + o * 0.025);
         ctx.fillStyle = o === 1 ? KA : PM; ctx.globalAlpha = 0.85;
@@ -512,11 +510,11 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
   return (
     <div className="ag">
       <div className="ag-radar">
-        <div ref={wrap} className="ag-cv"><canvas ref={cv} aria-label="Radar: de bot vergelijkt elke seconde de prijzen van Polymarket US en Kalshi voor BTC, ETH, SOL en XRP" role="img" /></div>
+        <div ref={wrap} className="ag-cv"><canvas ref={cv} aria-label={`Radar: de bot vergelijkt elke seconde de prijzen van ${P.pm} en ${P.k} voor ${COINS.map((a) => COIN[a].n).join(", ")}`} role="img" /></div>
         <div className="ag-hud">
           <div><span>prijscontroles</span><b>{checks.toLocaleString("nl-NL")}</b></div>
           <div><span>goedkoopste paar</span><b className={lowest !== null && lowest <= cfg.maxCombined ? "pos" : ""}>{lowest === null ? "–" : cents(lowest)}</b></div>
-          <div><span>gekocht deze ronde</span><b className={chances ? "pos" : ""}>{chances} / 4</b></div>
+          <div><span>gekocht deze ronde</span><b className={chances ? "pos" : ""}>{chances} / {COINS.length}</b></div>
         </div>
         {alert ? (
           <div key={alert.id} className={`ag-alert k-${alert.kind}`} role="status" style={alert.coin ? ({ "--c": COIN[alert.coin].c } as CSSProperties) : undefined}>
@@ -524,14 +522,14 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
           </div>
         ) : null}
         <div className="ag-legend">
-          <span><i style={{ background: PM }} />Polymarket US</span>
-          <span><i style={{ background: KA }} />Kalshi</span>
+          <span><i style={{ background: PM }} />{P.pm}</span>
+          <span><i style={{ background: KA }} />{P.k}</span>
           <span><i className="ring" />koopzone: paar onder {cents(cfg.maxCombined, 0)}</span>
           <span>ringen = hoeveel te duur · dichter bij het midden = goedkoper</span>
         </div>
       </div>
       <div className="ag-row">
-        <Scope src={S} />
+        <Scope src={S} prof={P} />
         <div className="ag-term" aria-label="Logboek van de bot">
           <div className="ag-term-h"><i /><i /><i /><span>bot-logboek · live</span></div>
           <ol>
@@ -551,7 +549,8 @@ export default function Agent({ live, cfg }: { live: LiveState; cfg: Cfg }) {
 }
 
 /** Oscilloscoop: het goedkoopste paar per munt in de laatste 2 minuten, schuift live mee. Onder de groene lijn = kans. */
-function Scope({ src }: { src: { current: { scope: Record<A, { t: number; v: number }[]>; cfg: Cfg; visible: boolean } } }) {
+function Scope({ src, prof }: { src: { current: { scope: Record<A, { t: number; v: number }[]>; cfg: Cfg; visible: boolean } }; prof: Prof }) {
+  const COINS = prof.coins, COIN = prof.coinMap;
   const box = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const el = cv.current, wrap = box.current;

@@ -1,5 +1,5 @@
 "use client";
-// Live gegevens van de lopende 15-minutenronde: rondes + prijzen per seconde.
+// Live gegevens van de lopende ronde (15 of 5 min) van één strategie: rondes + prijzen per seconde.
 // Haalt elke seconde alleen de NIEUWE prijsregels op (snel en zuinig) en pauzeert als het tabblad niet zichtbaar is.
 import { useEffect, useRef, useState } from "react";
 
@@ -12,11 +12,11 @@ async function get<T>(path: string): Promise<T | null> {
   } catch { return null; }
 }
 
-export type A = "btc" | "eth" | "sol" | "xrp";
+export type A = "btc" | "eth" | "sol" | "xrp" | "bnb";
 export type LFill = { at: string; pairs: number; combined: number; net_expected: number; pm_side?: string; k_side?: string };
-export type LRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; invested: number | null; note: string | null; fills: LFill[] | null; start_ts: string };
+export type LRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; invested: number | null; note: string | null; fills: LFill[] | null; start_ts: string; pm_open_price?: number | null; k_target?: number | null; max_gap_pct?: number | null };
 export type LTick = { id: number; round_id: number; ts: string; t: number; pm_up_ask: number | null; pm_down_ask: number | null; k_yes_ask: number | null; k_no_ask: number | null; c_up_no: number | null; c_down_yes: number | null };
-export type LiveState = { start: number; rounds: LRound[]; ticks: Record<number, LTick[]>; last: number; rev: number };
+export type LiveState = { start: number; win: number; rounds: LRound[]; ticks: Record<number, LTick[]>; last: number; rev: number; blocked: Record<number, string[]> };
 
 export const W15 = 900_000;
 export const bestOf = (t?: LTick | null) => {
@@ -24,23 +24,41 @@ export const bestOf = (t?: LTick | null) => {
   return v.length ? Math.min(...v) : null;
 };
 
-export function useLive(): LiveState {
-  const [st, setSt] = useState<LiveState>({ start: 0, rounds: [], ticks: {}, last: 0, rev: 0 });
+/**
+ * Strategie 10: welke combinatie mag de bot NIET kopen? Een combinatie die in het gat tussen de twee startprijzen aan beide kanten
+ * verliest, wordt geblokkeerd als dat gat groter is dan max_gap_pct. Zolang een startprijs onbekend is, koopt de bot niets.
+ */
+export function blockedCombos(r: LRound, fallbackMax: number): string[] {
+  const S = Number(r.pm_open_price), T = Number(r.k_target);
+  if (!(S > 0) || !(T > 0)) return ["c_up_no", "c_down_yes"];
+  const mx = Number(r.max_gap_pct ?? fallbackMax);
+  const out: string[] = [];
+  if (Math.max(0, S - T) > mx * S + 1e-12) out.push("c_up_no");
+  if (Math.max(0, T - S) > mx * S + 1e-12) out.push("c_down_yes");
+  return out;
+}
+
+export function useLive(opt: { table?: string; tf?: number; gapRule?: boolean; maxGap?: number } = {}): LiveState {
+  const table = opt.table ?? "pm_xu15", tf = opt.tf ?? 15, win = tf * 60_000, gapRule = !!opt.gapRule, maxGap = opt.maxGap ?? 0.00008;
+  const [st, setSt] = useState<LiveState>({ start: 0, win, rounds: [], ticks: {}, last: 0, rev: 0, blocked: {} });
   const ref = useRef({ start: 0, lastId: 0, ticks: {} as Record<number, LTick[]>, ids: "" });
   useEffect(() => {
     let stop = false;
+    ref.current = { start: 0, lastId: 0, ticks: {}, ids: "" };
+    const tfQ = table === "pm_xp" ? `&tf=eq.${tf}` : "";
+    const extra = gapRule ? ",pm_open_price,k_target,max_gap_pct" : "";
     const loop = async () => {
       while (!stop) {
         if (typeof document !== "undefined" && document.hidden) { await new Promise((r) => setTimeout(r, 1000)); continue; }
-        const start = Math.floor(Date.now() / W15) * W15;
+        const start = Math.floor(Date.now() / win) * win;
         const m = ref.current;
         if (m.start !== start) { m.start = start; m.lastId = 0; m.ticks = {}; m.ids = ""; }
-        const rs = await get<LRound[]>(`pm_xu15_rounds?select=id,asset,status,pairs,net_expected,invested,note,fills,start_ts&start_ts=eq.${encodeURIComponent(new Date(start).toISOString())}`);
+        const rs = await get<LRound[]>(`${table}_rounds?select=id,asset,status,pairs,net_expected,invested,note,fills,start_ts${extra}&start_ts=eq.${encodeURIComponent(new Date(start).toISOString())}${tfQ}`);
         if (rs && !stop) {
           const ids = rs.map((r) => r.id).sort().join(",");
           if (ids !== m.ids) { m.ids = ids; m.lastId = 0; m.ticks = {}; }
           if (ids) {
-            const tk = await get<Omit<LTick, "t">[]>(`pm_xu15_ticks?select=id,round_id,ts,pm_up_ask,pm_down_ask,k_yes_ask,k_no_ask,c_up_no,c_down_yes&round_id=in.(${ids})&id=gt.${m.lastId}&order=id.asc&limit=4000`);
+            const tk = await get<Omit<LTick, "t">[]>(`${table}_ticks?select=id,round_id,ts,pm_up_ask,pm_down_ask,k_yes_ask,k_no_ask,c_up_no,c_down_yes&round_id=in.(${ids})&id=gt.${m.lastId}&order=id.asc&limit=4000`);
             if (tk && tk.length) {
               const next: Record<number, LTick[]> = { ...m.ticks };
               const touched = new Set<number>();
@@ -52,13 +70,25 @@ export function useLive(): LiveState {
               m.ticks = next;
             }
           }
-          setSt((p) => ({ start, rounds: rs, ticks: m.ticks, last: Date.now(), rev: p.rev + 1 }));
+          // strategie 10: geblokkeerde combinaties uit de live prijzen halen, zodat de radar en de munten alleen echte kansen tonen
+          const blocked: Record<number, string[]> = {};
+          let ticks = m.ticks;
+          if (gapRule) {
+            ticks = {};
+            for (const r of rs) {
+              const b = blockedCombos(r, maxGap);
+              blocked[r.id] = b;
+              const src = m.ticks[r.id] ?? [];
+              ticks[r.id] = b.length ? src.map((t) => ({ ...t, c_up_no: b.includes("c_up_no") ? null : t.c_up_no, c_down_yes: b.includes("c_down_yes") ? null : t.c_down_yes })) : src;
+            }
+          }
+          setSt((p) => ({ start, win, rounds: rs, ticks, last: Date.now(), rev: p.rev + 1, blocked }));
         }
         await new Promise((r) => setTimeout(r, 1000));
       }
     };
     loop();
     return () => { stop = true; };
-  }, []);
+  }, [table, tf, win, gapRule, maxGap]);
   return st;
 }

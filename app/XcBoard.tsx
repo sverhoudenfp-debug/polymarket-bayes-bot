@@ -323,9 +323,11 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
         })}
       </div>
 
-      <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} kn={V.k} cfFirst={venue === "gm"} />
-      <Chart pmName={V.pm} kn={V.k} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
-      <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} kn={V.k} short={V.short} fills={r?.fills ?? []} />
+      {venue === "pf" || venue === "ll" || venue === "ox"
+        ? <StartGap r={r} pmName={V.pm} kn={V.k} cfg={cfg} rule={venue === "pf"} />
+        : <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} kn={V.k} cfFirst={venue === "gm"} />}
+      <Chart blk={venue === "pf" ? (["pm_up_k_no", "pm_down_k_yes"] as Combo[]).filter((c) => comboOk(c) === false) : []} pmName={V.pm} kn={V.k} ky={kYN(V, "yes")} kno={kYN(V, "no")} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
+      <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} kn={V.k} ky={kYN(V, "yes")} kno={kYN(V, "no")} short={V.short} fills={r?.fills ?? []} />
       <div className="w-calc">
         {r?.fills?.length ? r.fills.map((f, i) => (
           <div key={i} className="w-calcgrid done">
@@ -342,6 +344,38 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
 }
 
 const fmtUsd = (v: number) => v >= 1000 ? `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : v >= 10 ? `$${v.toFixed(3)}` : `$${v.toFixed(4)}`;
+
+/**
+ * Platforms met een andere prijsbron (geen live koers beschikbaar): de twee startprijzen naast elkaar, hoe groot het gat is,
+ * en welke combinatie in dat gat aan beide kanten zou verliezen (bij strategie 10 wordt die geblokkeerd).
+ */
+function StartGap({ r, pmName, kn, cfg, rule }: { r?: XRound; pmName: string; kn: string; cfg: XcCfg; rule: boolean }) {
+  const S = r?.pm_open_price ? Number(r.pm_open_price) : null, T = r?.k_target ? Number(r.k_target) : null;
+  const gap = S && T ? T - S : null, pct = gap !== null && S ? (gap / S) * 100 : null;
+  const lose = gap === null || gap === 0 ? null : gap > 0 ? `DOWN ${pmName} + UP ${kn}` : `UP ${pmName} + DOWN ${kn}`;
+  const win = gap === null || gap === 0 ? null : gap > 0 ? `UP ${pmName} + DOWN ${kn}` : `DOWN ${pmName} + UP ${kn}`;
+  const blocked = rule && gap !== null && S !== null && Math.abs(gap) > (cfg.maxGapPct ?? 0) * S + 1e-12;
+  const lo = S !== null && T !== null ? Math.min(S, T) : null, hi = S !== null && T !== null ? Math.max(S, T) : null;
+  return (
+    <div className="sg">
+      <div className="sg-h"><b>Startprijzen</b> <span className="muted">· {pmName} en {kn} gebruiken een andere prijsbron</span></div>
+      <div className="sg-row">
+        <div><span className="muted small">{pmName}</span><b className="num">{S === null ? "–" : fmtUsd(S)}</b></div>
+        <div><span className="muted small">{kn}</span><b className="num">{T === null ? "–" : fmtUsd(T)}</b></div>
+        <div><span className="muted small">verschil</span><b className={`num ${blocked ? "neg" : gap !== null ? "pos" : ""}`}>{gap === null ? "–" : `${gap >= 0 ? "+" : "−"}${fmtUsd(Math.abs(gap))} (${Math.abs(pct!).toFixed(4)}%)`}</b></div>
+      </div>
+      {lo !== null && hi !== null && gap !== 0 ? (
+        <div className="sg-bar" aria-hidden><i className="sg-l" /><i className="sg-gap" /><i className="sg-r" /><em className="sg-a">{fmtUsd(lo)}</em><em className="sg-b">{fmtUsd(hi)}</em></div>
+      ) : null}
+      <p className="small">
+        {gap === null ? "Wacht op de startprijs van beide platforms — tot die er zijn koopt de bot niets."
+          : gap === 0 ? "Startprijzen gelijk: geen gat, beide combinaties zijn veilig."
+            : <>Eindigt de koers tussen deze twee prijzen, dan verliest <b className="neg">{lose}</b> aan beide kanten en wint <b className="pos">{win}</b> juist aan beide kanten.
+              {rule ? (blocked ? <> Het gat is groter dan {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}%, dus <b className="neg">{lose}</b> is deze ronde geblokkeerd.</> : <> Het gat is klein genoeg ({"≤"} {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}%): beide combinaties mogen.</>) : null}</>}
+      </p>
+    </div>
+  );
+}
 
 /** De echte koers (CF Benchmarks-index, per seconde) tegenover de startprijs: boven = UP wint, onder = DOWN wint. */
 function SpotChart({ ticks, start, cfg, r, a, pmName, kn, cfFirst }: { ticks: Tick[]; start: number; cfg: XcCfg; r?: XRound; a: A; pmName: string; kn: string; cfFirst?: boolean }) {
@@ -368,7 +402,7 @@ function SpotChart({ ticks, start, cfg, r, a, pmName, kn, cfFirst }: { ticks: Ti
 }
 
 /** Losse prijzen per platform (laagste verkoopprijs), zodat je ziet welk platform beweegt. */
-function PlatformChart({ ticks, start, cfg, a, pmName, kn, short, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; a: A; pmName: string; kn: string; short: string; fills: Fill[] }) {
+function PlatformChart({ ticks, start, cfg, a, pmName, kn, ky, kno, short, fills }: { ticks: Tick[]; start: number; cfg: XcCfg; a: A; pmName: string; kn: string; ky: string; kno: string; short: string; fills: Fill[] }) {
   const pt = (k: "pm_up_ask" | "pm_down_ask" | "k_yes_ask" | "k_no_ask") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={220} spec={{
@@ -376,21 +410,22 @@ function PlatformChart({ ticks, start, cfg, a, pmName, kn, short, fills }: { tic
       zones: [{ from: start + (cfg.winMs ?? W15) - cfg.stopBefore, to: start + (cfg.winMs ?? W15), color: "rgba(255,92,92,.06)" }],
       markers: fills.filter((f) => f.pairs > 0).flatMap((f) => [
         { t: Date.parse(f.at), v: f.pm_avg, color: f.pm_side === "up" ? "#22d37a" : "#ff5c5c", label: `${short} ${f.pm_side.toUpperCase()} ${ct(f.pm_avg)}` },
-        { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `${kn} ${f.k_side.toUpperCase()} ${ct(f.k_avg)}` },
+        { t: Date.parse(f.at), v: f.k_avg, color: f.k_side === "yes" ? "#3fd0e0" : "#ff9d4d", label: `${kn} ${f.k_side === "yes" ? ky : kno} ${ct(f.k_avg)}` },
       ]),
       series: [
-        { key: `ky${a}`, label: `${kn} YES`, color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false, dash: true, step: true },
-        { key: `kn${a}`, label: `${kn} NO`, color: "#ff9d4d", pts: pt("k_no_ask"), fill: false, dash: true, step: true },
+        { key: `ky${a}`, label: `${kn} ${ky}`, color: "#3fd0e0", pts: pt("k_yes_ask"), fill: false, dash: true, step: true },
+        { key: `kn${a}`, label: `${kn} ${kno}`, color: "#ff9d4d", pts: pt("k_no_ask"), fill: false, dash: true, step: true },
         { key: `pu${a}`, label: `${short} UP`, color: "#22d37a", pts: pt("pm_up_ask"), fill: false, step: true },
         { key: `pd${a}`, label: `${short} DOWN`, color: "#ff5c5c", pts: pt("pm_down_ask"), fill: false, step: true },
       ],
       title: <><b>Prijs per platform</b> <span className="muted">· wat één aandeel nu kost op {pmName} en {kn}</span> <Live ticks={ticks} /></>,
-      legend: <><span className="lg-grp"><span className="muted small">UP-kant:</span><span className="lg up">{short} UP</span><span className="lg dash" style={{ color: "#3fd0e0" }}>{kn} YES</span></span><span className="lg-grp"><span className="muted small">DOWN-kant:</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#ff9d4d" }}>{kn} NO</span></span><span className="muted small">liggen de lijnen van één kant op elkaar, dan zijn beide platforms het eens</span></>,
+      legend: <><span className="lg-grp"><span className="muted small">UP-kant:</span><span className="lg up">{short} UP</span><span className="lg dash" style={{ color: "#3fd0e0" }}>{kn} {ky}</span></span><span className="lg-grp"><span className="muted small">DOWN-kant:</span><span className="lg down">{short} DOWN</span><span className="lg dash" style={{ color: "#ff9d4d" }}>{kn} {kno}</span></span><span className="muted small">liggen de lijnen van één kant op elkaar, dan zijn beide platforms het eens</span></>,
     }} />
   );
 }
 
-function Chart({ pmName, kn, ticks, start, cfg, fills, a }: { pmName: string; kn: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
+function Chart({ blk = [], pmName, kn, ky, kno, ticks, start, cfg, fills, a }: { blk?: Combo[]; pmName: string; kn: string; ky: string; kno: string; ticks: Tick[]; start: number; cfg: XcCfg; now: number; fills: Fill[]; a: A }) {
+  const bU = blk.includes("pm_up_k_no"), bD = blk.includes("pm_down_k_yes"), GREY = "#5b6472";
   const pt = (k: "c_up_no" | "c_down_yes") => ticks.filter((t) => t[k] !== null).map((t) => ({ t: Date.parse(t.ts), v: Number(t[k]) }));
   return (
     <LiveChart height={290} spec={{
@@ -400,9 +435,9 @@ function Chart({ pmName, kn, ticks, start, cfg, fills, a }: { pmName: string; kn
       lines: [{ v: cfg.maxCombined, label: `koopgrens ≤ ${ct(cfg.maxCombined, 0)}`, color: "#f5b83d" }, { v: 1, label: "$1 = uitbetaling", color: "#7d8996" }],
       markers: fills.filter((f) => f.pairs > 0).map((f) => ({ t: Date.parse(f.at), v: f.combined, color: f.combo === "pm_up_k_no" ? "#22d37a" : "#ff5c5c",
         label: `✓ ${f.pairs} paren à ${ct(f.combined)}`, sub: `verwacht ${usd(f.net_expected, true)} na kosten` })),
-      series: [{ key: `xn${a}`, label: "UP+NO", color: "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: "DOWN+YES", color: "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
+      series: [{ key: `xn${a}`, label: `UP+${kno}${bU ? " ⛔" : ""}`, color: bU ? GREY : "#22d37a", pts: pt("c_up_no"), step: true, fill: false }, { key: `xy${a}`, label: `DOWN+${ky}${bD ? " ⛔" : ""}`, color: bD ? GREY : "#ff5c5c", pts: pt("c_down_yes"), step: true, fill: false }],
       title: <><b>{AS[a].full}</b> <span className="muted">· prijs van een paar ({pmName} + {kn})</span> <Live ticks={ticks} /></>,
-      legend: <><span className="lg up">UP {pmName} + NO {kn}</span><span className="lg down">DOWN {pmName} + YES {kn}</span><span className="lg zone-k">kanszone (≤ {ct(cfg.maxCombined, 0)})</span><span className="lg zone-s">stopzone</span><span className="muted small">uitschieters boven 110¢ worden aan de rand afgekapt</span></>,
+      legend: <><span className="lg up" style={bU ? { color: GREY } : undefined}>UP {pmName} + {kno} {kn}{bU ? " (geblokkeerd)" : ""}</span><span className="lg down" style={bD ? { color: GREY } : undefined}>DOWN {pmName} + {ky} {kn}{bD ? " (geblokkeerd)" : ""}</span><span className="lg zone-k">kanszone (≤ {ct(cfg.maxCombined, 0)})</span><span className="lg zone-s">stopzone</span><span className="muted small">uitschieters boven 110¢ worden aan de rand afgekapt</span></>,
     }} />
   );
 }
