@@ -138,6 +138,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
           <span className="cx-clock">{clock}</span>
           <Link href="/limitless" className="cx-btn">Test: Limitless</Link>
           <Link href="/omenxkalshi" className="cx-btn">OmenX ↔ Kalshi</Link>
+          <Link href="/allemarkten" className="cx-btn">Alle markten</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>

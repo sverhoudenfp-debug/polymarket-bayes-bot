@@ -66,6 +66,13 @@ export const FIELDS: Record<string, Field> = {
   xu15_stake_pct: { type: "num", min: 0.01, max: 1 },
   xu15_big_stake_pct: { type: "num", min: 0.01, max: 1 },
   // strategie 8: Polymarket US ↔ Gemini (15 min)
+  xpa_enabled: { type: "bool" },
+  xpa_kill_switch: { type: "bool" },
+  xpa_bankroll: { type: "num", min: 10, max: 1000000 },
+  xpa_stake_pct: { type: "num", min: 0.01, max: 0.5 },
+  xpa_big_stake_pct: { type: "num", min: 0.01, max: 0.8 },
+  xa_stake_pct: { type: "num", min: 0.01, max: 0.5 },
+  xa_big_stake_pct: { type: "num", min: 0.01, max: 0.8 },
   xo_enabled: { type: "bool" },
   xo_kill_switch: { type: "bool" },
   xo_bankroll: { type: "num", min: 10, max: 1000000 },

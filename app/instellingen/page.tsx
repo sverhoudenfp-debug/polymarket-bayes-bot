@@ -118,16 +118,28 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
-    title: "Strategie 5 — Alle markten Polymarket ↔ Kalshi (geen sport, geen crypto · alleen paper)",
-    note: "Koopt JA op het ene platform en NEE op het andere voor exact dezelfde vraag (door de AI gecontroleerd). Alleen als beide samen ≤ 97¢ kosten én er na alle kosten ≥ 1¢ per paar overblijft. Vlak voor het kopen worden de prijzen nog een keer gecontroleerd; beide orders gaan tegelijk; lukt één kant niet, dan alsnog kopen (≤ $1,01) of terugverkopen — wat goedkoper is. Sport en crypto worden altijd overgeslagen.",
+    title: "Strategie 12 (test) — Alle markten Polymarket ↔ Kalshi (geen crypto, geen sport · vervangt strategie 5 · alleen paper)",
+    note: "Regels van strategie 6 op alle markten die binnen 48 uur sluiten (nieuws, weer, politiek …): paar ≤ 97¢, ≥ 1¢ winst per paar na kosten, twee prijscontroles, verse orderboeken, beide orders tegelijk, tweede poging ≤ $1,01 of terugverkopen, max 3 aankopen per markt. De AI controleert eerst of beide markten exact dezelfde vraag en regels hebben.",
     fields: {
       xa_enabled: { label: "Strategie aan", help: "Prijzen controleren en nieuwe paren zoeken.", unit: "bool" },
-      xa_kill_switch: { label: "Noodstop Polymarket ↔ Kalshi", help: "Aan = geen nieuwe nep-trades.", unit: "bool" },
-      xa_bankroll: { label: "Testsaldo (start)", help: "Startbedrag van het nep-geld voor deze strategie.", unit: "usd" },
-      xa_max_hours_to_close: { label: "Alleen markten die sluiten binnen", help: "Standaard 48 uur: dan staat je geld hooguit ±2 dagen vast.", unit: "hours" },
-      xa_max_combined: { label: "JA + NEE samen maximaal", help: "Vóór kosten. Standaard 97¢; lager is beter (max 99¢).", unit: "cents" },
-      xa_min_profit_per_pair: { label: "Minimale winst per paar (na kosten)", help: "Netto, na alle kosten van beide platforms.", unit: "usd" },
-      xa_min_roi: { label: "Minimaal rendement (na kosten)", help: "Netto winst gedeeld door wat je inlegt.", unit: "pct" },
+      xa_kill_switch: { label: "Noodstop strategie 12", help: "Aan = geen nieuwe nep-trades.", unit: "bool" },
+      xa_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      xa_stake_pct: { label: "Inzet per markt", help: "Deel van het testsaldo per markt. Standaard 5%.", unit: "pct" },
+      xa_big_stake_pct: { label: "Inzet bij een grote kans", help: "Bij ≥ 5¢ winst per paar. Standaard 10%.", unit: "pct" },
+      xa_max_hours_to_close: { label: "Alleen markten die sluiten binnen", help: "Standaard 48 uur.", unit: "hours" },
+      xa_allow_edge_case_diff: { label: "Ook paren met andere uitzonderingsregels", help: "Uit (standaard) = alleen paren waarbij de AI ook de regels bij uitstel/afgelasting gelijk vond.", unit: "bool" },
+      xa_ai_daily_usd: { label: "AI-budget per dag (koppelcontrole)", help: "Standaard $0,15 per dag (± $4,50 per maand).", unit: "usd" },
+    },
+  },
+  {
+    title: "Strategie 13 (test) — Alle markten Polymarket ↔ predict.fun (geen crypto, aandelen of sport · alleen paper)",
+    note: "Zelfde regels als strategie 12. Koppelen zonder AI: predict.fun vermeldt bij elke markt zelf de Polymarket-markt; de bot controleert daarnaast of de vraag en de einddatum overeenkomen.",
+    fields: {
+      xpa_enabled: { label: "Strategie aan", help: "Alle markten die binnen 48 uur sluiten.", unit: "bool" },
+      xpa_kill_switch: { label: "Noodstop strategie 13", help: "Aan = geen nieuwe nep-trades (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xpa_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      xpa_stake_pct: { label: "Inzet per markt", help: "Deel van het testsaldo per markt. Standaard 5%.", unit: "pct" },
+      xpa_big_stake_pct: { label: "Inzet bij een grote kans", help: "Bij ≥ 5¢ winst per paar. Standaard 10%.", unit: "pct" },
     },
   },
   {
@@ -154,7 +166,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));

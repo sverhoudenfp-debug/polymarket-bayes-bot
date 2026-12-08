@@ -155,6 +155,24 @@ const rulesOf = (s: S): Rules => ({
   minPairs: Number(s.xa_min_pairs), maxSlippage: Number(s.xa_max_slippage), maxPriceAgeSec: Number(s.xa_max_price_age_sec),
   maxDeadlineDiffHours: Number(s.xa_max_deadline_diff_hours),
 });
+/**
+ * Strategie 12 (vervangt 5): inzet groeit mee met het eigen testsaldo, net als strategie 6 — maar kleiner per markt
+ * (keuze eigenaar 8 dec: 5% per markt, 10% bij een grote kans = ≥ 5¢ winst per paar na kosten).
+ */
+export async function xaStake(db: SupabaseClient, s: S): Promise<{ balance: number; free: number; normal: number; big: number; bigNet: number }> {
+  const since = s.xa_reset_at ?? "1970-01-01";
+  const { data: allG } = await db.from("pm_cross_execution").select("execution_status, pnl, total_cost, total_fees").gte("created_at", since);
+  let balance = Number(s.xa_bankroll ?? 100), free = balance;
+  for (const g of allG ?? []) {
+    if (g.execution_status === "settled") { balance += Number(g.pnl ?? 0); free += Number(g.pnl ?? 0); }
+    else if (!["failed", "expired"].includes(String(g.execution_status))) free -= Number(g.total_cost ?? 0) + Number(g.total_fees ?? 0);
+  }
+  const cent = (x: number) => Math.floor(x * 100) / 100;
+  const normal = Math.max(5, cent(balance * Number(s.xa_stake_pct ?? 0.05)));
+  return { balance, free, normal, big: Math.max(normal, cent(balance * Number(s.xa_big_stake_pct ?? 0.1))), bigNet: Number(s.xa_big_net_per_pair ?? 0.05) };
+}
+export const XA_STOP_BEFORE_MS = 120_000; // zoals strategie 6: de laatste 2 minuten niets meer kopen
+
 const depthUpTo = (levels: Level[], limit: number) => levels.filter((l) => l.price <= limit + 1e-12).reduce((a, l) => a + l.size, 0);
 const SIDE_NL = (l: Leg) => `${l.side === "yes" ? "JA" : "NEE"} op ${l.platform === "polymarket" ? "Polymarket" : "Kalshi"}`;
 
@@ -259,6 +277,7 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
   const serBy = new Map((kser ?? []).map((x) => [x.ticker as string, x]));
 
   const rules = rulesOf(s);
+  const stake = await xaStake(db, s);
   const strategies: { pair: S; st: Strategy; ageSec: number; diffH: number | null; track: Track }[] = [];
   const priceRows: Record<string, unknown>[] = [];
   const seenInternal = new Set<string>();
@@ -278,6 +297,9 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
     if (!gm || !k) continue;
     const kEnd = Date.parse(k.expected_expiration_time ?? k.close_time ?? "");
     if (Number.isFinite(kEnd) && kEnd > now() + (maxH + 6) * 3600_000) continue; // Kalshi-kant beslist pas later dan de grens
+    // zoals strategie 6: in de laatste 2 minuten voor het einde (van een van beide kanten) niets meer kopen
+    const pEnd = Date.parse(gm.endDate ?? p.pm_end ?? "");
+    if ((Number.isFinite(pEnd) && pEnd - now() < XA_STOP_BEFORE_MS) || (Number.isFinite(kEnd) && kEnd - now() < XA_STOP_BEFORE_MS)) continue;
     const [tYes, tNo] = parseArr(gm.clobTokenIds);
     const pyes = pBooks.get(tYes), pno = pBooks.get(tNo), kb = kBooks.get(p.kalshi_market_id);
     const pmFee = pmFeeModel(gm);
@@ -325,11 +347,11 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
     }
     // interne combinaties (zelfde platform: JA + NEE van dezelfde markt)
     // interne combinaties alleen vanuit strikte koppelingen (die zijn hoe dan ook gegarandeerd en horen bij Strict)
-    if (track === "strict" && !seenInternal.has(`pm:${p.polymarket_market_id}`)) {
+    if (s.xa_internal === true && track === "strict" && !seenInternal.has(`pm:${p.polymarket_market_id}`)) {
       seenInternal.add(`pm:${p.polymarket_market_id}`);
       strategies.push({ pair: p, ageSec, diffH: 0, track: "strict", st: { name: "pm_internal", a: legPm("yes"), b: legPm("no"), key: `pm:${p.polymarket_market_id}|pm_internal`, internal: true } });
     }
-    if (track === "strict" && !seenInternal.has(`k:${p.kalshi_market_id}`)) {
+    if (s.xa_internal === true && track === "strict" && !seenInternal.has(`k:${p.kalshi_market_id}`)) {
       seenInternal.add(`k:${p.kalshi_market_id}`);
       strategies.push({ pair: p, ageSec, diffH: 0, track: "strict", st: { name: "kalshi_internal", a: legK("yes"), b: legK("no"), key: `k:${p.kalshi_market_id}|kalshi_internal`, internal: true } });
     }
@@ -346,11 +368,17 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
   let approved = 0, executed = 0, expApproved = 0;
   const bestBy = new Map<number, number>();
   for (const { pair, st, ageSec, diffH, track } of strategies) {
-    const plan = planPairs({
+    const planFor = (budget: number) => planPairs({
       a: st.a.asks, b: st.b.asks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined,
       safety: Number(s.xa_safety_margin), minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi,
-      maxUsd: Number(s.xa_max_group_usd), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
+      maxUsd: Math.max(0, budget), minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
     });
+    // inzet: 5% van het testsaldo; bij een grote kans (≥ 5¢ winst per paar, ook bij de grotere inzet) 10%
+    let budget = Math.min(stake.normal, stake.free - 1), plan = planFor(budget);
+    if (plan.pairs > 0 && plan.netPerPair >= stake.bigNet && stake.big > stake.normal) {
+      const pB = planFor(Math.min(stake.big, stake.free - 1));
+      if (pB.pairs > 0 && pB.netPerPair >= stake.bigNet) { plan = pB; budget = Math.min(stake.big, stake.free - 1); }
+    }
     if (!st.internal && plan.combinedBest !== null) bestBy.set(pair.id, Math.min(bestBy.get(pair.id) ?? 9, plan.combinedBest));
     const lenientPair = !!(pair.contract_validation as { lenient?: boolean } | null)?.lenient;
     // Strict: volledig gelijke contracten, nooit met verschillende uitzonderingsregels.
@@ -403,7 +431,7 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
           `(${(plan.roi * 100).toFixed(2)}%) op ${plan.pairs} paren. Koppeling: ${track === "experimental" ? "experimenteel, ⚠ uitzonderingsregels verschillen (niet gegarandeerd)" : pair.matching_status === "approved" ? "door jou goedgekeurd" : "AI-gecontroleerd"}.`);
       }
       if (saved && saved.status !== "acted") {
-        const res = await executePaper(db, s, agent, { pair, st, plan, oppId: saved.id, track });
+        const res = await executePaper(db, s, agent, { pair, st, plan, oppId: saved.id, track, budget });
         if (res === "executed") executed++;
       }
     } else if (!old && plan.combinedBest !== null && plan.combinedBest <= rules.maxCombined + 0.02) {
@@ -420,17 +448,23 @@ async function scanOnce(db: SupabaseClient, s: S, agent: Agent): Promise<string>
 // ---------------------------------------------------------------- NEP-UITVOERING (state machine)
 
 type Track = "strict" | "experimental";
-export type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number; track: Track };
+export type ExecIn = { pair: S; st: Strategy; plan: Plan; oppId: number; track: Track; budget?: number };
 const RISK_LABEL = "EXPERIMENTEEL: uitzonderingsregels (uitstel/afgelasting) verschillen — geen gegarandeerde arbitrage";
 
 // De limieten gelden per strategie apart: experimentele groepen gebruiken nooit de ruimte van Strict (en andersom).
-async function limitsBlock(db: SupabaseClient, s: S, plan: Plan, st: Strategy, track: Track): Promise<string | null> {
+async function limitsBlock(db: SupabaseClient, s: S, plan: Plan, st: Strategy, track: Track, pairId: number | null): Promise<string | null> {
   if (track === "strict" && s.mode === "live") return "live handelen is nog niet ingebouwd";
   if (s.kill_switch) return "algemene noodstop staat aan";
   if (s.xa_kill_switch) return "noodstop cross-platform staat aan";
   const { data: open } = await db.from("pm_cross_execution").select("group_id, total_cost, total_fees")
     .eq("track", track).not("execution_status", "in", "(settled,failed,expired)");
   if ((open ?? []).length >= Number(s.xa_max_open_groups)) return `max ${s.xa_max_open_groups} open groepen bereikt`;
+  // zoals strategie 6: max 3 aankopen per markt(paar)
+  if (!st.internal) {
+    const { count } = await db.from("pm_cross_execution").select("group_id", { count: "exact", head: true })
+      .eq("cross_market_id", pairId ?? -1).not("execution_status", "in", "(failed,expired)");
+    if ((count ?? 0) >= Number(s.xa_max_fills_per_pair ?? 3)) return `al ${count} keer gekocht in deze markt (max ${s.xa_max_fills_per_pair ?? 3})`;
+  }
   const exposure = (open ?? []).reduce((a, g) => a + Number(g.total_cost ?? 0) + Number(g.total_fees ?? 0), 0);
   if (exposure + plan.totalCost + plan.totalFees > Number(s.xa_max_total_usd)) return `max totaal kapitaal ${usd(Number(s.xa_max_total_usd))} bereikt`;
   const { data: legs } = await db.from("pm_cross_trades").select("platform, stake, action").eq("status", "open").eq("track", track);
@@ -467,7 +501,7 @@ async function freshAsks(l: Leg): Promise<{ asks: Level[]; bids: Level[] }> {
 export async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: ExecIn): Promise<string> {
   const { st, plan } = x;
   const exp = x.track === "experimental";
-  const block = await limitsBlock(db, s, plan, st, x.track);
+  const block = await limitsBlock(db, s, plan, st, x.track, x.pair?.id ?? null);
   if (block) {
     await db.from("pm_cross_opportunities").update({ reasons: [`Goedgekeurd, maar niet uitgevoerd: ${block}`] }).eq("id", x.oppId);
     return block;
@@ -475,7 +509,7 @@ export async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: Ex
   const rules = rulesOf(s);
   const replan = (aAsks: Level[], bAsks: Level[]) => planPairs({
     a: aAsks, b: bAsks, feeA: st.a.fee, feeB: st.b.fee, maxCombined: rules.maxCombined, safety: Number(s.xa_safety_margin),
-    minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi, maxUsd: Number(s.xa_max_group_usd),
+    minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi, maxUsd: x.budget ?? Number(s.xa_max_group_usd),
     minOrderA: st.a.minOrder, minOrderB: st.b.minOrder, maxSlippage: rules.maxSlippage,
   });
   // 1) bevestigen zoals een echte bot: ±2,5 s later beide orderboeken opnieuw ophalen en opnieuw rekenen.
@@ -569,7 +603,7 @@ export async function executePaper(db: SupabaseClient, s: S, agent: Agent, x: Ex
   await agent.log(unhedged ? "error" : "trade", (exp ? "🧪 EXPERIMENTEEL (niet gegarandeerd) — " : "") + msg);
   await notify(db, !!s.telegram_enabled,
     (exp ? `🧪 <b>EXPERIMENTEEL</b> — uitzonderingsregels verschillen\n` : "") +
-    `🔀 <b>Strategie 5 nep-arbitrage</b>\n${esc(short(String(x.pair.pm_question ?? ""), 90))}\n` +
+    `🔀 <b>Strategie 12 nep-arbitrage</b>\n${esc(short(String(x.pair.pm_question ?? ""), 90))}\n` +
     `• ${esc(SIDE_NL(A))}: ${fa.filled} @ ${cents(fa.avg)}\n• ${esc(SIDE_NL(B))}: ${fb.filled} @ ${cents(fb.avg)}\n` +
     (note ? `${esc(note)}\n` : "") + `Kosten ${usd(totalFees)} · verwacht netto <b>${usd(expNet)}</b>`);
   return "executed";
