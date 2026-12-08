@@ -21,7 +21,7 @@ export type PfMarket = {
   result: "yes" | "no" | "tie" | null;
 };
 
-async function pfGet(path: string): Promise<unknown> {
+export async function pfGet(path: string): Promise<unknown> {
   const key = pfKey();
   if (!key) throw new Error("geen predict.fun API-sleutel (PREDICT_API_KEY)");
   const r = await fetch(`${PF}${path}`, { headers: { accept: "application/json", "x-api-key": key } });

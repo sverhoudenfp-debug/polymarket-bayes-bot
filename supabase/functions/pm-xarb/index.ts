@@ -24,6 +24,7 @@ import { jobXg15 } from "./xg15.ts";
 import { jobXl } from "./xl.ts";
 import { jobXp } from "./xp.ts";
 import { jobXo } from "./xo.ts";
+import { pfGet } from "./predictfun.ts";
 import { jobOmx } from "./omenx.ts";
 import { jobXus } from "./xus.ts";
 import { jobLad } from "./lad.ts";
@@ -50,7 +51,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -77,6 +78,14 @@ Deno.serve(async (req) => {
     else if (job === "lad") msg = await jobLad(db, s, agent);
     else if (job === "xc60probe") msg = await probeHourly();
     else if (job === "uspost") msg = await probePost(new URL(req.url).searchParams.get("m") ?? "", new URL(req.url).searchParams.get("b") ?? "{}");
+    else if (job === "pfprobe") {
+      // alleen-lezen diagnose van predict.fun (zelfde API-sleutel als strategie 10)
+      const sp = new URL(req.url).searchParams, j = await pfGet(sp.get("p") ?? "/categories?status=OPEN&first=5");
+      // deno-lint-ignore no-explicit-any
+      const list: any[] = Array.isArray((j as any)?.data) ? (j as any).data : [];
+      msg = sp.get("raw") ? JSON.stringify(j).slice(0, Number(sp.get("n") ?? 3900)) : JSON.stringify({ n: list.length, cursor: (j as any)?.cursor ?? (j as any)?.pageInfo ?? null, keys: list[0] ? Object.keys(list[0]) : [],
+        items: list.map((c) => ({ t: String(c.title ?? c.question ?? "").slice(0, 60), slug: c.slug, tags: (c.tags ?? []).map((x: { name?: string; slug?: string }) => x?.slug ?? x?.name).slice(0, 4), end: c.endsAt ?? c.endDate, pm: Array.isArray(c.polymarketConditionIds) ? c.polymarketConditionIds.length : null, mk: Array.isArray(c.markets) ? c.markets.length : null, st: c.status })) }).slice(0, 3900);
+    }
     else if (job === "usprobe") msg = (await Promise.all((new URL(req.url).searchParams.get("u") ?? "").split("||").map(async (u) => `## ${u.slice(30)}\n${(await probeGet(u, new URL(req.url).searchParams.get("f") ?? "")).slice(0, 3900 / Math.max(1, (new URL(req.url).searchParams.get("u") ?? "").split("||").length))}`))).join("\n");
     else msg = await jobXSettle(db, s, agent);
   } catch (e) {
