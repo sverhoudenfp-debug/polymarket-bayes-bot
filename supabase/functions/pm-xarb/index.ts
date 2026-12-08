@@ -31,7 +31,7 @@ import { jobLad } from "./lad.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", pfprobe: "Diagnose predict.fun (alleen-lezen)", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", pfscan: "Diagnose predict.fun markten (alleen-lezen)", pfprobe: "Diagnose predict.fun (alleen-lezen)", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" || job === "pfscan" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -85,6 +85,27 @@ Deno.serve(async (req) => {
       const list: any[] = Array.isArray((j as any)?.data) ? (j as any).data : [];
       msg = sp.get("raw") ? JSON.stringify(j).slice(0, Number(sp.get("n") ?? 3900)) : JSON.stringify({ n: list.length, cursor: (j as any)?.cursor ?? (j as any)?.pageInfo ?? null, keys: list[0] ? Object.keys(list[0]) : [],
         items: list.map((c) => ({ t: String(c.title ?? c.question ?? "").slice(0, 60), slug: c.slug, tags: (c.tags ?? []).map((x: { name?: string; slug?: string }) => x?.slug ?? x?.name).slice(0, 4), end: c.endsAt ?? c.endDate, pm: Array.isArray(c.polymarketConditionIds) ? c.polymarketConditionIds.length : null, mk: Array.isArray(c.markets) ? c.markets.length : null, st: c.status })) }).slice(0, 3900);
+    }
+    else if (job === "pfscan") {
+      // alleen-lezen: alle open predict.fun-categorieën doorlopen en samenvatten wat er buiten crypto/aandelen/sport bestaat
+      const sp = new URL(req.url).searchParams, hrs = Number(sp.get("h") ?? 48);
+      // deno-lint-ignore no-explicit-any
+      const all: any[] = []; let cursor: string | null = null;
+      for (let i = 0; i < 40; i++) {
+        // deno-lint-ignore no-explicit-any
+        const j: any = await pfGet(`/categories?status=OPEN&first=100${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`);
+        const d = Array.isArray(j?.data) ? j.data : []; all.push(...d);
+        cursor = j?.cursor ?? null; if (!cursor || !d.length) break;
+      }
+      const tagCount: Record<string, number> = {};
+      for (const c of all) for (const t of (c.tags ?? [])) { const k = String(t?.name ?? t?.slug ?? t); tagCount[k] = (tagCount[k] ?? 0) + 1; }
+      const excl = /crypto|stock|commodit|sport|soccer|football|basketball|nba|nfl|esport|tennis|baseball|hockey|mma|ufc|cricket|f1|golf/i;
+      const other = all.filter((c) => !(c.tags ?? []).some((t: { name?: string }) => excl.test(String(t?.name ?? ""))));
+      const soon = other.filter((c) => Date.parse(c.endsAt) - Date.now() < hrs * 3600_000);
+      const ex = other[0];
+      msg = JSON.stringify({ total: all.length, other: other.length, soon: soon.length, tags: Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 40),
+        soonList: soon.slice(0, 25).map((c) => ({ t: String(c.title).slice(0, 70), end: c.endsAt, mk: c.markets?.length, rp: c.resolutionProvider, tags: (c.tags ?? []).map((t: { name?: string }) => t?.name).slice(0, 3) })),
+        example: ex ? { title: ex.title, rp: ex.resolutionProvider, desc: String(ex.description ?? "").slice(0, 600), mkKeys: Object.keys(ex.markets?.[0] ?? {}), mk0: JSON.stringify(ex.markets?.[0] ?? {}).slice(0, 900) } : null }).slice(0, 6000);
     }
     else if (job === "usprobe") msg = (await Promise.all((new URL(req.url).searchParams.get("u") ?? "").split("||").map(async (u) => `## ${u.slice(30)}\n${(await probeGet(u, new URL(req.url).searchParams.get("f") ?? "")).slice(0, 3900 / Math.max(1, (new URL(req.url).searchParams.get("u") ?? "").split("||").length))}`))).join("\n");
     else msg = await jobXSettle(db, s, agent);
