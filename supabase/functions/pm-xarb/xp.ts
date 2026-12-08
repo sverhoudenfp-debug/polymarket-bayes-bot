@@ -205,7 +205,8 @@ export async function jobXp(db: SupabaseClient, s: S, agent: Agent): Promise<str
         }
         if (r.k_target === null && pf.startPrice !== null) patch.k_target = pf.startPrice;
         if (r.pm_open_price === null && now - start >= 2000 && polls % 3 === 1) { const op = await pmOpenPrice(a, start, tf); if (op) patch.pm_open_price = op; }
-        if (r.min_buffer_pct === null || r.min_buffer_pct === undefined) patch.min_buffer_pct = xpMinBuffer(s);
+        // regel vastleggen bij de ronde — alleen als er nog niets gekocht is (anders blijft de regel gelden waaronder gekocht werd)
+        if ((r.min_buffer_pct === null || r.min_buffer_pct === undefined) && !(r.fills ?? []).length) patch.min_buffer_pct = xpMinBuffer(s);
         if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xp_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
         return { a, tf, start, end, pm, pf, r };
       }));
