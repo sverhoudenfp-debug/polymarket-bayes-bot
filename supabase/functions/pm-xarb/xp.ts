@@ -75,6 +75,22 @@ export function auditXp(r: any) {
       const fee = f ? f.k_levels.reduce((a, l) => a + (takerFee(pfFee(bps), l.size, l.price) ?? 0), 0) : 0;
       return { rule: `#${m[1]} Kosten predict.fun (${bps} bps × min(P, 1−P), in aandelen → voorzichtig ÷ P)`, ok: !!f && Math.abs(fee - f.k_fees) < 0.0002, detail: `$${fee.toFixed(4)}` };
     }
+    // Tweede poging op predict.fun: kosten met de predict.fun-formule controleren (niet die van Kalshi)
+    const rm = /^#(\d+) Tweede poging: Kalshi alsnog gekocht/.exec(c.rule);
+    if (rm) {
+      const rh = fills[Number(rm[1]) - 1]?.rehedge;
+      const cs = rh ? rh.levels.reduce((a, l) => a + l.size * l.price, 0) : 0, sz = rh ? rh.levels.reduce((a, l) => a + l.size, 0) : 0;
+      const fee = rh ? rh.levels.reduce((a, l) => a + (takerFee(pfFee(bps), l.size, l.price) ?? 0), 0) : 0;
+      return { rule: c.rule.replace("Kalshi", "predict.fun"), ok: !!rh && Math.abs(sz - rh.shares) < 0.001 && Math.abs(cs - rh.cost) < 0.001 && Math.abs(fee - rh.fees) < 0.0002,
+        detail: rh ? `${rh.levels.map((l) => `${l.size}×${(l.price * 100).toFixed(1)}¢`).join(" + ")} + $${fee.toFixed(4)} kosten` : "–" };
+    }
+    // predict.fun heeft aandelen met breuken; de opgeslagen niveaus zijn op 4 decimalen afgerond → kleine marge
+    const om = /^#(\d+) Echte orderboekprijzen Kalshi/.exec(c.rule);
+    if (om) {
+      const f = fills[Number(om[1]) - 1];
+      const sz = f ? f.k_levels.reduce((a, l) => a + l.size, 0) : 0, cs = f ? f.k_levels.reduce((a, l) => a + l.size * l.price, 0) : 0;
+      return { rule: c.rule.replace("Kalshi", "predict.fun"), ok: !!f && (f.k_shares === 0 || (Math.abs(sz - f.k_shares) < 0.001 && Math.abs(cs - f.k_cost) < 0.001)), detail: c.detail.replace(/Kalshi/g, "predict.fun") };
+    }
     if (/Startprijzen veilig/.test(c.rule)) {
       const a = Number(r.pm_open_price), b = Number(r.k_target);
       return { rule: "Startprijzen (andere bron — niet beschermd, bewust zo gekozen)", ok: true, detail: a > 0 && b > 0 ? `Polymarket $${a.toFixed(2)} · predict.fun $${b.toFixed(2)} (verschil $${Math.abs(a - b).toFixed(2)})` : "predict.fun $" + (b > 0 ? b.toFixed(2) : "?") };
@@ -307,6 +323,9 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
 // ---------------------------------------------------------------- afwikkelen
 
 async function settleXp(db: SupabaseClient, agent: Agent): Promise<string> {
+  // eenmalig herstel: oudere controles rekenden de predict.fun-kosten bij een tweede poging met de Kalshi-formule
+  const { data: oldA } = await db.from("pm_xp_rounds").select("*").in("status", ["entered", "settled"]).filter("audit", "cs", JSON.stringify([{ ok: false }])).limit(40);
+  for (const r of oldA ?? []) await db.from("pm_xp_rounds").update({ audit: auditXp(r) }).eq("id", r.id);
   const open = await roundsToSettle(db, "pm_xp_rounds", "pm_market_id", 60_000);
   let n = 0;
   for (const r of open) {
