@@ -1,7 +1,7 @@
 // Strategie 10 (test): Polymarket ↔ predict.fun, en OmenX meekijken. Uitvoeren: npx tsx tests/xp.test.ts
 import assert from "node:assert/strict";
 import { parsePfRound, pfFee, pfSeries, pfToBook } from "../supabase/functions/pm-xarb/predictfun.ts";
-import { fillPnlPf, legLimit, xpCfg } from "../supabase/functions/pm-xarb/xp.ts";
+import { fillPnlPf, gapCheck, legLimit, xpCfg } from "../supabase/functions/pm-xarb/xp.ts";
 import { omxNet, parseOmxRounds } from "../supabase/functions/pm-xarb/omenx.ts";
 import { xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { type Fill, fillCost, rehedgeLimit } from "../supabase/functions/pm-xarb/xc15.ts";
@@ -74,6 +74,18 @@ t("OmenX: rondes uit hun eigen API en geschatte netto winst per paar", () => {
   assert.equal(r.up, 0.99); assert.equal(r.down, 0.01); assert.equal(r.end - r.start, 300_000);
   // 45¢ PM + 50¢ OmenX: kosten 0,45 + 0,5×1,004 = 0,952; slechtste uitbetaling 1 − 5% × 0,5 = 0,975 → +2,3¢
   assert.equal(omxNet(0.45, 0, 0.5), 0.023);
+});
+
+t("Startprijs-controle: BTC $3 verschil mag, $21,80 (zoals de verliesronde van 13:30) niet; onbekend = niet kopen", () => {
+  assert.equal(gapCheck(47500, 47503, 0.00008).ok, true);
+  const bad = gapCheck(47424.17, 47445.97, 0.00008);
+  assert.equal(bad.ok, false);
+  assert.ok(Math.abs(bad.gap! - 21.8) < 0.01);
+  assert.equal(gapCheck(null, 47500, 0.00008).ok, false);
+  // zelfde percentage bij ETH: $1.455 × 0,008% ≈ $0,12
+  assert.equal(gapCheck(1455.37, 1455.47, 0.00008).ok, true);
+  assert.equal(gapCheck(1455.37, 1455.60, 0.00008).ok, false);
+  assert.equal(xpCfg({}, 15, 100).maxGapPct, 0.00008);
 });
 
 console.log(out.join("\n"));

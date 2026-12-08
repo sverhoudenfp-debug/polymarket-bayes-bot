@@ -27,7 +27,7 @@ export default function PfView({ tf: tf0, stats: st0, rounds, cfg15, cfg5 }: { t
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo" style={{ background: "#f0b90b", color: "#111" }}>10</span>
-          <div><div className="w-title">Test · Polymarket ↔ predict.fun</div><div className="w-sub">15 en 5 min Up/Down · zelfde regels als strategie 6 · andere prijsbron · alleen nep-geld</div></div>
+          <div><div className="w-title">Test · Polymarket ↔ predict.fun</div><div className="w-sub">15 en 5 min Up/Down · regels van strategie 6 + startprijs-controle · andere prijsbron · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER · TEST</span>
@@ -37,8 +37,9 @@ export default function PfView({ tf: tf0, stats: st0, rounds, cfg15, cfg5 }: { t
       <main className="w-shell">
         <p className="muted small" style={{ margin: "0 0 10px" }}>
           Let op: <b>andere prijsbron</b>. Polymarket gebruikt Chainlink BTC/USD (60 s-gemiddelde), predict.fun Chainlink BTC/USDT (middenprijs van Binance).
-          Liggen de startprijzen uit elkaar en eindigt de koers daartussen, dan kunnen <b>beide kanten verliezen</b>. Zoals gevraagd koopt de bot toch met
-          precies de regels van strategie 6; bij elke ronde zie je of de uitslagen gelijk waren. Gelijke prijs op predict.fun = 50/50 uitbetaling.
+          Liggen de startprijzen uit elkaar en eindigt de koers daartussen, dan kunnen <b>beide kanten verliezen</b>. Daarom één extra regel bovenop
+          strategie 6: liggen de startprijzen meer dan <b>{((cfg15.maxGapPct ?? 0) * 100).toFixed(4)}%</b> uit elkaar (± ${(47500 * (cfg15.maxGapPct ?? 0)).toFixed(2)} bij BTC),
+          dan koopt de bot die hele ronde niet. Bij elke ronde zie je of de uitslagen gelijk waren. Gelijke prijs op predict.fun = 50/50 uitbetaling.
           Kosten predict.fun worden voorzichtig gerekend (ingehouden aandelen tellen als $1).
         </p>
         {!stats || !Number((stats as { rounds?: number }).rounds ?? 0) ? (
@@ -48,7 +49,7 @@ export default function PfView({ tf: tf0, stats: st0, rounds, cfg15, cfg5 }: { t
           </p>
         ) : null}
         <div className="s6-switch" role="tablist" aria-label="Venster">
-          {([[15, "15 min Up/Down", "BTC · ETH · SOL · XRP"], [5, "5 min Up/Down", "BTC · ETH · SOL · XRP"]] as const).map(([k, t, d]) => (
+          {([[15, "15 min Up/Down", "BTC · ETH · BNB"], [5, "5 min Up/Down", "BTC · ETH · BNB"]] as const).map(([k, t, d]) => (
             <button key={k} role="tab" aria-selected={tf === k} className={tf === k ? "on" : ""} onClick={() => pick(k)}>
               <span><b>{t}</b><em>{d}</em></span>
               <span className="muted small">één testsaldo</span>

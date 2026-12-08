@@ -43,11 +43,12 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
   {
     title: "Strategie 10 (test) — 15 en 5 min: Up/Down Polymarket ↔ predict.fun (alleen paper)",
-    note: "Exact de regels van strategie 6, met een eigen testsaldo. Let op: andere prijsbron dan Polymarket. Werkt pas als PREDICT_API_KEY in Supabase staat.",
+    note: "De regels van strategie 6, met een eigen testsaldo, plus één extra regel: niet kopen als de startprijzen te ver uit elkaar liggen (andere prijsbron).",
     fields: {
-      xp_enabled: { label: "Test aan", help: "BTC, ETH, SOL en XRP — rondes van 15 én 5 minuten (alleen munten die op beide platforms bestaan).", unit: "bool" },
+      xp_enabled: { label: "Test aan", help: "BTC, ETH, SOL, XRP en BNB — rondes van 15 én 5 minuten (alleen munten die op beide platforms bestaan).", unit: "bool" },
       xp_kill_switch: { label: "Noodstop Polymarket ↔ predict.fun", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
       xp_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      xp_max_gap_pct: { label: "Max verschil in startprijs", help: "Liggen de startprijzen van Polymarket en predict.fun verder uit elkaar, dan koopt de bot die hele ronde niet. Standaard 0,008% (± $3,80 bij BTC op $47.500). Geldt voor elke munt als percentage.", unit: "pct" },
       xp_5m_entry_after_sec: { label: "5 min: pas kopen na", help: "Seconden na de start. Standaard 10 s.", unit: "sec" },
       xp_5m_stop_before_end_sec: { label: "5 min: niet meer kopen in de laatste", help: "Seconden voor het einde. Standaard 60 s.", unit: "sec" },
     },

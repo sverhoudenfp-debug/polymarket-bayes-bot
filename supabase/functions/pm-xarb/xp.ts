@@ -28,8 +28,8 @@ import { planWithStake, stakeCfg, xuCfg, type XuCfg } from "./xu15.ts";
 
 const GAMMA = "https://gamma-api.polymarket.com";
 export const XP_TFS = [15, 5] as const;
-export const XP_ASSETS = ["btc", "eth", "sol", "xrp"] as const;
-const NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP" };
+export const XP_ASSETS = ["btc", "eth", "sol", "xrp", "bnb"] as const;
+const NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP", bnb: "BNB" };
 // deno-lint-ignore no-explicit-any
 type S = Record<string, any>;
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
@@ -42,11 +42,34 @@ const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone
 export const POLL_MS = 1000, PF_EVERY = 2, PF_MAX_AGE_MS = 2600, CONFIRM_WINDOW_MS = 3000, MIN_USD = 1;
 
 /** Regels van strategie 6 met meegroeiende inzet op het eigen saldo; 5 min: start na 10 s, stop 1 min voor het einde. */
+/** Extra regel (gevraagd door de gebruiker, 8-12-2026): liggen de startprijzen verder uit elkaar dan dit deel van de prijs,
+ * dan koopt de bot die hele ronde niet. 0,008% ≈ $3,80 bij BTC op $47.500. */
+export const XP_MAX_GAP_DEFAULT = 0.00008;
+export const xpMaxGap = (s: S) => { const v = Number(s.xp_max_gap_pct ?? XP_MAX_GAP_DEFAULT); return Number.isFinite(v) && v >= 0 ? v : XP_MAX_GAP_DEFAULT; };
+
+/** Mag deze ronde handelen? Beide startprijzen moeten bekend zijn en dicht genoeg bij elkaar liggen. */
+export function gapCheck(S: number | null, T: number | null, maxGapPct: number): { ok: boolean; gap: number | null; pct: number | null; why: string } {
+  if (!S || !T || !(S > 0) || !(T > 0)) return { ok: false, gap: null, pct: null, why: "wacht op de startprijs van beide platforms" };
+  const gap = Math.abs(S - T), pct = gap / S;
+  const ok = pct <= maxGapPct + 1e-12;
+  return { ok, gap, pct, why: ok ? "" : `startprijzen liggen $${gap < 1 ? gap.toFixed(4) : gap.toFixed(2)} (${(pct * 100).toFixed(4)}%) uit elkaar — max ${(maxGapPct * 100).toFixed(4)}%: deze ronde niet kopen` };
+}
+
+/** Polymarket-startprijs ("price to beat") zoals de website die toont (15 en 5 min). */
+async function pmOpenPrice(asset: string, startMs: number, tf: number): Promise<number | null> {
+  try {
+    const u = `https://polymarket.com/api/crypto/crypto-price?symbol=${asset.toUpperCase()}&eventStartTime=${iso(startMs)}&variant=${tf === 5 ? "fiveminute" : "fifteen"}&endDate=${iso(startMs + tf * 60_000)}`;
+    const j = await (await fetch(u, { headers: { accept: "application/json" } })).json();
+    const v = Number(j?.openPrice);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch { return null; }
+}
+
 export function xpCfg(s: S, tf: number, balance: number): XuCfg {
-  const c = stakeCfg(xuCfg(s), s, balance);
+  const c = { ...stakeCfg(xuCfg(s), s, balance), maxGapPct: xpMaxGap(s) };
   return tf === 5
-    ? { ...c, maxGapPct: 0, entryAfter: Number(s.xp_5m_entry_after_sec ?? 10) * 1000, stopBefore: Number(s.xp_5m_stop_before_end_sec ?? 60) * 1000 }
-    : { ...c, maxGapPct: 0 };
+    ? { ...c, entryAfter: Number(s.xp_5m_entry_after_sec ?? 10) * 1000, stopBefore: Number(s.xp_5m_stop_before_end_sec ?? 60) * 1000 }
+    : c;
 }
 
 /** Hoogste prijs voor de predict.fun-kant zodat het paar ≤ koopgrens blijft en na alle kosten + marge niet verliest. */
@@ -92,8 +115,10 @@ export function auditXp(r: any) {
       return { rule: c.rule.replace("Kalshi", "predict.fun"), ok: !!f && (f.k_shares === 0 || (Math.abs(sz - f.k_shares) < 0.001 && Math.abs(cs - f.k_cost) < 0.001)), detail: c.detail.replace(/Kalshi/g, "predict.fun") };
     }
     if (/Startprijzen veilig/.test(c.rule)) {
-      const a = Number(r.pm_open_price), b = Number(r.k_target);
-      return { rule: "Startprijzen (andere bron — niet beschermd, bewust zo gekozen)", ok: true, detail: a > 0 && b > 0 ? `Polymarket $${a.toFixed(2)} · predict.fun $${b.toFixed(2)} (verschil $${Math.abs(a - b).toFixed(2)})` : "predict.fun $" + (b > 0 ? b.toFixed(2) : "?") };
+      const g = gapCheck(r.pm_open_price === null ? null : Number(r.pm_open_price), r.k_target === null ? null : Number(r.k_target), Number(r.max_gap_pct ?? XP_MAX_GAP_DEFAULT));
+      const n = c.rule.split(" ")[0];
+      return { rule: `${n} Startprijzen dicht genoeg bij elkaar (max ${(Number(r.max_gap_pct ?? XP_MAX_GAP_DEFAULT) * 100).toFixed(4)}%)`, ok: r.max_gap_pct === null || r.max_gap_pct === undefined ? true : g.ok,
+        detail: g.gap === null ? "startprijs onbekend (trade van vóór deze regel)" : `Polymarket $${Number(r.pm_open_price).toFixed(2)} · predict.fun $${Number(r.k_target).toFixed(2)} → verschil $${g.gap.toFixed(2)} (${((g.pct ?? 0) * 100).toFixed(4)}%)${r.max_gap_pct === null || r.max_gap_pct === undefined ? " — trade van vóór deze regel" : ""}` };
     }
     return {
       ...c,
@@ -147,6 +172,8 @@ export async function jobXp(db: SupabaseClient, s: S, agent: Agent): Promise<str
           Object.assign(patch, { pm_market_id: pm.id, pm_slug: pm.slug, pm_fee_rate: pm.rate, k_ticker: pf.id, k_fee_multiplier: pf.feeBps, k_delay_ms: pf.delayMs, k_open: iso(pf.start), k_close: iso(pf.end), status: "watching", note: null });
         }
         if (r.k_target === null && pf.startPrice !== null) patch.k_target = pf.startPrice;
+        if (r.pm_open_price === null && now - start >= 2000 && polls % 3 === 1) { const op = await pmOpenPrice(a, start, tf); if (op) patch.pm_open_price = op; }
+        if (r.max_gap_pct === null) patch.max_gap_pct = xpMaxGap(s);
         if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xp_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
         return { a, tf, start, end, pm, pf, r };
       }));
@@ -200,6 +227,12 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
   if (!canTrade || pm.fee.kind === "unknown" || !kfee || !up || !dn || !lk) {
     if (canTrade && (pm.fee.kind === "unknown" || !kfee)) patch.note = "kostenschema van een platform onbekend — niet handelen";
     if (Object.keys(patch).length && patch.note !== r.note) await db.from("pm_xp_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
+  // startprijzen te ver uit elkaar (of nog onbekend) → deze ronde niet kopen
+  const g = gapCheck(r.pm_open_price === null ? null : Number(r.pm_open_price), r.k_target === null ? null : Number(r.k_target), c.maxGapPct);
+  if (!g.ok) {
+    if (g.why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: g.why, updated_at: iso() }).eq("id", r.id);
     return null;
   }
   const spent = fills.reduce((s2, f) => s2 + fillCost(f), 0);

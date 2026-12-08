@@ -42,8 +42,8 @@ const VEN = {
   ll: { n: "9", pm: "Polymarket", short: "PM", t: "pm_xl", assets: ["btc", "eth"] as A[], accent: "#9b8cff", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
     k: "Limitless", ks: "L", kLink: () => "https://limitless.exchange/", gap: false, kTarget: "Startprijs Limitless (Chainlink)", kYes: "UP", kNo: "DOWN" },
   // strategie 10 (test): predict.fun — andere bron (Chainlink BTC/USDT, Binance)
-  pf: { n: "10", pm: "Polymarket", short: "PM", t: "pm_xp", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#f0b90b", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
-    k: "predict.fun", ks: "P", kLink: () => "https://predict.fun/", gap: false, kTarget: "Startprijs predict.fun (Binance via Chainlink)", kYes: "UP", kNo: "DOWN" },
+  pf: { n: "10", pm: "Polymarket", short: "PM", t: "pm_xp", assets: ["btc", "eth", "bnb"] as A[], accent: "#f0b90b", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
+    k: "predict.fun", ks: "P", kLink: () => "https://predict.fun/", gap: true, kTarget: "Startprijs predict.fun (Binance via Chainlink)", kYes: "UP", kNo: "DOWN" },
   // strategie 11 (test): OmenX (kant A, Up/Down) ↔ Kalshi (kant B, Ja/Nee) — andere bron (Chainlink vs CF Benchmarks)
   ox: { n: "11", pm: "OmenX", short: "OmenX", t: "pm_xo", assets: ["btc", "eth", "sol"] as A[], accent: "#4f8cff",
     link: (r: XRound) => `https://www.omenx.com/trade?series=${r.asset}-15m&side=yes`,
@@ -285,7 +285,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   const t = ticks[ticks.length - 1];
   const start = r ? Date.parse(r.start_ts) : Math.floor(now / (cfg.winMs ?? W15)) * (cfg.winMs ?? W15);
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
-  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
+  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : venue === "pf" ? Math.abs(gapPct) <= cfg.maxGapPct + 1e-12 : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
     <div className="w-card live">
       <div className="lr-head">
@@ -317,7 +317,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
               <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ ${kYN(V, "no")} ${V.k}` : `▼ DOWN ${V.short} + ▲ ${kYN(V, "yes")} ${V.k}`}</span></div>
               <div className="t-ask num">{ct(sum)}</div>
               <div className="t-lbl">{ct(pmP)} + {ct(kP)} · grens ≤ {ct(cfg.maxCombined)}</div>
-              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? "⛔ startprijzen ongunstig voor deze combinatie" : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
+              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? (venue === "pf" ? "⛔ startprijzen te ver uit elkaar — deze ronde niet kopen" : "⛔ startprijzen ongunstig voor deze combinatie") : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
             </div>
           );
         })}

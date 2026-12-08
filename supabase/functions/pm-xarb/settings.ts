@@ -70,6 +70,7 @@ export const FIELDS: Record<string, Field> = {
   xo_kill_switch: { type: "bool" },
   xo_bankroll: { type: "num", min: 10, max: 1000000 },
   xp_enabled: { type: "bool" },
+  xp_max_gap_pct: { type: "num", min: 0, max: 0.005 },
   xp_kill_switch: { type: "bool" },
   xp_bankroll: { type: "num", min: 10, max: 1000000 },
   xp_5m_entry_after_sec: { type: "int", min: 0, max: 120 },
