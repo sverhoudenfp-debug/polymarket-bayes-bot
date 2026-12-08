@@ -102,7 +102,7 @@ export default function Command({ stats: s0, cfg, initialRounds, initialSettled 
           <span className="cx-clock">{clock}</span>
           <Link href="/limitless" className="cx-btn">Test: Limitless</Link>
           <Link href="/predictfun" className="cx-btn">Test: predict.fun</Link>
-          <Link href="/omenx" className="cx-btn">OmenX</Link>
+          <Link href="/omenxkalshi" className="cx-btn">OmenX ↔ Kalshi</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>

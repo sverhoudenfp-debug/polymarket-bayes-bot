@@ -16,6 +16,9 @@ export type FeeModel =
   // predict.fun (dev.predict.fun/trading/fees): fee = rateBps/10000 × min(p, 1 − p) × aandelen, bij KOPEN ingehouden in aandelen
   // (fee / p aandelen minder). Voorzichtig gewaardeerd: elk ingehouden aandeel telt als $1 → per aandeel rate × min(p, 1 − p) / p.
   | { kind: "predict"; rateBps: number }
+  // OmenX (eigen API: takerFee 0,004 en winningCommissionRate 0,05): 0,4% van het orderbedrag + 5% van de winst als je wint.
+  // Voorzichtig bij kopen: de 5% wordt meteen gerekend (alsof deze kant wint); verliest deze kant, dan komt die bij de uitslag terug.
+  | { kind: "omenx"; taker: number; win: number }
   | { kind: "unknown"; reason: string };
 
 /** Afronden op hele centen, "round half to even" (bankiersafronding), zoals Polymarket US. */
@@ -53,6 +56,8 @@ export function takerFee(model: FeeModel, shares: number, price: number): number
       return Math.round(model.theta * shares * price * (1 - price) * 1e8) / 1e8;
     case "predict":
       return r5(shares * (model.rateBps / 10000) * Math.min(price, 1 - price) / price);
+    case "omenx":
+      return r5(shares * (model.taker * price + model.win * (1 - price)));
   }
 }
 
@@ -65,6 +70,7 @@ export function unitFee(model: FeeModel, price: number): number | null {
     case "kalshi": return model.multiplier * model.rate * price * (1 - price);
     case "pmus": return model.theta * price * (1 - price);
     case "predict": return (model.rateBps / 10000) * Math.min(price, 1 - price) / price;
+    case "omenx": return model.taker * price + model.win * (1 - price);
   }
 }
 

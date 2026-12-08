@@ -1,8 +1,6 @@
-// OmenX — ALLEEN MEEKIJKEN (geen strategie, geen aankopen).
-// OmenX kopieert de Polymarket-rondes (zelfde naam, zelfde Chainlink-regels) als hefboomproduct. Er is geen openbaar
-// orderboek: de site toont een eigen prijs voor Up en Down (samen 1,00). Deze taak slaat elke ±2 s die prijzen op naast de
-// echte verkoopprijzen op Polymarket (en de laatst bekende van predict.fun), zodat je kunt zien of er echt gaten zijn.
-// Kosten OmenX (eigen API): 0,4% van het orderbedrag + 5% van de winst bij winnen. Ingeschat in "netto paar" (zie onder).
+// OmenX — koppeling (orderboek, kosten, uitslag) voor strategie 11 (OmenX ↔ Kalshi), plus het oude meekijken (jobOmx, niet meer ingepland).
+// OmenX kopieert de Polymarket-rondes (zelfde naam, zelfde Chainlink-regels) als hefboomproduct met een eigen orderboek (CLOB).
+// Kosten OmenX (eigen API): 0,4% van het orderbedrag + 5% van de winst bij winnen.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { loadPm, pmBooks, type PmM } from "./xl.ts";
 import { type Level, takerFee } from "./xmath.ts";
@@ -93,4 +91,58 @@ export async function jobOmx(db: SupabaseClient): Promise<string> {
     await sleep(Math.max(200, 2000 - (Date.now() - now)));
   }
   return `OmenX meekijken: ${polls} rondes bekeken, ${rows} prijsregels opgeslagen${err ? ` · laatste fout: ${err}` : ""}.`;
+}
+
+// ---------------------------------------------------------------- voor strategie 11 (OmenX ↔ Kalshi)
+
+/** Kosten van OmenX zoals hun eigen API ze geeft (queryDetail: takerFee 0,004 en winningCommissionRate 0,05). */
+export const omxFee = (taker = OMX_TAKER, win = OMX_WIN_COMMISSION) => ({ kind: "omenx" as const, taker, win });
+
+export type OmxBook = { up: { asks: Level[]; bids: Level[] }; down: { asks: Level[]; bids: Level[] }; fetchedAt: number };
+
+/** Eén orderboek (in de Up/JA-weergave): Up kopen = Up-aanbod; Down kopen = 1 − Up-bod (zelfde aantal). */
+// deno-lint-ignore no-explicit-any
+export function omxToBook(j: any, now = Date.now()): OmxBook {
+  const d = j?.data ?? j;
+  const lv = (a: unknown): Level[] => (Array.isArray(a) ? a : [])
+    // deno-lint-ignore no-explicit-any
+    .map((x: any) => ({ price: Number(x?.price), size: Number(x?.size ?? x?.amount) }))
+    .filter((l) => Number.isFinite(l.price) && Number.isFinite(l.size) && l.size > 0 && l.price > 0 && l.price < 1);
+  const view = String(d?.viewOutcomeSide ?? "YES").toUpperCase();
+  let asks = lv(d?.asks).sort((a, b) => a.price - b.price), bids = lv(d?.bids).sort((a, b) => b.price - a.price);
+  const flip = (l: Level) => ({ price: r4(1 - l.price), size: l.size });
+  if (view === "NO") { const a2 = bids.map(flip).sort((a, b) => a.price - b.price), b2 = asks.map(flip).sort((a, b) => b.price - a.price); asks = a2; bids = b2; }
+  return {
+    up: { asks, bids },
+    down: { asks: bids.map(flip).sort((a, b) => a.price - b.price), bids: asks.map(flip).sort((a, b) => b.price - a.price) },
+    fetchedAt: now,
+  };
+}
+
+export async function omxBook(marketId: string): Promise<OmxBook> {
+  const r = await fetch(`${OMX}/market/queryBook?market=${encodeURIComponent(marketId)}&view_outcome_side=YES`, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`OmenX-orderboek ${r.status}`);
+  const j = await r.json();
+  if (j?.code !== 0) throw new Error(`OmenX-orderboek: ${j?.msg ?? "fout"}`);
+  return omxToBook(j);
+}
+
+/** Kun je nu nieuwe posities openen? (OmenX zet een markt op "alleen sluiten" als de kansen te scheef staan.) */
+export async function omxCanOpen(marketId: string): Promise<{ ok: boolean; reason: string | null; taker: number; win: number }> {
+  const r = await fetch(`${OMX}/market/querySnapshot?market=${encodeURIComponent(marketId)}&view_outcome_side=YES`, { headers: { accept: "application/json" } });
+  if (!r.ok) return { ok: false, reason: `OmenX ${r.status}`, taker: OMX_TAKER, win: OMX_WIN_COMMISSION };
+  const d = (await r.json())?.data ?? {};
+  const mode = String(d?.statePublic?.tradeMode ?? ""), life = String(d?.statePublic?.marketLifecycle ?? "");
+  const taker = Number(d?.feePublic?.takerBaseBps) / 10000, win = Number(d?.feePublic?.winningCommissionRate);
+  const ok = life === "TRADING" && mode !== "CLOSE_ONLY" && mode !== "HALTED";
+  return { ok, reason: ok ? null : (d?.statePublic?.tradeModeReasonText ?? `OmenX: ${mode || life}`), taker: Number.isFinite(taker) && taker > 0 ? taker : OMX_TAKER, win: Number.isFinite(win) && win >= 0 ? win : OMX_WIN_COMMISSION };
+}
+
+/** Uitslag van een OmenX-ronde: "up", "down" of nog niet bekend. */
+export async function omxResult(eventId: string): Promise<{ result: "up" | "down" | null; open: number | null; final: number | null }> {
+  const r = await fetch(`${OMX}/event/crypto/rounds/settlement?eventId=${encodeURIComponent(eventId)}`, { headers: { accept: "application/json" } });
+  if (!r.ok) return { result: null, open: null, final: null };
+  const d = (await r.json())?.data ?? {};
+  const res = String(d.result ?? "").toUpperCase();
+  return { result: res === "UP" ? "up" : res === "DOWN" ? "down" : null, open: Number(d.openPrice) || null, final: Number(d.finalPrice) || null };
 }

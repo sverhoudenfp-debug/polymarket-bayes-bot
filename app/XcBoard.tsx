@@ -28,7 +28,7 @@ const AS: Record<A, { n: string; full: string; icon: string; c: string }> = {
 type Lv = { price: number; size: number };
 type Check = { rule: string; ok: boolean; detail: string };
 type Combo = "pm_up_k_no" | "pm_down_k_yes";
-export type Venue = "pm" | "us" | "gm" | "ll" | "pf";
+export type Venue = "pm" | "us" | "gm" | "ll" | "pf" | "ox";
 const usLink = (r: XRound) => `https://polymarket.us/event/${String(r.pm_slug ?? "").replace(/^cpc[a-z]*-/, "")}`;
 // k = het tweede platform: Kalshi (4 en 6) of Gemini (8). gap = andere prijsbron → startprijs-controle tonen.
 const VEN = {
@@ -44,6 +44,10 @@ const VEN = {
   // strategie 10 (test): predict.fun — andere bron (Chainlink BTC/USDT, Binance)
   pf: { n: "10", pm: "Polymarket", short: "PM", t: "pm_xp", assets: ["btc", "eth", "sol", "xrp"] as A[], accent: "#f0b90b", link: (r: XRound) => `https://polymarket.com/event/${r.pm_slug}`,
     k: "predict.fun", ks: "P", kLink: () => "https://predict.fun/", gap: false, kTarget: "Startprijs predict.fun (Binance via Chainlink)", kYes: "UP", kNo: "DOWN" },
+  // strategie 11 (test): OmenX (kant A, Up/Down) ↔ Kalshi (kant B, Ja/Nee) — andere bron (Chainlink vs CF Benchmarks)
+  ox: { n: "11", pm: "OmenX", short: "OmenX", t: "pm_xo", assets: ["btc", "eth", "sol"] as A[], accent: "#4f8cff",
+    link: (r: XRound) => `https://www.omenx.com/trade?series=${r.asset}-15m&side=yes`,
+    k: "Kalshi", ks: "K", kLink: (a: A) => `https://kalshi.com/markets/kx${a}15m`, gap: true, kTarget: "Doelprijs Kalshi (CF Benchmarks)" },
 };
 const kYN = (V: (typeof VEN)[Venue], x: string | null | undefined) => { const v = String(x ?? "").toLowerCase(); return "kYes" in V && v === "yes" ? V.kYes : "kNo" in V && v === "no" ? V.kNo : v.toUpperCase(); };
 type Fill = {
@@ -281,7 +285,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   const t = ticks[ticks.length - 1];
   const start = r ? Date.parse(r.start_ts) : Math.floor(now / (cfg.winMs ?? W15)) * (cfg.winMs ?? W15);
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
-  const comboOk = (c: Combo) => !V.gap || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
+  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
     <div className="w-card live">
       <div className="lr-head">
@@ -289,7 +293,7 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
           <span className="a-icon" style={{ background: AS[a].c }}>{AS[a].icon}</span>
           <div>
             <div className="lr-title">{AS[a].full} <span className="muted">15 min · {V.pm} ↔ {V.k}</span></div>
-            <div className="lr-sub">{r?.pm_slug ? <a href={V.link(r)} target="_blank" rel="noreferrer">{V.pm} ↗</a> : "–"} · {r?.k_ticker ? <a href={V.kLink(a)} target="_blank" rel="noreferrer">{V.k} ↗</a> : "–"} · {venue !== "pm" ? `kosten Θ ${N(r?.pm_fee_rate)}` : `PM-kosten ${Math.round(N(r?.pm_fee_rate) * 100)}%`}</div>
+            <div className="lr-sub">{r?.pm_slug ? <a href={V.link(r)} target="_blank" rel="noreferrer">{V.pm} ↗</a> : "–"} · {r?.k_ticker ? <a href={V.kLink(a)} target="_blank" rel="noreferrer">{V.k} ↗</a> : "–"} · {venue === "ox" ? "OmenX-kosten 0,4% + 5% van de winst" : venue !== "pm" ? `kosten Θ ${N(r?.pm_fee_rate)}` : `PM-kosten ${Math.round(N(r?.pm_fee_rate) * 100)}%`}</div>
           </div>
         </div>
         <div className="lr-stat"><b className={`num ${cls(stat?.pnl)}`}>{usd(N(stat?.pnl), true)}</b><span className="muted small">{stat?.traded ?? 0} trades</span></div>

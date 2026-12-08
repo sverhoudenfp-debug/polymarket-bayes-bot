@@ -131,7 +131,7 @@ export async function loadUs(asset: string, startMs: number, theta: number, tf =
   return { slug, event, fee: { kind: "pmus", theta }, theta, minOrder: 1 };
 }
 
-async function loadK(db: SupabaseClient, asset: string, endMs: number): Promise<KMarket | null> {
+export async function loadK(db: SupabaseClient, asset: string, endMs: number): Promise<KMarket | null> {
   const r = await fetch(`${K}/markets?event_ticker=${kalshiEvent(asset, endMs)}`, { headers: { accept: "application/json" } });
   if (!r.ok) throw new Error(`Kalshi ${r.status}`);
   const m = (await r.json())?.markets?.[0];

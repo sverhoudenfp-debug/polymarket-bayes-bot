@@ -33,6 +33,15 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 11 (test) — 15 min: Up/Down OmenX ↔ Kalshi (alleen paper)",
+    note: "Exact de regels van strategie 6, met een eigen testsaldo. Let op: andere prijsbron (OmenX = Chainlink, Kalshi = CF Benchmarks).",
+    fields: {
+      xo_enabled: { label: "Test aan", help: "BTC, ETH en SOL — rondes van 15 minuten (Kalshi heeft geen 5 min).", unit: "bool" },
+      xo_kill_switch: { label: "Noodstop OmenX ↔ Kalshi", help: "Aan = geen nieuwe aankopen (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xo_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+    },
+  },
+  {
     title: "Strategie 10 (test) — 15 en 5 min: Up/Down Polymarket ↔ predict.fun (alleen paper)",
     note: "Exact de regels van strategie 6, met een eigen testsaldo. Let op: andere prijsbron dan Polymarket. Werkt pas als PREDICT_API_KEY in Supabase staat.",
     fields: {
@@ -144,7 +153,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));
