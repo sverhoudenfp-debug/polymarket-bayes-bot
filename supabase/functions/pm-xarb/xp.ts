@@ -42,12 +42,33 @@ const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("nl-NL", { timeZone
 export const POLL_MS = 1000, PF_EVERY = 2, PF_MAX_AGE_MS = 2600, CONFIRM_WINDOW_MS = 3000, MIN_USD = 1;
 
 /** Regels van strategie 6 met meegroeiende inzet op het eigen saldo; 5 min: start na 10 s, stop 1 min voor het einde. */
-/** Extra regel (gevraagd door de gebruiker, 8-12-2026): liggen de startprijzen verder uit elkaar dan dit deel van de prijs,
- * dan koopt de bot die hele ronde niet. 0,008% ≈ $3,80 bij BTC op $47.500. */
+/** Eerdere versie van de startprijs-regel (8-12-2026, 15:47–17:00): alleen een "allebei verlies"-gebied > 0,008% blokkeren.
+ * Blijft alleen bestaan om oudere trades eerlijk te controleren. */
 export const XP_MAX_GAP_DEFAULT = 0.00008;
 export const xpMaxGap = (s: S) => { const v = Number(s.xp_max_gap_pct ?? XP_MAX_GAP_DEFAULT); return Number.isFinite(v) && v >= 0 ? v : XP_MAX_GAP_DEFAULT; };
 
-/** Mag deze ronde handelen? Beide startprijzen moeten bekend zijn en dicht genoeg bij elkaar liggen. */
+/**
+ * Startprijs-regel (8-12-2026, 17:00): een combinatie mag alleen als de startprijzen minstens `minBuffer` (deel van de prijs)
+ * in het VOORDEEL van die combinatie uit elkaar liggen. Dat gat is de buffer tegen het schommelen van het verschil tussen
+ * de twee prijsbronnen tijdens de ronde.
+ *   - UP Polymarket + DOWN predict.fun: buffer = (predict.fun-start − Polymarket-start) ÷ Polymarket-start
+ *   - DOWN Polymarket + UP predict.fun: buffer = (Polymarket-start − predict.fun-start) ÷ Polymarket-start
+ * Een negatieve buffer betekent een "allebei verlies"-gebied: die combinatie mag dus nooit (bij minBuffer ≥ 0).
+ * Liggen de startprijzen te dicht bij elkaar, dan heeft geen van beide genoeg buffer en slaat de bot de ronde over.
+ */
+export const XP_MIN_BUFFER_DEFAULT = 0.0002;
+export const xpMinBuffer = (s: S) => { const v = Number(s.xp_min_buffer_pct ?? XP_MIN_BUFFER_DEFAULT); return Number.isFinite(v) && v >= -0.005 && v <= 0.005 ? v : XP_MIN_BUFFER_DEFAULT; };
+export type BufferCheck = { ok: boolean; buffer: number | null; bufferUsd: number | null; needUsd: number | null; why: string };
+export function bufferCheck(combo: Combo, S: number | null, T: number | null, minBuffer: number): BufferCheck {
+  if (!S || !T || !(S > 0) || !(T > 0)) return { ok: false, buffer: null, bufferUsd: null, needUsd: null, why: "wacht op de startprijs van beide platforms" };
+  const bufferUsd = combo === "pm_up_k_no" ? T - S : S - T, buffer = bufferUsd / S, needUsd = minBuffer * S;
+  const ok = buffer >= minBuffer - 1e-12;
+  const d = (x: number) => `$${Math.abs(x) < 1 ? Math.abs(x).toFixed(4) : Math.abs(x).toFixed(2)}`;
+  return { ok, buffer, bufferUsd, needUsd, why: ok ? "" : bufferUsd < 0 ? `kan aan beide kanten verliezen (${d(bufferUsd)} verlies-gebied)` : `buffer ${d(bufferUsd)} < nodig ${d(needUsd)}` };
+}
+export const COMBO_PF: Record<Combo, string> = { pm_up_k_no: "UP PM + DOWN predict.fun", pm_down_k_yes: "DOWN PM + UP predict.fun" };
+
+/** Mag deze ronde handelen? (eerste versie, alleen nog voor tests/oude rondes) */
 export function gapCheck(S: number | null, T: number | null, maxGapPct: number): { ok: boolean; gap: number | null; pct: number | null; why: string } {
   if (!S || !T || !(S > 0) || !(T > 0)) return { ok: false, gap: null, pct: null, why: "wacht op de startprijs van beide platforms" };
   const gap = Math.abs(S - T), pct = gap / S;
@@ -65,8 +86,9 @@ async function pmOpenPrice(asset: string, startMs: number, tf: number): Promise<
   } catch { return null; }
 }
 
-export function xpCfg(s: S, tf: number, balance: number): XuCfg {
-  const c = { ...stakeCfg(xuCfg(s), s, balance), maxGapPct: xpMaxGap(s) };
+export type XpCfg = XuCfg & { minBuffer: number };
+export function xpCfg(s: S, tf: number, balance: number): XpCfg {
+  const c: XpCfg = { ...stakeCfg(xuCfg(s), s, balance), maxGapPct: xpMaxGap(s), minBuffer: xpMinBuffer(s) };
   return tf === 5
     ? { ...c, entryAfter: Number(s.xp_5m_entry_after_sec ?? 10) * 1000, stopBefore: Number(s.xp_5m_stop_before_end_sec ?? 60) * 1000 }
     : c;
@@ -116,12 +138,19 @@ export function auditXp(r: any) {
     }
     if (/Startprijzen veilig/.test(c.rule)) {
       const n = c.rule.split(" ")[0], f = fills[Number(n.slice(1)) - 1];
-      const mx = r.max_gap_pct === null || r.max_gap_pct === undefined ? null : Number(r.max_gap_pct);
       const S = r.pm_open_price === null ? null : Number(r.pm_open_price), T = r.k_target === null ? null : Number(r.k_target);
-      if (mx === null || !f) return { rule: `${n} Startprijzen (trade van vóór de startprijs-regel)`, ok: true, detail: S && T ? `Polymarket $${S.toFixed(2)} · predict.fun $${T.toFixed(2)}` : "startprijs onbekend" };
-      const a = comboAllowed(f.combo, S, T, mx);
-      return { rule: `${n} Startprijzen: geen "allebei verlies"-gebied groter dan ${(mx * 100).toFixed(4)}%`, ok: a.ok,
-        detail: a.zone === null ? "startprijs onbekend" : `Polymarket $${S!.toFixed(2)} · predict.fun $${T!.toFixed(2)} → verlies-gebied voor deze combinatie $${a.zone.toFixed(2)}${a.zone === 0 ? " (geen — eindigt de koers ertussen, dan win je juist aan beide kanten)" : ""}` };
+      const mb = r.min_buffer_pct === null || r.min_buffer_pct === undefined ? null : Number(r.min_buffer_pct);
+      const mx = r.max_gap_pct === null || r.max_gap_pct === undefined ? null : Number(r.max_gap_pct);
+      const prices = S && T ? `Polymarket $${S.toFixed(2)} · predict.fun $${T.toFixed(2)}` : "startprijs onbekend";
+      if (!f || (mb === null && mx === null)) return { rule: `${n} Startprijzen (trade van vóór de startprijs-regel)`, ok: true, detail: prices };
+      if (mb !== null) {
+        const b = bufferCheck(f.combo, S, T, mb);
+        return { rule: `${n} Startprijzen: buffer in ons voordeel ≥ ${(mb * 100).toFixed(4)}%`, ok: b.ok,
+          detail: b.bufferUsd === null ? "startprijs onbekend" : `${prices} → buffer ${b.bufferUsd >= 0 ? "" : "−"}$${Math.abs(b.bufferUsd).toFixed(2)} (${((b.buffer ?? 0) * 100).toFixed(4)}%), nodig $${(b.needUsd ?? 0).toFixed(2)}` };
+      }
+      const a = comboAllowed(f.combo, S, T, mx!);
+      return { rule: `${n} Startprijzen: geen "allebei verlies"-gebied groter dan ${(mx! * 100).toFixed(4)}% (eerdere regel)`, ok: a.ok,
+        detail: a.zone === null ? "startprijs onbekend" : `${prices} → verlies-gebied voor deze combinatie $${a.zone.toFixed(2)}` };
     }
     return {
       ...c,
@@ -176,7 +205,7 @@ export async function jobXp(db: SupabaseClient, s: S, agent: Agent): Promise<str
         }
         if (r.k_target === null && pf.startPrice !== null) patch.k_target = pf.startPrice;
         if (r.pm_open_price === null && now - start >= 2000 && polls % 3 === 1) { const op = await pmOpenPrice(a, start, tf); if (op) patch.pm_open_price = op; }
-        if (r.max_gap_pct === null) patch.max_gap_pct = xpMaxGap(s);
+        if (r.min_buffer_pct === null || r.min_buffer_pct === undefined) patch.min_buffer_pct = xpMinBuffer(s);
         if (Object.keys(patch).length) { patch.updated_at = iso(); await db.from("pm_xp_rounds").update(patch).eq("id", r.id); r = { ...r, ...patch }; }
         return { a, tf, start, end, pm, pf, r };
       }));
@@ -214,7 +243,7 @@ const planMin = (pmAsks: Level[], kAsks: Level[], pm: PmM, kfee: FeeModel, c: Xu
 };
 
 // deno-lint-ignore no-explicit-any
-async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf: number, pm: PmM, pf: PfMarket, r: any, pb: Map<string, PBook>, lk: KBook | null, now: number, start: number, end: number, cash: { free: number }): Promise<string | null> {
+async function tickXp(db: SupabaseClient, agent: Agent, c: XpCfg, a: string, tf: number, pm: PmM, pf: PfMarket, r: any, pb: Map<string, PBook>, lk: KBook | null, now: number, start: number, end: number, cash: { free: number }): Promise<string | null> {
   const up = pb.get(pm.up), dn = pb.get(pm.down);
   const best = (l?: Level[]) => l?.[0]?.price ?? null;
   const c1 = best(up?.asks) !== null && best(lk?.noAsks) !== null ? r4(best(up?.asks)! + best(lk?.noAsks)!) : null;
@@ -239,9 +268,15 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
     if (why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: why, updated_at: iso() }).eq("id", r.id);
     return null;
   }
-  // per combinatie: alleen blokkeren als die combinatie in het gat tussen de startprijzen aan BEIDE kanten verliest
-  const allowed = (combo: Combo) => comboAllowed(combo, S0, T0, c.maxGapPct);
+  // per combinatie: alleen kopen met genoeg buffer in het voordeel van die combinatie (de regel die bij deze ronde is vastgelegd)
+  const minBuf = r.min_buffer_pct === null || r.min_buffer_pct === undefined ? c.minBuffer : Number(r.min_buffer_pct);
+  const allowed = (combo: Combo) => bufferCheck(combo, S0, T0, minBuf);
   const blocked = (["pm_up_k_no", "pm_down_k_yes"] as Combo[]).filter((x) => !allowed(x).ok);
+  if (blocked.length === 2) {
+    const why = `beide combinaties overgeslagen — startprijzen liggen te dicht bij elkaar ($${Math.abs(T0 - S0).toFixed(2)}, nodig ≥ $${(minBuf * S0).toFixed(2)} buffer)`;
+    if (why !== r.note || Object.keys(patch).length) await db.from("pm_xp_rounds").update({ ...patch, note: why, updated_at: iso() }).eq("id", r.id);
+    return null;
+  }
   const spent = fills.reduce((s2, f) => s2 + fillCost(f), 0);
   if (Math.min(Math.max(c.maxUsd, c.bigMaxUsd) - spent, cash.free - 1) < 2) {
     if (cash.free < c.maxUsd) patch.note = `testsaldo te laag ($${cash.free.toFixed(2)} vrij)`;
@@ -260,7 +295,7 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
   if (!cands.length) {
     const lo = bestSeen.length ? Math.min(...bestSeen) : null;
     patch.note = (lo === null ? "geen aanbod" : `beste paar nu ${(lo * 100).toFixed(1)}¢ — na kosten nog geen ${(c.minNet * 100).toFixed(1)}¢ winst per paar`)
-      + (blocked.length === 2 ? "" : blocked.length ? ` · ${blocked[0] === "pm_up_k_no" ? "UP PM + DOWN predict.fun" : "DOWN PM + UP predict.fun"} geblokkeerd (startprijzen $${Math.abs(S0 - T0).toFixed(2)} uit elkaar, verlies-gebied)` : "");
+      + (blocked.length ? ` · ${COMBO_PF[blocked[0]]} overgeslagen (${allowed(blocked[0]).why})` : "");
     if (patch.note !== r.note || Object.keys(patch).length > 1) await db.from("pm_xp_rounds").update({ ...patch, updated_at: iso() }).eq("id", r.id);
     return null;
   }
@@ -346,7 +381,7 @@ async function tickXp(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, tf:
     simultaneous: true, pm_delay_ms: pmArr,
     combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
-    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: allowed(pick.combo).zone ?? 0, big_stake: pick.big || undefined,
+    book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: Math.max(0, -(allowed(pick.combo).bufferUsd ?? 0)), big_stake: pick.big || undefined,
   };
   f.net_expected = r4(f.pairs - fillCost(f));
   const all = [...fills, f];

@@ -3,6 +3,7 @@
 // UP/DOWN tegenover JA/NEE op het tweede platform, zelfde munt en zelfde 15 minuten.
 // Alleen-lezen weergave; ververst zichzelf (live prijzen elke seconde, geschiedenis ±8 s).
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PF_BUFFER_DEFAULT, pfBuffer } from "./strategies";
 import Hero from "./Hero";
 import LiveChart from "./LiveChart";
 import { useNewEvents } from "./Toasts";
@@ -55,7 +56,7 @@ type Fill = {
   k_shares: number; k_avg: number; k_cost: number; k_fees: number; k_levels: Lv[]; unwind_shares: number; unwind_proceeds: number; unwind_fees: number;
   combined: number; net_expected: number; k_delay_ms: number; simultaneous?: boolean; k_unwind_shares?: number; k_unwind_proceeds?: number;
 };
-export type XRound = { tf?: number;
+export type XRound = { tf?: number; min_buffer_pct?: number | null; max_gap_pct?: number | null;
   id: number; asset: A; start_ts: string; end_ts: string; pm_slug: string | null; pm_fee_rate: number | null; pm_open_price: number | null;
   k_ticker: string | null; k_target: number | null; status: string; fills: Fill[]; pairs: number | null; invested: number | null; fees: number | null;
   net_expected: number | null; best_combined_seen: number | null; pm_winner: string | null; k_result: string | null; mismatch: boolean | null;
@@ -67,7 +68,7 @@ export type XcStats = {
   wins: number; losses: number; pnl: number; expected_open: number; invested_settled: number; fees_paid: number; pairs: number; avg_all_in: number | null;
   best_combined: number | null; compared: number; mismatches: number; mismatches_traded: number;
 };
-export type XcCfg = { maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string; winMs?: number;
+export type XcCfg = { minBufferPct?: number; maxCombined: number; minNet: number; safety: number; maxUsd: number; maxGapPct: number; entryAfter: number; stopBefore: number; enabled: boolean; resetAt: string; winMs?: number;
   /** meegroeiende inzet (strategie 6 · 15 min): percentage van het saldo */
   stake?: { pct: number; bigPct: number } };
 
@@ -285,7 +286,8 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
   const t = ticks[ticks.length - 1];
   const start = r ? Date.parse(r.start_ts) : Math.floor(now / (cfg.winMs ?? W15)) * (cfg.winMs ?? W15);
   const gapPct = r?.pm_open_price && r.k_target ? ((Number(r.k_target) - Number(r.pm_open_price)) / Number(r.pm_open_price)) : null;
-  const comboOk = (c: Combo) => !V.gap || venue === "ox" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
+  const mbuf = r?.min_buffer_pct ?? cfg.minBufferPct ?? PF_BUFFER_DEFAULT;
+  const comboOk = (c: Combo) => venue === "pf" ? (r?.pm_open_price && r?.k_target ? pfBuffer(c, r.pm_open_price, r.k_target, mbuf).ok : null) : !V.gap || venue === "ox" || gapPct === null ? null : c === "pm_up_k_no" ? -gapPct <= cfg.maxGapPct + 1e-12 : gapPct <= cfg.maxGapPct + 1e-12;
   return (
     <div className="w-card live">
       <div className="lr-head">
@@ -317,14 +319,14 @@ function Detail({ V, venue, a, r, ticks, cfg, now, stat }: { V: (typeof VEN)[Ven
               <div className="t-top"><span className="t-side">{c === "pm_up_k_no" ? `▲ UP ${V.short} + ▼ ${kYN(V, "no")} ${V.k}` : `▼ DOWN ${V.short} + ▲ ${kYN(V, "yes")} ${V.k}`}</span></div>
               <div className="t-ask num">{ct(sum)}</div>
               <div className="t-lbl">{ct(pmP)} + {ct(kP)} · grens ≤ {ct(cfg.maxCombined)}</div>
-              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? "⛔ startprijzen ongunstig voor deze combinatie (kan aan beide kanten verliezen)" : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
+              <div className={`t-badge ${inside ? "" : "tgt"}`}>{allowed === false ? (venue === "pf" ? "⛔ overgeslagen: te weinig buffer tussen de startprijzen" : "⛔ startprijzen ongunstig voor deze combinatie (kan aan beide kanten verliezen)") : inside ? "✓ binnen de grens — bot rekent kosten na" : sum ? `nog ${((Number(sum) - cfg.maxCombined) * 100).toFixed(1)}¢ te duur` : "wacht op prijzen"}</div>
             </div>
           );
         })}
       </div>
 
       {venue === "pf" || venue === "ll" || venue === "ox"
-        ? <StartGap r={r} pmName={V.pm} kn={V.k} cfg={cfg} rule={venue === "pf"} />
+        ? <StartGap r={r} pmName={V.pm} kn={V.k} minBuffer={venue === "pf" ? mbuf : null} />
         : <SpotChart ticks={ticks} start={start} cfg={cfg} r={r} a={a} pmName={V.pm} kn={V.k} cfFirst={venue === "gm"} />}
       <Chart blk={venue === "pf" ? (["pm_up_k_no", "pm_down_k_yes"] as Combo[]).filter((c) => comboOk(c) === false) : []} pmName={V.pm} kn={V.k} ky={kYN(V, "yes")} kno={kYN(V, "no")} ticks={ticks} start={start} cfg={cfg} now={now} fills={r?.fills ?? []} a={a} />
       <PlatformChart ticks={ticks} start={start} cfg={cfg} a={a} pmName={V.pm} kn={V.k} ky={kYN(V, "yes")} kno={kYN(V, "no")} short={V.short} fills={r?.fills ?? []} />
@@ -349,29 +351,33 @@ const fmtUsd = (v: number) => v >= 1000 ? `$${v.toLocaleString("en-US", { minimu
  * Platforms met een andere prijsbron (geen live koers beschikbaar): de twee startprijzen naast elkaar, hoe groot het gat is,
  * en welke combinatie in dat gat aan beide kanten zou verliezen (bij strategie 10 wordt die geblokkeerd).
  */
-function StartGap({ r, pmName, kn, cfg, rule }: { r?: XRound; pmName: string; kn: string; cfg: XcCfg; rule: boolean }) {
+function StartGap({ r, pmName, kn, minBuffer }: { r?: XRound; pmName: string; kn: string; minBuffer: number | null }) {
   const S = r?.pm_open_price ? Number(r.pm_open_price) : null, T = r?.k_target ? Number(r.k_target) : null;
   const gap = S && T ? T - S : null, pct = gap !== null && S ? (gap / S) * 100 : null;
-  const lose = gap === null || gap === 0 ? null : gap > 0 ? `DOWN ${pmName} + UP ${kn}` : `UP ${pmName} + DOWN ${kn}`;
-  const win = gap === null || gap === 0 ? null : gap > 0 ? `UP ${pmName} + DOWN ${kn}` : `DOWN ${pmName} + UP ${kn}`;
-  const blocked = rule && gap !== null && S !== null && Math.abs(gap) > (cfg.maxGapPct ?? 0) * S + 1e-12;
+  const upName = `UP ${pmName} + DOWN ${kn}`, dnName = `DOWN ${pmName} + UP ${kn}`;
+  const lose = gap === null || gap === 0 ? null : gap > 0 ? dnName : upName;
+  const win = gap === null || gap === 0 ? null : gap > 0 ? upName : dnName;
   const lo = S !== null && T !== null ? Math.min(S, T) : null, hi = S !== null && T !== null ? Math.max(S, T) : null;
+  const need = minBuffer !== null && S ? minBuffer * S : null;
+  const bU = minBuffer !== null && S && T ? pfBuffer("pm_up_k_no", S, T, minBuffer) : null, bD = minBuffer !== null && S && T ? pfBuffer("pm_down_k_yes", S, T, minBuffer) : null;
+  const okName = bU?.ok ? upName : bD?.ok ? dnName : null;
   return (
     <div className="sg">
       <div className="sg-h"><b>Startprijzen</b> <span className="muted">· {pmName} en {kn} gebruiken een andere prijsbron</span></div>
       <div className="sg-row">
         <div><span className="muted small">{pmName}</span><b className="num">{S === null ? "–" : fmtUsd(S)}</b></div>
         <div><span className="muted small">{kn}</span><b className="num">{T === null ? "–" : fmtUsd(T)}</b></div>
-        <div><span className="muted small">verschil</span><b className={`num ${blocked ? "neg" : gap !== null ? "pos" : ""}`}>{gap === null ? "–" : `${gap >= 0 ? "+" : "−"}${fmtUsd(Math.abs(gap))} (${Math.abs(pct!).toFixed(4)}%)`}</b></div>
+        <div><span className="muted small">verschil{need !== null ? ` (nodig ≥ ${fmtUsd(need)})` : ""}</span><b className={`num ${minBuffer !== null ? (okName ? "pos" : "neg") : ""}`}>{gap === null ? "–" : `${gap >= 0 ? "+" : "−"}${fmtUsd(Math.abs(gap))} (${Math.abs(pct!).toFixed(4)}%)`}</b></div>
       </div>
       {lo !== null && hi !== null && gap !== 0 ? (
         <div className="sg-bar" aria-hidden><i className="sg-l" /><i className="sg-gap" /><i className="sg-r" /><em className="sg-a">{fmtUsd(lo)}</em><em className="sg-b">{fmtUsd(hi)}</em></div>
       ) : null}
       <p className="small">
         {gap === null ? "Wacht op de startprijs van beide platforms — tot die er zijn koopt de bot niets."
-          : gap === 0 ? "Startprijzen gelijk: geen gat, beide combinaties zijn veilig."
-            : <>Eindigt de koers tussen deze twee prijzen, dan verliest <b className="neg">{lose}</b> aan beide kanten en wint <b className="pos">{win}</b> juist aan beide kanten.
-              {rule ? (blocked ? <> Het gat is groter dan {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}%, dus <b className="neg">{lose}</b> is deze ronde geblokkeerd.</> : <> Het gat is klein genoeg ({"≤"} {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}%): beide combinaties mogen.</>) : null}</>}
+          : <>{gap !== 0 ? <>Eindigt de koers tussen deze twee prijzen, dan verliest <b className="neg">{lose}</b> aan beide kanten en wint <b className="pos">{win}</b> juist aan beide kanten. </> : null}
+            {minBuffer !== null ? (okName
+              ? <>Buffer voor <b className="pos">{okName}</b>: {fmtUsd(Math.abs(gap))} — genoeg (nodig ≥ {fmtUsd(need!)}), dus die mag. De andere combinatie wordt overgeslagen.</>
+              : <>Het verschil is kleiner dan de nodige buffer van {fmtUsd(need!)}: <b className="neg">beide combinaties overgeslagen</b>. De prijzen liggen ongewoon dicht bij elkaar; dan kan het verschil tijdens de ronde terugspringen.</>) : null}</>}
       </p>
     </div>
   );

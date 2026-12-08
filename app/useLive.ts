@@ -14,7 +14,7 @@ async function get<T>(path: string): Promise<T | null> {
 
 export type A = "btc" | "eth" | "sol" | "xrp" | "bnb";
 export type LFill = { at: string; pairs: number; combined: number; net_expected: number; pm_side?: string; k_side?: string };
-export type LRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; invested: number | null; note: string | null; fills: LFill[] | null; start_ts: string; pm_open_price?: number | null; k_target?: number | null; max_gap_pct?: number | null };
+export type LRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; invested: number | null; note: string | null; fills: LFill[] | null; start_ts: string; pm_open_price?: number | null; k_target?: number | null; max_gap_pct?: number | null; min_buffer_pct?: number | null };
 export type LTick = { id: number; round_id: number; ts: string; t: number; pm_up_ask: number | null; pm_down_ask: number | null; k_yes_ask: number | null; k_no_ask: number | null; c_up_no: number | null; c_down_yes: number | null };
 export type LiveState = { start: number; win: number; rounds: LRound[]; ticks: Record<number, LTick[]>; last: number; rev: number; blocked: Record<number, string[]> };
 
@@ -25,28 +25,28 @@ export const bestOf = (t?: LTick | null) => {
 };
 
 /**
- * Strategie 10: welke combinatie mag de bot NIET kopen? Een combinatie die in het gat tussen de twee startprijzen aan beide kanten
- * verliest, wordt geblokkeerd als dat gat groter is dan max_gap_pct. Zolang een startprijs onbekend is, koopt de bot niets.
+ * Strategie 10: welke combinatie mag de bot NIET kopen? Een combinatie mag alleen met genoeg buffer in haar voordeel
+ * (min_buffer_pct van de ronde, anders de instelling). Zolang een startprijs onbekend is, koopt de bot niets.
  */
-export function blockedCombos(r: LRound, fallbackMax: number): string[] {
+export function blockedCombos(r: LRound, fallbackBuffer: number): string[] {
   const S = Number(r.pm_open_price), T = Number(r.k_target);
   if (!(S > 0) || !(T > 0)) return ["c_up_no", "c_down_yes"];
-  const mx = Number(r.max_gap_pct ?? fallbackMax);
+  const mb = r.min_buffer_pct === null || r.min_buffer_pct === undefined ? fallbackBuffer : Number(r.min_buffer_pct);
   const out: string[] = [];
-  if (Math.max(0, S - T) > mx * S + 1e-12) out.push("c_up_no");
-  if (Math.max(0, T - S) > mx * S + 1e-12) out.push("c_down_yes");
+  if ((T - S) / S < mb - 1e-12) out.push("c_up_no");
+  if ((S - T) / S < mb - 1e-12) out.push("c_down_yes");
   return out;
 }
 
-export function useLive(opt: { table?: string; tf?: number; gapRule?: boolean; maxGap?: number } = {}): LiveState {
-  const table = opt.table ?? "pm_xu15", tf = opt.tf ?? 15, win = tf * 60_000, gapRule = !!opt.gapRule, maxGap = opt.maxGap ?? 0.00008;
+export function useLive(opt: { table?: string; tf?: number; gapRule?: boolean; minBuffer?: number } = {}): LiveState {
+  const table = opt.table ?? "pm_xu15", tf = opt.tf ?? 15, win = tf * 60_000, gapRule = !!opt.gapRule, minBuffer = opt.minBuffer ?? 0.0002;
   const [st, setSt] = useState<LiveState>({ start: 0, win, rounds: [], ticks: {}, last: 0, rev: 0, blocked: {} });
   const ref = useRef({ start: 0, lastId: 0, ticks: {} as Record<number, LTick[]>, ids: "" });
   useEffect(() => {
     let stop = false;
     ref.current = { start: 0, lastId: 0, ticks: {}, ids: "" };
     const tfQ = table === "pm_xp" ? `&tf=eq.${tf}` : "";
-    const extra = gapRule ? ",pm_open_price,k_target,max_gap_pct" : "";
+    const extra = gapRule ? ",pm_open_price,k_target,max_gap_pct,min_buffer_pct" : "";
     const loop = async () => {
       while (!stop) {
         if (typeof document !== "undefined" && document.hidden) { await new Promise((r) => setTimeout(r, 1000)); continue; }
@@ -76,7 +76,7 @@ export function useLive(opt: { table?: string; tf?: number; gapRule?: boolean; m
           if (gapRule) {
             ticks = {};
             for (const r of rs) {
-              const b = blockedCombos(r, maxGap);
+              const b = blockedCombos(r, minBuffer);
               blocked[r.id] = b;
               const src = m.ticks[r.id] ?? [];
               ticks[r.id] = b.length ? src.map((t) => ({ ...t, c_up_no: b.includes("c_up_no") ? null : t.c_up_no, c_down_yes: b.includes("c_down_yes") ? null : t.c_down_yes })) : src;
@@ -89,6 +89,6 @@ export function useLive(opt: { table?: string; tf?: number; gapRule?: boolean; m
     };
     loop();
     return () => { stop = true; };
-  }, [table, tf, win, gapRule, maxGap]);
+  }, [table, tf, win, gapRule, minBuffer]);
   return st;
 }

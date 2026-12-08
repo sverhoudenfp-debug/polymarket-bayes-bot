@@ -1,7 +1,8 @@
 // Strategie 10 (test): Polymarket ↔ predict.fun, en OmenX meekijken. Uitvoeren: npx tsx tests/xp.test.ts
 import assert from "node:assert/strict";
 import { parsePfRound, pfFee, pfSeries, pfToBook } from "../supabase/functions/pm-xarb/predictfun.ts";
-import { fillPnlPf, gapCheck, legLimit, xpCfg } from "../supabase/functions/pm-xarb/xp.ts";
+import { auditXp, bufferCheck, fillPnlPf, gapCheck, legLimit, xpCfg } from "../supabase/functions/pm-xarb/xp.ts";
+import { pfBuffer } from "../app/strategies.ts";
 import { omxNet, parseOmxRounds } from "../supabase/functions/pm-xarb/omenx.ts";
 import { xuCfg } from "../supabase/functions/pm-xarb/xu15.ts";
 import { comboAllowed, type Fill, fillCost, rehedgeLimit } from "../supabase/functions/pm-xarb/xc15.ts";
@@ -99,6 +100,60 @@ t("Per combinatie: predict.fun $24,59 hoger → DOWN PM + UP predict.fun geblokk
   assert.equal(comboAllowed("pm_down_k_yes", T, S, mx).ok, true);
   // klein verschil ($3) → beide mogen
   assert.equal(comboAllowed("pm_down_k_yes", 47500, 47503, mx).ok, true);
+});
+
+t("Buffer-regel: predict.fun $30 hoger → UP PM + DOWN P mag, DOWN PM + UP P nooit", () => {
+  const S = 47000, T = 47030, mb = 0.0002; // nodig ≥ $9,40
+  const u = bufferCheck("pm_up_k_no", S, T, mb), d = bufferCheck("pm_down_k_yes", S, T, mb);
+  assert.equal(u.ok, true); assert.ok(Math.abs(u.bufferUsd! - 30) < 1e-9); assert.ok(Math.abs(u.needUsd! - 9.4) < 1e-9);
+  assert.equal(d.ok, false); assert.match(d.why, /beide kanten/);
+});
+
+t("Buffer-regel: startprijzen bijna gelijk ($2) → beide combinaties overgeslagen (het risicovolle geval)", () => {
+  const S = 47000, T = 47002, mb = 0.0002;
+  assert.equal(bufferCheck("pm_up_k_no", S, T, mb).ok, false);
+  assert.equal(bufferCheck("pm_down_k_yes", S, T, mb).ok, false);
+  assert.match(bufferCheck("pm_up_k_no", S, T, mb).why, /buffer \$2\.00 < nodig \$9\.40/);
+  // precies op de grens mag
+  assert.equal(bufferCheck("pm_up_k_no", 47000, 47009.4, mb).ok, true);
+  // onbekende startprijs → niet kopen
+  assert.equal(bufferCheck("pm_up_k_no", null, 47000, mb).ok, false);
+});
+
+t("Buffer-regel: zelfde percentage voor ETH en BNB; omgekeerd verschil draait het om", () => {
+  assert.equal(bufferCheck("pm_up_k_no", 1434, 1434.75, 0.0002).ok, true);   // $0,75 ≥ $0,29
+  assert.equal(bufferCheck("pm_up_k_no", 1434, 1434.2, 0.0002).ok, false);   // $0,20 < $0,29
+  assert.equal(bufferCheck("pm_up_k_no", 443.8, 444.02, 0.0002).ok, true);   // BNB $0,22 ≥ $0,09
+  assert.equal(bufferCheck("pm_down_k_yes", 47030, 47000, 0.0002).ok, true);
+  assert.equal(bufferCheck("pm_up_k_no", 47030, 47000, 0.0002).ok, false);
+});
+
+t("Dashboard rekent precies hetzelfde als de bot", () => {
+  for (const [S, T] of [[47000, 47030], [47000, 47002], [47030, 47000], [1434, 1434.2], [443.8, 444.02]] as [number, number][]) {
+    for (const c of ["pm_up_k_no", "pm_down_k_yes"] as const) assert.equal(pfBuffer(c, S, T, 0.0002).ok, bufferCheck(c, S, T, 0.0002).ok, `${c} ${S}/${T}`);
+  }
+});
+
+t("Instelling: standaard 0,02%; onzin-waarde valt terug op standaard", () => {
+  assert.equal(xpCfg({}, 5, 100).minBuffer, 0.0002);
+  assert.equal(xpCfg({ xp_min_buffer_pct: 0.0003 }, 15, 100).minBuffer, 0.0003);
+  assert.equal(xpCfg({ xp_min_buffer_pct: 7 }, 15, 100).minBuffer, 0.0002);
+});
+
+t("Controle per trade: buffer-regel groen bij genoeg buffer, rood als er toch zonder buffer gekocht zou zijn", () => {
+  const f = { at: "2026-12-08T16:00:30Z", combo: "pm_up_k_no", pm_side: "up", k_side: "no", pairs: 10, pairs_first: 10, rehedge: null,
+    pm_shares: 10, pm_avg: 0.4, pm_cost: 4, pm_fees: 0.024, pm_levels: [{ price: 0.4, size: 10 }],
+    k_shares: 10, k_avg: 0.5, k_cost: 5, k_fees: 0.2, k_levels: [{ price: 0.5, size: 10 }],
+    unwind_shares: 0, unwind_proceeds: 0, unwind_fees: 0, k_unwind_shares: 0, k_unwind_proceeds: 0, k_unwind_fees: 0,
+    simultaneous: true, pm_delay_ms: 20, k_delay_ms: 390, combined: 0.9, net_expected: 0.776, gap_zone: 0,
+    limits: { max_combined: 0.97, min_net: 0.005, safety: 0.005 }, book_pm: [], book_k: [] } as unknown as Fill;
+  const base = { fills: [f], pm_open_price: 47000, k_target: 47030, min_buffer_pct: 0.0002, start_ts: "2026-12-08T16:00:00Z", end_ts: "2026-12-08T16:05:00Z", k_open: "2026-12-08T16:00:00Z", k_close: "2026-12-08T16:05:00Z", tf: 5, k_fee_multiplier: 200, pm_fee_rate: 0.01 };
+  const rule = (r: Record<string, unknown>) => auditXp(r).find((c) => /Startprijzen/.test(c.rule))!;
+  assert.equal(rule(base).ok, true);
+  assert.match(rule(base).rule, /buffer/);
+  assert.equal(rule({ ...base, k_target: 47002 }).ok, false);
+  // trades van vóór elke regel blijven groen (eerlijk: toen bestond de regel nog niet)
+  assert.equal(rule({ ...base, min_buffer_pct: null, max_gap_pct: null }).ok, true);
 });
 
 console.log(out.join("\n"));

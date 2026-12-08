@@ -30,7 +30,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ s
   };
   const off6 = s.xu15_enabled === false || !!s.xu15_kill_switch || !!s.kill_switch;
   const off10 = s.xp_enabled === false || !!s.xp_kill_switch || !!s.kill_switch;
-  const cfg10 = { ...base, maxGapPct: Number(s.xp_max_gap_pct ?? 0.00008), enabled: !off10, resetAt: resetXp };
+  const cfg10 = { ...base, maxGapPct: Number(s.xp_max_gap_pct ?? 0.00008), minBufferPct: Number(s.xp_min_buffer_pct ?? 0.0002), enabled: !off10, resetAt: resetXp };
   const data: Record<"6" | "10", SData> = {
     "6": { stats: xu[0] ?? null, initialRounds: xuRounds, initialSettled: xuSettled, cfg: { ...base, maxGapPct: 0, enabled: !off6, resetAt: resetXu } },
     "10": {

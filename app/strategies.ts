@@ -47,3 +47,17 @@ export const S10: Prof = {
 };
 
 export const PROFS = { "6": S6, "10": S10 } as const;
+
+/**
+ * Strategie 10 — startprijs-regel met buffer (zelfde rekensom als de bot):
+ * buffer = hoeveel de startprijzen in het voordeel van een combinatie uit elkaar liggen (deel van de prijs).
+ * UP Polymarket + DOWN predict.fun → (predict.fun − Polymarket) ÷ Polymarket; DOWN + UP → andersom.
+ */
+export type PfCombo = "pm_up_k_no" | "pm_down_k_yes";
+export function pfBuffer(combo: PfCombo, S: number | null | undefined, T: number | null | undefined, minBuffer: number) {
+  const s = Number(S), t = Number(T);
+  if (!(s > 0) || !(t > 0)) return { ok: false, usd: null as number | null, pct: null as number | null, need: null as number | null };
+  const usd = combo === "pm_up_k_no" ? t - s : s - t;
+  return { ok: usd / s >= minBuffer - 1e-12, usd, pct: usd / s, need: minBuffer * s };
+}
+export const PF_BUFFER_DEFAULT = 0.0002;

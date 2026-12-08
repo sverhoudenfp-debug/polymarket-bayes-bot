@@ -7,7 +7,7 @@ import { PnlChart } from "./Hero";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
 import Agent from "./Agent";
 import { type A, bestOf, useLive } from "./useLive";
-import { COIN_INFO as COIN, PROFS, type Prof } from "./strategies";
+import { COIN_INFO as COIN, PF_BUFFER_DEFAULT, PROFS, type Prof } from "./strategies";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -158,7 +158,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
               <b><Count v={stake.big} fmt={(x) => usd(x)} /></b><em>bij een grote kans</em>
             </div>
           ) : null}
-          {P.gapRule ? <p className="cx-rule">Extra regel: liggen de startprijzen meer dan {((cfg.maxGapPct ?? 0) * 100).toFixed(4)}% uit elkaar (± ${(47500 * (cfg.maxGapPct ?? 0)).toFixed(2)} bij BTC), dan koopt de bot de combinatie niet die daardoor aan beide kanten kan verliezen.</p> : null}
+          {P.gapRule ? <p className="cx-rule">Extra regel: de bot koopt een combinatie alleen als de startprijzen minstens {((cfg.minBufferPct ?? PF_BUFFER_DEFAULT) * 100).toFixed(2)}% in haar voordeel uit elkaar liggen (± ${(47500 * (cfg.minBufferPct ?? PF_BUFFER_DEFAULT)).toFixed(2)} bij BTC). Liggen ze ongewoon dicht bij elkaar, dan slaat hij de ronde over.</p> : null}
         </div>
         <div className="cx-hero-r"><PnlChart pts={pts} accent={P.accent} start={bank} /></div>
       </section>
@@ -259,7 +259,8 @@ function Kpis({ s, settled, now, prof }: { s: XcStats; settled: SRow[]; now: num
 const STAGES = ["Zoeken", "Gat", "Check", "Koop"];
 
 function LiveRound({ cfg, prof, tf }: { cfg: XcCfg; prof: Prof; tf: number }) {
-  const live = useLive({ table: prof.table, tf, gapRule: prof.gapRule, maxGap: cfg.maxGapPct });
+  const minBuf = cfg.minBufferPct ?? PF_BUFFER_DEFAULT;
+  const live = useLive({ table: prof.table, tf, gapRule: prof.gapRule, minBuffer: minBuf });
   const now = useNow(1000);
   const W = tf * 60_000;
   const start = live.start || (now ? Math.floor(now / W) * W : 0), left = start + W - now;
@@ -289,10 +290,10 @@ function LiveRound({ cfg, prof, tf }: { cfg: XcCfg; prof: Prof; tf: number }) {
               <div className="cx-pod-v"><b>{ct(last)}</b><span>goedkoopste paar nu</span></div>
               <Spark pts={series} line={cfg.maxCombined} color={COIN[a].c} start={start} win={W} />
               {prof.gapRule ? (
-                <div className={`cx-gap ${blk.length === 2 ? "wait" : blk.length ? "blk" : "ok"}`}>
-                  {blk.length === 2 ? "wacht op beide startprijzen" : <>
-                    <span>startprijzen {gap === null ? "–" : `${gap >= 0 ? "+" : "−"}$${Math.abs(gap) < 1 ? Math.abs(gap).toFixed(4) : Math.abs(gap).toFixed(2)}`}</span>
-                    <b>{blk.length ? `⛔ ${blk[0] === "c_up_no" ? "UP PM + DOWN P" : "DOWN PM + UP P"} geblokkeerd` : "✓ beide combinaties mogen"}</b>
+                <div className={`cx-gap ${gap === null ? "wait" : blk.length === 2 ? "blk" : "ok"}`}>
+                  {gap === null ? "wacht op beide startprijzen" : <>
+                    <span>buffer {`${gap >= 0 ? "+" : "−"}$${Math.abs(gap) < 1 ? Math.abs(gap).toFixed(4) : Math.abs(gap).toFixed(2)}`} · nodig ${(minBuf * Number(r!.pm_open_price)) < 1 ? (minBuf * Number(r!.pm_open_price)).toFixed(4) : (minBuf * Number(r!.pm_open_price)).toFixed(2)}</span>
+                    <b>{blk.length === 2 ? "⛔ te dicht bij elkaar · ronde overgeslagen" : blk.length ? `✓ alleen ${blk[0] === "c_up_no" ? "DOWN PM + UP P" : "UP PM + DOWN P"}` : "✓ beide combinaties mogen"}</b>
                   </>}
                 </div>
               ) : null}
