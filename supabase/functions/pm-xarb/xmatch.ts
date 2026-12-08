@@ -110,11 +110,28 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
 
   let combos = 0, typeRej = 0, dateRej = 0, wordRej = 0, numRej = 0;
   const best = new Map<string, { ticker: string; score: number; title: string; end: string }[]>();
-  for (let i = 0; i < items.length; i += 100) {
-    const chunk = items.slice(i, i + 100).map((x) => ({ id: x.m.id, q: x.pt.join(" | "), end: x.m.end_date }));
-    const { data, error } = await db.rpc("pm_kalshi_match", { items: chunk, max_hours: 96, per: 30 });
-    if (error) throw new Error(`zoekindex: ${error.message}`);
-    for (const r of (data ?? []) as { pm_id: string; ticker: string; title: string | null; yes_sub_title: string | null; search_text: string | null; end_ts: string }[]) {
+  // Kleine stukjes: één brede zoekvraag mag niet de hele ronde laten mislukken (database-tijdslimiet).
+  let idxFail = 0;
+  const hits: unknown[] = [];
+  const t0 = Date.now();
+  for (let i = 0; i < items.length; i += 20) {
+    if (Date.now() - t0 > 25_000) { idxFail += items.length - i; break; }
+    const chunk = items.slice(i, i + 20).map((x) => ({ id: x.m.id, q: x.pt.join(" | "), end: x.m.end_date }));
+    let { data, error } = await db.rpc("pm_kalshi_match", { items: chunk, max_hours: 96, per: 30 });
+    if (error) {
+      // nog één keer per markt proberen; markten die dan nog te traag zijn worden deze ronde overgeslagen
+      data = [];
+      for (const one of chunk) {
+        if (Date.now() - t0 > 25_000) { idxFail++; continue; }
+        const r1 = await db.rpc("pm_kalshi_match", { items: [one], max_hours: 96, per: 30 });
+        if (r1.error) idxFail++; else (data as unknown[]).push(...(r1.data ?? []));
+      }
+    }
+    hits.push(...(data ?? []));
+  }
+  if (idxFail && !hits.length) throw new Error(`zoekindex: ${idxFail} zoekvragen te traag`);
+  {
+    for (const r of hits as { pm_id: string; ticker: string; title: string | null; yes_sub_title: string | null; search_text: string | null; end_ts: string }[]) {
       combos++;
       const x = byId.get(r.pm_id);
       if (!x) continue;
@@ -163,7 +180,7 @@ export async function findCandidates(db: SupabaseClient, s: S, agent: Agent, st:
   }
   Object.assign(st, { combos, pre_type: typeRej, pre_date: dateRej, pre_words: wordRej, pre_number: numRej, candidates_new: added });
   if (added) await agent.log("xarb", `Voorselectie: ${combos} combinaties bekeken, ${added} nieuwe kandidaten (afgevallen: ${typeRej} andere marktsoort, ${dateRej} andere dag, ${wordRej + numRej} andere woorden/bedragen)`);
-  return `voorselectie: ${pm.length} PM × ${count} Kalshi, ${combos} combinaties → ${added} nieuwe kandidaten`;
+  return `voorselectie: ${pm.length} PM × ${count} Kalshi, ${combos} combinaties → ${added} nieuwe kandidaten${idxFail ? ` (${idxFail} markten overgeslagen: zoekvraag te traag)` : ""}`;
 }
 
 // ---------------------------------------------------------------- hulpjes voor de wachtrij
