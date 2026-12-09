@@ -130,3 +130,13 @@ export async function probeLive(pfIds: string[], pmTokens: string[]): Promise<st
   pf.close(); pm.close();
   return JSON.stringify(out);
 }
+
+// ---------------------------------------------------------------- live ranglijst voor het dashboard
+
+export type BoardRow = { id: number; q: string; end: string; best: number | null; side: string; net: number | null; k?: string };
+/** Eén rij per strategie met ALLE gevolgde markten, goedkoopste paar bovenaan (hooguit elke 2 s geschreven). */
+// deno-lint-ignore no-explicit-any
+export async function writeBoard(db: any, strategy: number, rows: BoardRow[], meta: Record<string, unknown> = {}) {
+  const sorted = [...rows].sort((a, b) => (a.best ?? 9) - (b.best ?? 9));
+  await db.from("pm_live_board").upsert({ strategy, rows: sorted, meta, updated_at: new Date().toISOString() });
+}

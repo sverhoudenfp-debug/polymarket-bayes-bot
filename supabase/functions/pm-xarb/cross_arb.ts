@@ -7,6 +7,7 @@ import type { Budget } from "./ai.ts";
 import { Agent, short } from "./agent.ts";
 import { esc, lastNotifyError, notify } from "./notify.ts";
 import { gammaGet, normalizeMarket, parseArr, resolvedOf } from "./polymarket.ts";
+import { type BoardRow, writeBoard } from "./live.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsByTicker, kalshiMarketsPage, kalshiRow, kalshiSeries, KBook, seriesOf } from "./kalshi.ts";
 import { decide, FeeModel, Level, Plan, planPairs, Rules, simulateIOC, simulateSell } from "./xmath.ts";
 import { isBlockedText, runMatching, SPORT_TYPES } from "./xmatch.ts";
@@ -181,7 +182,7 @@ type QuickLeg = { platform: "polymarket" | "kalshi"; id: string; side: "yes" | "
 let QUICK: { key: string; a: QuickLeg; b: QuickLeg }[] = [];
 
 /**
- * Strategie 5: elke minuut één volledige scan (alles opslaan, beslissen, uitvoeren), en daartussen ±elke 2 s een snelle
+ * Strategie 12: elke minuut één volledige scan (alles opslaan, beslissen, uitvoeren), en daartussen elke seconde een snelle
  * prijscontrole van alle gevolgde paren. Komt een paar onder de grens, dan meteen een volledige scan (die opnieuw
  * controleert, opslaat en koopt).
  */
@@ -192,14 +193,32 @@ export async function jobXScan(db: SupabaseClient, s: S, agent: Agent): Promise<
   const rules = rulesOf(s);
   let quick = 0, triggers = 0;
   const cool = new Map<string, number>();
+  // live ranglijst: alle gevolgde paren, goedkoopste bovenaan
+  const qIds = [...new Set(QUICK.map((q) => Number(q.key.split("|")[0])).filter(Number.isFinite))];
+  const { data: qRows } = qIds.length ? await db.from("pm_cross_markets").select("id, pm_question, pm_end").in("id", qIds) : { data: [] };
+  const qInfo = new Map((qRows ?? []).map((r) => [Number(r.id), r]));
+  let lastBoard = 0;
+  if (!QUICK.length) await writeBoard(db, 12, [], { live: true, markets: 0 }).catch(() => {});
   while (Date.now() - t0 < 50_000 && QUICK.length) {
-    await sleep(2000);
+    await sleep(1000);
     quick++;
     try {
       const toks = [...new Set(QUICK.flatMap((q) => [q.a, q.b]).filter((l) => l.platform === "polymarket").map((l) => l.id))];
       const tics = [...new Set(QUICK.flatMap((q) => [q.a, q.b]).filter((l) => l.platform === "kalshi").map((l) => l.id))];
       const [pb, kb] = await Promise.all([toks.length ? pmBooks(toks) : new Map<string, PBook>(), tics.length ? kalshiBooks(tics) : new Map<string, KBook>()]);
       const asks = (l: QuickLeg) => l.platform === "polymarket" ? pb.get(l.id)?.asks ?? [] : (l.side === "yes" ? kb.get(l.id)?.yesAsks : kb.get(l.id)?.noAsks) ?? [];
+      if (Date.now() - lastBoard > 2000) {
+        lastBoard = Date.now();
+        const best = new Map<number, BoardRow>();
+        for (const q of QUICK) {
+          const id = Number(q.key.split("|")[0]), info = qInfo.get(id);
+          const pl = planPairs({ a: asks(q.a), b: asks(q.b), feeA: q.a.fee, feeB: q.b.fee, maxCombined: rules.maxCombined, safety: Number(s.xa_safety_margin),
+            minProfitPerPair: rules.minProfitPerPair, minRoi: rules.minRoi, maxUsd: Number(s.xa_max_group_usd), minOrderA: q.a.minOrder, minOrderB: q.b.minOrder, maxSlippage: rules.maxSlippage });
+          const v = pl.combinedBest ?? null, cur = best.get(id);
+          if (!cur || (v !== null && (cur.best === null || v < cur.best))) best.set(id, { id, q: String(info?.pm_question ?? ""), end: String(info?.pm_end ?? ""), best: v, side: `${SIDE_NL(q.a as unknown as Leg)} + ${SIDE_NL(q.b as unknown as Leg)}`, net: pl.pairs >= 1 ? pl.netPerPair : null });
+        }
+        writeBoard(db, 12, [...best.values()], { live: true, markets: best.size }).then(() => {}, () => {});
+      }
       const hit = QUICK.find((q) => {
         if ((cool.get(q.key) ?? 0) > Date.now()) return false;
         const plan = planPairs({ a: asks(q.a), b: asks(q.b), feeA: q.a.fee, feeB: q.b.fee, maxCombined: rules.maxCombined, safety: Number(s.xa_safety_margin),

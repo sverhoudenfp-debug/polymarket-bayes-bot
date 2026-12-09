@@ -66,9 +66,27 @@ function useData() {
   return d;
 }
 
-function Panel({ n, title, sub, accent, s, watch, trades, now, ai, scope, empty }: { n: string; title: string; sub: string; accent: string; s: Stats | null; watch: Watch[]; trades: Trade[]; now: number; ai?: boolean; scope?: string; empty?: string }) {
+type Board = { rows: { id: number; q: string; end: string; best: number | null; side: string; net: number | null }[]; meta: Record<string, unknown>; updated_at: string };
+function useBoards() {
+  const [b, setB] = useState<Record<number, Board>>({});
+  useEffect(() => {
+    let stop = false;
+    const load = async () => {
+      const r = await get<(Board & { strategy: number })[]>("pm_live_board?select=*");
+      if (!stop && r) setB(Object.fromEntries(r.map((x) => [x.strategy, x])));
+    };
+    load();
+    const t = setInterval(load, 2000);
+    return () => { stop = true; clearInterval(t); };
+  }, []);
+  return b;
+}
+
+function Panel({ n, title, sub, accent, s, watch, trades, now, ai, scope, empty, board }: { n: string; title: string; sub: string; accent: string; s: Stats | null; watch: Watch[]; trades: Trade[]; now: number; ai?: boolean; scope?: string; empty?: string; board?: Board }) {
   const [open, setOpen] = useState<string | null>(null);
   const bank = N(s?.bankroll ?? 100), bal = N(s?.balance ?? bank), pnl = bal - bank;
+  const liveAge = board && now ? Math.max(0, Math.round((now - Date.parse(board.updated_at)) / 1000)) : null;
+  const rows = board && liveAge !== null && liveAge < 120 ? board.rows : watch.map((w) => ({ id: w.id, q: w.q, end: w.end, best: w.at && now - Date.parse(w.at) < 10 * 60_000 ? w.best : null, side: "", net: null }));
   return (
     <section className="am-panel" style={{ "--a": accent } as React.CSSProperties}>
       <header className="am-h">
@@ -88,23 +106,25 @@ function Panel({ n, title, sub, accent, s, watch, trades, now, ai, scope, empty 
         </div>
       </div>
 
-      <h3>Gevolgde markten <em>goedkoopste paar nu (koopgrens 97¢)</em></h3>
-      {watch.length ? (
-        <ul className="am-w">
-          {watch.slice(0, 14).map((w) => {
-            const v = w.best, fresh = w.at && now - Date.parse(w.at) < 10 * 60_000;
+      <h3>Alle gevolgde markten <em>{liveAge !== null && liveAge < 15 ? <span className="am-live">● live, elke seconde bekeken</span> : "goedkoopste paar (koopgrens 97¢)"}</em></h3>
+      {rows.length ? (
+        <ul className="am-w am-scroll">
+          {rows.map((w, i) => {
+            const v = w.best;
             const pct = v === null ? 0 : Math.max(0, Math.min(1, (1.15 - v) / 0.25));
             return (
-              <li key={w.id} className={v !== null && v <= 0.97 && fresh ? "hit" : ""}>
+              <li key={w.id} className={v !== null && v <= 0.97 ? "hit" : ""} title={w.side || undefined}>
+                <span className="am-rank num">{i + 1}</span>
                 <span className="am-q" title={w.q}>{w.q}</span>
                 <span className="am-bar" aria-hidden><i style={{ width: `${pct * 100}%` }} /><s /></span>
-                <b className="num">{fresh ? ct(v) : "–"}</b>
+                <b className="num">{ct(v)}</b>
                 <em>{left(w.end, now)}</em>
               </li>
             );
           })}
         </ul>
       ) : <p className="am-empty">{empty ?? (ai ? "Nog geen markten waarvan de AI heeft bevestigd dat ze op beide platforms exact gelijk zijn. De bot zoekt elke 10 minuten verder." : "Nog geen gekoppelde markten die binnen 48 uur sluiten. De bot kijkt elke 10 minuten opnieuw.")}</p>}
+      {rows.length ? <p className="am-foot">{rows.length} markten · bovenaan het goedkoopste paar · gekocht wordt pas bij ≤ 97¢ én ≥ 1¢ winst per paar na kosten{liveAge !== null ? ` · bijgewerkt ${liveAge} s geleden` : ""}</p> : null}
 
       <h3>Trades</h3>
       {trades.length ? (
@@ -136,8 +156,9 @@ function Panel({ n, title, sub, accent, s, watch, trades, now, ai, scope, empty 
 
 export default function AllView() {
   const d = useData();
+  const boards = useBoards();
   const [now, setNow] = useState(0);
-  useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
+  useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   return (
     <>
       <header className="w-top">
@@ -159,12 +180,12 @@ export default function AllView() {
         </p>
         {!d ? <p className="am-empty">Laden…</p> : (
           <div className="am-grid">
-            <Panel n="12" title="Polymarket ↔ Kalshi" sub="Koppelen met AI-controle: zelfde vraag, datum, meetbron en regels" accent="#2fb8ff" s={d.s12} watch={d.w12} trades={d.t12} now={now} ai
-              scope={`Loopt rond door álle Polymarket-markten die binnen 48 uur sluiten (±400 per 10 min) en zoekt elk ervan op tussen ${N(d.disc?.now_kalshi_total).toLocaleString("nl-NL")} Kalshi-markten.`} />
-            <Panel n="13" title="Polymarket ↔ predict.fun" sub="Koppeling vermeld door predict.fun zelf; vraag en einddatum gecontroleerd" accent="#f0b90b" s={d.s13} watch={d.w13} trades={d.t13} now={now}
-              scope={`Bekijkt de volledige predict.fun-lijst elke 10 min: alle ${N(d.s13?.pairs_active).toLocaleString("nl-NL")} markten (buiten crypto, aandelen, sport) die binnen 48 uur sluiten.`} />
-            <Panel n="14" title="Kalshi ↔ predict.fun" sub="Keten: predict.fun → Polymarket (door predict.fun vermeld) → Kalshi (door de AI goedgekeurd)" accent="#21c07a" s={d.s14} watch={d.w14} trades={d.t14} now={now}
-              scope={`Legt alle ${N(d.s14?.pf_watched).toLocaleString("nl-NL")} predict.fun-markten van strategie 13 naast Kalshi, via de Kalshi-koppelingen die de AI van strategie 12 heeft goedgekeurd.`}
+            <Panel n="12" title="Polymarket ↔ Kalshi" sub="Koppelen met AI-controle: zelfde vraag, datum, meetbron en regels" accent="#2fb8ff" s={d.s12} watch={d.w12} trades={d.t12} now={now} board={boards[12]} ai
+              scope={`Zoekt koppelingen door álle Polymarket-markten die binnen 48 uur sluiten te vergelijken met ${N(d.disc?.now_kalshi_total).toLocaleString("nl-NL")} Kalshi-markten (±400 per 10 min, rondgaand). Gekoppelde markten worden elke seconde bekeken.`} />
+            <Panel n="13" title="Polymarket ↔ predict.fun" sub="Koppeling vermeld door predict.fun zelf; vraag en einddatum gecontroleerd" accent="#f0b90b" s={d.s13} watch={d.w13} trades={d.t13} now={now} board={boards[13]}
+              scope={`Bekijkt elke seconde alle ${N(d.s13?.pairs_active).toLocaleString("nl-NL")} gekoppelde markten (buiten crypto, aandelen, sport) die binnen 48 uur sluiten; prijzen komen live binnen. De lijst van predict.fun wordt elke 10 min volledig ververst.`} />
+            <Panel n="14" title="Kalshi ↔ predict.fun" sub="Keten: predict.fun → Polymarket (door predict.fun vermeld) → Kalshi (door de AI goedgekeurd)" accent="#21c07a" s={d.s14} watch={d.w14} trades={d.t14} now={now} board={boards[14]}
+              scope={`Legt alle ${N(d.s14?.pf_watched).toLocaleString("nl-NL")} predict.fun-markten van strategie 13 naast Kalshi, via de Kalshi-koppelingen die de AI van strategie 12 heeft goedgekeurd. Gekoppelde markten worden elke seconde bekeken.`}
               empty="Nog geen predict.fun-markt waarvoor de AI een exact gelijke Kalshi-markt heeft gevonden. Zodra strategie 12 er een goedkeurt die ook op predict.fun staat, verschijnt hij hier." />
           </div>
         )}

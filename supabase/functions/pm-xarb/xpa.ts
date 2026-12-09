@@ -14,6 +14,7 @@ import { short } from "./agent.ts";
 import { pmFeeModel } from "./cross_arb.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
 import { pfGet, pfToBook } from "./predictfun.ts";
+import { type BoardRow, PfFeed, PmFeed, writeBoard } from "./live.ts";
 import { chooseRehedge, levelsUsed } from "./xc15.ts";
 import { type PBook, pmBooks } from "./xl.ts";
 import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
@@ -294,87 +295,101 @@ async function execute(db: SupabaseClient, agent: Agent, c: XpaCfg, p: Pair, com
   return `${f.pairs} paren à ${cents(f.combined)}`;
 }
 
+/**
+ * Elke seconde ALLE gekoppelde markten bekijken. De orderboeken komen live binnen via WebSockets (predict.fun én
+ * Polymarket), dus er is geen API-limiet meer die het aantal markten per seconde beperkt. Ziet de bot een gat, dan
+ * dezelfde regel als strategie 6: binnen 3 s nogmaals bevestigen met verse opvragingen, en pas dan kopen.
+ * Valt een live-verbinding weg, dan gaat hij terug naar de gewone opvragingen (langzamer, roulerend).
+ */
 async function scan(db: SupabaseClient, agent: Agent, c: XpaCfg, ms: number): Promise<string[]> {
   const t0 = Date.now(), events: string[] = [];
-  let polls = 0;
-  while (Date.now() - t0 < ms) {
-    polls++;
-    const now = Date.now();
-    // ALLE actieve koppelingen (niet alleen de eerste 400); Polymarket-boeken per ronde voor een roterend deel van 200 markten
-    // (zo is elk boek hooguit ±25 s oud), de rest uit het geheugen. Boeken ouder dan 60 s tellen niet mee.
-    const pairs: Pair[] = [];
-    for (let from = 0; from < 6000; from += 1000) {
-      const { data } = await db.from("pm_xpa_pairs").select("*").eq("status", "active").gt("end_ts", iso(now + STOP_BEFORE_MS)).lt("end_ts", iso(now + c.maxHours * 3600_000)).order("end_ts").range(from, from + 999);
-      pairs.push(...(data ?? []));
-      if ((data ?? []).length < 1000) break;
-    }
-    if (!pairs.length) { await sleep(5000); continue; }
-    try {
-      const slice = Array.from({ length: Math.min(200, pairs.length) }, (_, i) => pairs[(PMROT + i) % pairs.length]);
-      PMROT = (PMROT + slice.length) % Math.max(1, pairs.length);
-      const toks = [...new Set(slice.flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean))];
-      for (let i = 0; i < toks.length; i += 200) for (const [k, v] of await pmBooks(toks.slice(i, i + 200))) PMB.set(k, { book: v, at: Date.now() });
-      const books = new Map<string, PBook>();
-      for (const p of pairs) for (const t of [p.pm_yes_token, p.pm_no_token]) {
-        const x = PMB.get(t);
-        if (x && Date.now() - x.at < 60_000) books.set(t, x.book);
+  let polls = 0, liveOk = 0;
+  const now0 = Date.now();
+  const pairs: Pair[] = [];
+  for (let from = 0; from < 6000; from += 1000) {
+    const { data } = await db.from("pm_xpa_pairs").select("*").eq("status", "active").gt("end_ts", iso(now0 + STOP_BEFORE_MS)).lt("end_ts", iso(now0 + c.maxHours * 3600_000)).order("end_ts").range(from, from + 999);
+    pairs.push(...(data ?? []));
+    if ((data ?? []).length < 1000) break;
+  }
+  if (!pairs.length) { await writeBoard(db, 13, [], { live: false, markets: 0 }); return ["geen gekoppelde markten binnen 48 uur"]; }
+  const pf = new PfFeed(), pm = new PmFeed();
+  pf.start(pairs.map((p) => String(p.pf_market_id)));
+  pm.start(pairs.flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean));
+  await Promise.all([pf.ready(), pm.ready()]);
+  await sleep(1500); // eerste boeken binnen laten komen
+  const lastBest = new Map<number, { v: number; at: number }>();
+  const { data: gs } = await db.from("pm_xpa_groups").select("pair_id, fills, invested").in("pair_id", pairs.map((p) => p.id));
+  const grp = new Map((gs ?? []).map((g) => [g.pair_id, { n: (g.fills ?? []).length, spent: Number(g.invested ?? 0) }]));
+  let st = await cash(db, c), lastBoard = 0;
+  try {
+    while (Date.now() - t0 < ms) {
+      polls++;
+      const now = Date.now();
+      const live = pf.open && pm.open;
+      if (live) liveOk++;
+      // geen live-verbinding: per seconde een paar boeken op de gewone manier (zoals vroeger)
+      if (!live) {
+        const pick = [pairs[ROT++ % pairs.length], pairs[ROT++ % pairs.length]];
+        for (const p of pick) { try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { /* volgende keer */ } }
+        const toks = pick.flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean);
+        try { for (const [k, v] of await pmBooks(toks)) PMB.set(k, { book: v, at: Date.now() }); } catch { /* volgende keer */ }
       }
-      // predict.fun: per keer maar een paar orderboeken (gedeelde API-limiet), de beloftevolste eerst
-      const score = (p: Pair) => {
-        const y = books.get(p.pm_yes_token)?.asks[0]?.price ?? 1, n = books.get(p.pm_no_token)?.asks[0]?.price ?? 1;
-        const age = now - (PFB.get(p.pf_market_id)?.at ?? 0);
-        return Math.min(y, n) - age / 600_000 - (Number(p.best_combined ?? 1.1) < 1 ? 0.2 : 0);
-      };
-      const order = [...pairs].sort((a, b) => score(a) - score(b));
-      const pick = [order[0], order[1], pairs[ROT++ % pairs.length]].filter(Boolean).slice(0, PF_BOOKS_PER_POLL + 1);
-      for (const p of pick) { try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { /* volgende keer */ } }
-      const st = await cash(db, c);
+      const board: BoardRow[] = [];
+      let hit: { p: Pair; combo: Combo; useBig: boolean; budget: number } | null = null;
       for (const p of pairs) {
-        const pb = PFB.get(p.pf_market_id);
-        if (!pb || Date.now() - pb.at > 6000) continue;
-        const pm = { yes: books.get(p.pm_yes_token), no: books.get(p.pm_no_token) };
-        const { data: g } = await db.from("pm_xpa_groups").select("fills, invested").eq("pair_id", p.id).maybeSingle();
-        const nFills = (g?.fills ?? []).length, spent = Number(g?.invested ?? 0);
-        if (nFills >= c.maxFills) continue;
-        const normal = Math.min(st.normal - spent, st.free - 1), big = Math.min(st.big - spent, st.free - 1);
-        if (normal < 2 && big < 2) continue;
-        let plans = plansFor(p, pm, pb.book, c, normal);
-        const best = Math.min(plans.pmY_pfN.combinedBest ?? 9, plans.pmN_pfY.combinedBest ?? 9);
-        if (best < 9 && (p.best_combined === null || Math.abs(best - Number(p.best_combined)) > 0.004 || Date.now() - Date.parse(p.best_at ?? 0) > 60_000)) {
-          await db.from("pm_xpa_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id);
+        if (Date.parse(p.end_ts) - now < STOP_BEFORE_MS) continue;
+        const pb = live ? pf.book(p.pf_market_id, Number(p.pf_yes_index ?? 1) === 1)?.book : PFB.get(p.pf_market_id)?.book;
+        const y = live ? pm.book(p.pm_yes_token) : PMB.get(p.pm_yes_token)?.book, n = live ? pm.book(p.pm_no_token) : PMB.get(p.pm_no_token)?.book;
+        if (!pb || !y || !n) { board.push({ id: p.id, q: p.pm_question ?? "", end: p.end_ts, best: null, side: "", net: null }); continue; }
+        const g = grp.get(p.id) ?? { n: 0, spent: 0 };
+        const normal = Math.min(st.normal - g.spent, st.free - 1), big = Math.min(st.big - g.spent, st.free - 1);
+        let plans = plansFor(p, { yes: y, no: n }, pb, c, Math.max(normal, 2));
+        const k: Combo = (plans.pmY_pfN.combinedBest ?? 9) <= (plans.pmN_pfY.combinedBest ?? 9) ? "pmY_pfN" : "pmN_pfY";
+        const best = plans[k].combinedBest ?? null;
+        board.push({ id: p.id, q: p.pm_question ?? "", end: p.end_ts, best: best === null ? null : r4(best), side: k === "pmY_pfN" ? "JA Polymarket + NEE predict.fun" : "NEE Polymarket + JA predict.fun", net: plans[k].pairs >= 1 ? r4(plans[k].netPerPair) : null });
+        if (best !== null) {
+          const lb = lastBest.get(p.id);
+          if (!lb || (Math.abs(lb.v - best) > 0.004 && now - lb.at > 15_000) || now - lb.at > 120_000) {
+            lastBest.set(p.id, { v: best, at: now });
+            db.from("pm_xpa_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id).then(() => {}, () => {});
+          }
         }
-        let combo: Combo | null = (["pmY_pfN", "pmN_pfY"] as Combo[]).filter((k) => plans[k].pairs >= 1).sort((a, b) => plans[b].net - plans[a].net)[0] ?? null;
+        if (hit || g.n >= c.maxFills || (normal < 2 && big < 2)) continue;
+        const combo = (["pmY_pfN", "pmN_pfY"] as Combo[]).filter((x) => plans[x].pairs >= 1).sort((a, b) => plans[b].net - plans[a].net)[0];
         if (!combo) continue;
         let useBig = false, budget = normal;
         if (plans[combo].netPerPair >= c.bigNet && big > normal) {
-          const pB = plansFor(p, pm, pb.book, c, big);
+          const pB = plansFor(p, { yes: y, no: n }, pb, c, big);
           if (pB[combo].pairs >= 1 && pB[combo].netPerPair >= c.bigNet) { plans = pB; useBig = true; budget = big; }
         }
-        const key = `${p.id}|${combo}`, prev = SEEN.get(key);
-        SEEN.set(key, Date.now());
-        if (!prev || Date.now() - prev > CONFIRM_WINDOW_MS) {
-          // eerste keer gezien: binnen 3 s nogmaals bevestigen (zelfde regel als strategie 6)
-          await sleep(1200);
-          try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { continue; }
-          const pm2 = await pmBooks([p.pm_yes_token, p.pm_no_token]).catch(() => null);
-          if (!pm2) continue;
-          const again = plansFor(p, { yes: pm2.get(p.pm_yes_token), no: pm2.get(p.pm_no_token) }, PFB.get(p.pf_market_id)!.book, c, budget);
-          if (again[combo].pairs < 1) { SEEN.delete(key); continue; }
-          const t2 = Date.now();
-          if (t2 - (SEEN.get(key) ?? 0) > CONFIRM_WINDOW_MS) continue;
-          const ev = await execute(db, agent, c, p, combo, budget, useBig, [SEEN.get(key)!, t2]);
-          SEEN.delete(key);
-          if (ev) events.push(ev);
-          combo = null;
-        }
+        hit = { p, combo, useBig, budget };
       }
-    } catch (e) {
-      events.push(`fout: ${String(e).slice(0, 100)}`);
-      await sleep(3000);
+      if (now - lastBoard > 2000) {
+        lastBoard = now;
+        writeBoard(db, 13, board, { live, markets: pairs.length, pf_books: pf.raw.size, pm_books: pm.books.size }).then(() => {}, () => {});
+      }
+      if (hit) {
+        // gat gezien: binnen 3 s nogmaals bevestigen met verse opvragingen (zelfde regel als strategie 6), dan kopen
+        const { p, combo, useBig, budget } = hit;
+        const seen0 = Date.now();
+        await sleep(1200);
+        try {
+          const [pb2, pm2] = await Promise.all([pfBookOf(p), pmBooks([p.pm_yes_token, p.pm_no_token])]);
+          const again = plansFor(p, { yes: pm2.get(p.pm_yes_token), no: pm2.get(p.pm_no_token) }, pb2, c, budget);
+          const t2 = Date.now();
+          if (again[combo].pairs >= 1 && t2 - seen0 <= CONFIRM_WINDOW_MS) {
+            const ev = await execute(db, agent, c, p, combo, budget, useBig, [seen0, t2]);
+            if (ev) events.push(ev);
+            const { data: g } = await db.from("pm_xpa_groups").select("fills, invested").eq("pair_id", p.id).maybeSingle();
+            grp.set(p.id, { n: (g?.fills ?? []).length, spent: Number(g?.invested ?? 0) });
+            st = await cash(db, c);
+          }
+        } catch { /* volgende seconde opnieuw */ }
+      }
+      await sleep(Math.max(100, 1000 - (Date.now() - now)));
     }
-    await sleep(Math.max(300, POLL_MS - (Date.now() - now)));
-  }
-  return [`${polls} prijsrondes`, ...events];
+  } finally { pf.close(); pm.close(); }
+  return [`${pairs.length} markten elke seconde bekeken (${polls} rondes, ${liveOk === polls ? "live" : `${liveOk}/${polls} live`})`, ...events];
 }
 
 // ---------------------------------------------------------------- afwikkelen
@@ -423,6 +438,6 @@ export async function jobXpa(db: SupabaseClient, s: S, agent: Agent): Promise<st
   if (s.kill_switch || s.xpa_kill_switch || s.xpa_enabled === false) return `strategie 13 staat uit/noodstop. ${settled}`;
   let uni = "";
   try { uni = await refreshPairs(db, c, agent); } catch (e) { uni = `koppelingen bijwerken mislukt: ${String(e).slice(0, 100)}`; }
-  const ev = await scan(db, agent, c, uni ? 35_000 : 50_000);
+  const ev = await scan(db, agent, c, uni ? 30_000 : 48_000);
   return `Polymarket ↔ predict.fun, alle markten (strategie 13): ${[uni, ...ev, settled].filter(Boolean).join(" · ")}`;
 }

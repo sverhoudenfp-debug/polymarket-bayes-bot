@@ -16,6 +16,7 @@ import type { Agent } from "./agent.ts";
 import { short } from "./agent.ts";
 import { kalshiBook, kalshiBooks, kalshiFeeModel, kalshiMarket, kalshiMarketsByTicker, kalshiSeries, type KBook } from "./kalshi.ts";
 import { pfGet, pfToBook } from "./predictfun.ts";
+import { type BoardRow, PfFeed, writeBoard } from "./live.ts";
 import { chooseRehedge, levelsUsed } from "./xc15.ts";
 import { CONFIRM_WINDOW_MS, EXCLUDED_TAGS, pfFeeModel, STOP_BEFORE_MS } from "./xpa.ts";
 import { type FeeModel, type Level, planPairs, simulateIOC, simulateSell, takerFee } from "./xmath.ts";
@@ -195,7 +196,6 @@ async function cash(db: SupabaseClient, c: XkaCfg) {
 
 // ---------------------------------------------------------------- scannen en kopen
 
-const SEEN = new Map<string, number>();
 const PFB = new Map<string, { book: KBook; at: number }>();
 let ROT = 0;
 
@@ -273,71 +273,78 @@ async function execute(db: SupabaseClient, agent: Agent, c: XkaCfg, p: Pair, com
   return `${f.pairs} paren à ${cents(f.combined)}`;
 }
 
+/** Elke seconde ALLE gekoppelde markten: predict.fun live via WebSocket, Kalshi per seconde in één keer (per 100). */
 async function scan(db: SupabaseClient, agent: Agent, c: XkaCfg, ms: number): Promise<string[]> {
   const t0 = Date.now(), events: string[] = [];
   let polls = 0;
-  while (Date.now() - t0 < ms) {
-    polls++;
-    const now = Date.now();
-    const { data: pairs } = await db.from("pm_xka_pairs").select("*").eq("status", "active").gt("end_ts", iso(now + STOP_BEFORE_MS)).lt("end_ts", iso(now + (c.maxHours + 6) * 3600_000)).order("end_ts").limit(300);
-    if (!pairs?.length) break; // niets te doen: deze ronde klaar (geen predict.fun-verzoeken verspillen)
-    try {
-      const kb = await kalshiBooks([...new Set(pairs.map((p) => String(p.kalshi_ticker)))]);
-      // predict.fun: per keer maar één orderboek (gedeelde API-limiet met strategie 10 en 13), de beloftevolste eerst
-      const score = (p: Pair) => {
-        const b = kb.get(p.kalshi_ticker);
-        const y = b?.yesAsks[0]?.price ?? 1, n = b?.noAsks[0]?.price ?? 1;
-        return Math.min(y, n) - (now - (PFB.get(p.pf_market_id)?.at ?? 0)) / 600_000 - (Number(p.best_combined ?? 1.1) < 1 ? 0.2 : 0);
-      };
-      const order = [...pairs].sort((a, b) => score(a) - score(b));
-      const pick = [order[0], pairs[ROT++ % pairs.length]].filter(Boolean).slice(0, PF_BOOKS_PER_POLL + 1);
-      for (const p of pick) { try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { /* volgende keer */ } }
-      const st = await cash(db, c);
+  const { data: pairs } = await db.from("pm_xka_pairs").select("*").eq("status", "active").gt("end_ts", iso(t0 + STOP_BEFORE_MS)).lt("end_ts", iso(t0 + (c.maxHours + 6) * 3600_000)).order("end_ts").limit(2000);
+  if (!pairs?.length) { await writeBoard(db, 14, [], { live: false, markets: 0 }); return ["nog geen gekoppelde markten"]; }
+  const pf = new PfFeed();
+  pf.start(pairs.map((p) => String(p.pf_market_id)));
+  await pf.ready();
+  await sleep(1000);
+  const { data: gs } = await db.from("pm_xka_groups").select("pair_id, fills, invested").in("pair_id", pairs.map((p) => p.id));
+  const grp = new Map((gs ?? []).map((g) => [g.pair_id, { n: (g.fills ?? []).length, spent: Number(g.invested ?? 0) }]));
+  const lastBest = new Map<number, { v: number; at: number }>();
+  let st = await cash(db, c), lastBoard = 0;
+  try {
+    while (Date.now() - t0 < ms) {
+      polls++;
+      const now = Date.now();
+      let kb = new Map<string, KBook>();
+      try { kb = await kalshiBooks([...new Set(pairs.map((p) => String(p.kalshi_ticker)))]); } catch { /* volgende seconde */ }
+      if (!pf.open) { const p = pairs[ROT++ % pairs.length]; try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { /* */ } }
+      const board: BoardRow[] = [];
+      let hit: { p: Pair; combo: Combo; useBig: boolean; budget: number } | null = null;
       for (const p of pairs) {
-        const pb = PFB.get(p.pf_market_id);
-        if (!pb || Date.now() - pb.at > 6000) continue;
+        if (Date.parse(p.end_ts) - now < STOP_BEFORE_MS) continue;
+        const pb = pf.open ? pf.book(p.pf_market_id, Number(p.pf_yes_index ?? 1) === 1)?.book : PFB.get(p.pf_market_id)?.book;
         const k = kb.get(p.kalshi_ticker);
-        const { data: g } = await db.from("pm_xka_groups").select("fills, invested").eq("pair_id", p.id).maybeSingle();
-        const nFills = (g?.fills ?? []).length, spent = Number(g?.invested ?? 0);
-        if (nFills >= c.maxFills) continue;
-        const normal = Math.min(st.normal - spent, st.free - 1), big = Math.min(st.big - spent, st.free - 1);
-        if (normal < 2 && big < 2) continue;
-        let plans = plansFor(p, k, pb.book, c, normal);
-        const best = Math.min(plans.kY.combinedBest ?? 9, plans.kN.combinedBest ?? 9);
-        if (best < 9 && (p.best_combined === null || Math.abs(best - Number(p.best_combined)) > 0.004 || Date.now() - Date.parse(p.best_at ?? 0) > 60_000)) {
-          await db.from("pm_xka_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id);
+        if (!pb || !k) { board.push({ id: p.id, q: p.pf_question ?? "", end: p.end_ts, best: null, side: "", net: null, k: p.kalshi_ticker }); continue; }
+        const g = grp.get(p.id) ?? { n: 0, spent: 0 };
+        const normal = Math.min(st.normal - g.spent, st.free - 1), big = Math.min(st.big - g.spent, st.free - 1);
+        let plans = plansFor(p, k, pb, c, Math.max(normal, 2));
+        const kk: Combo = (plans.kY.combinedBest ?? 9) <= (plans.kN.combinedBest ?? 9) ? "kY" : "kN";
+        const best = plans[kk].combinedBest ?? null, ks = kk === "kY" ? "yes" : "no", ps = pfSideFor(ks, p.relation);
+        board.push({ id: p.id, q: p.pf_question ?? "", end: p.end_ts, best: best === null ? null : r4(best), side: `${ks === "yes" ? "JA" : "NEE"} Kalshi + ${ps === "yes" ? "JA" : "NEE"} predict.fun`, net: plans[kk].pairs >= 1 ? r4(plans[kk].netPerPair) : null, k: p.kalshi_ticker });
+        if (best !== null) {
+          const lb = lastBest.get(p.id);
+          if (!lb || (Math.abs(lb.v - best) > 0.004 && now - lb.at > 15_000) || now - lb.at > 120_000) {
+            lastBest.set(p.id, { v: best, at: now });
+            db.from("pm_xka_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id).then(() => {}, () => {});
+          }
         }
-        const combo: Combo | null = (["kY", "kN"] as Combo[]).filter((x) => plans[x].pairs >= 1).sort((a, b) => plans[b].net - plans[a].net)[0] ?? null;
+        if (hit || g.n >= c.maxFills || (normal < 2 && big < 2)) continue;
+        const combo = (["kY", "kN"] as Combo[]).filter((x) => plans[x].pairs >= 1).sort((a, b) => plans[b].net - plans[a].net)[0];
         if (!combo) continue;
         let useBig = false, budget = normal;
         if (plans[combo].netPerPair >= c.bigNet && big > normal) {
-          const pB = plansFor(p, k, pb.book, c, big);
+          const pB = plansFor(p, k, pb, c, big);
           if (pB[combo].pairs >= 1 && pB[combo].netPerPair >= c.bigNet) { plans = pB; useBig = true; budget = big; }
         }
-        const key = `${p.id}|${combo}`, prev = SEEN.get(key);
-        SEEN.set(key, Date.now());
-        if (!prev || Date.now() - prev > CONFIRM_WINDOW_MS) {
-          // eerste keer gezien: binnen 3 s nogmaals bevestigen (zelfde regel als strategie 6)
-          await sleep(1200);
-          try { PFB.set(p.pf_market_id, { book: await pfBookOf(p), at: Date.now() }); } catch { continue; }
-          const k2 = await kalshiBook(p.kalshi_ticker).catch(() => null);
-          if (!k2) continue;
-          const again = planFor(p, k2, PFB.get(p.pf_market_id)!.book, combo, c, budget);
-          if (again.pairs < 1) { SEEN.delete(key); continue; }
-          const t2 = Date.now();
-          if (t2 - (SEEN.get(key) ?? 0) > CONFIRM_WINDOW_MS) continue;
-          const ev = await execute(db, agent, c, p, combo, budget, useBig, [SEEN.get(key)!, t2]);
-          SEEN.delete(key);
-          if (ev) events.push(ev);
-        }
+        hit = { p, combo, useBig, budget };
       }
-    } catch (e) {
-      events.push(`fout: ${String(e).slice(0, 100)}`);
-      await sleep(3000);
+      if (now - lastBoard > 2000) { lastBoard = now; writeBoard(db, 14, board, { live: pf.open, markets: pairs.length }).then(() => {}, () => {}); }
+      if (hit) {
+        const { p, combo, useBig, budget } = hit;
+        const seen0 = Date.now();
+        await sleep(1200);
+        try {
+          const [pb2, k2] = await Promise.all([pfBookOf(p), kalshiBook(p.kalshi_ticker)]);
+          const again = planFor(p, k2, pb2, combo, c, budget), t2 = Date.now();
+          if (again.pairs >= 1 && t2 - seen0 <= CONFIRM_WINDOW_MS) {
+            const ev = await execute(db, agent, c, p, combo, budget, useBig, [seen0, t2]);
+            if (ev) events.push(ev);
+            const { data: g } = await db.from("pm_xka_groups").select("fills, invested").eq("pair_id", p.id).maybeSingle();
+            grp.set(p.id, { n: (g?.fills ?? []).length, spent: Number(g?.invested ?? 0) });
+            st = await cash(db, c);
+          }
+        } catch { /* volgende seconde */ }
+      }
+      await sleep(Math.max(100, 1000 - (Date.now() - now)));
     }
-    await sleep(Math.max(300, POLL_MS - (Date.now() - now)));
-  }
-  return [`${polls} prijsrondes`, ...events];
+  } finally { pf.close(); }
+  return [`${pairs.length} markten elke seconde bekeken (${polls} rondes)`, ...events];
 }
 
 // ---------------------------------------------------------------- afwikkelen
@@ -380,6 +387,6 @@ export async function jobXka(db: SupabaseClient, s: S, agent: Agent): Promise<st
   if (s.kill_switch || s.xka_kill_switch || s.xka_enabled === false) return `strategie 14 staat uit/noodstop. ${settled}`;
   let uni = "";
   try { uni = await refreshPairs(db, c, agent); } catch (e) { uni = `koppelingen bijwerken mislukt: ${String(e).slice(0, 100)}`; }
-  const ev = await scan(db, agent, c, 50_000);
+  const ev = await scan(db, agent, c, 48_000);
   return `Kalshi ↔ predict.fun, alle markten (strategie 14): ${[uni, ...ev, settled].filter(Boolean).join(" · ")}`;
 }

@@ -95,6 +95,18 @@ select (select reset_at from st) as reset_at, (select bankroll from st) as bankr
   (select count(*) from g where mismatch)::int as mismatches;
 grant select on public.pm_xka_stats to anon, authenticated, service_role;
 
+-- ---------------------------------------------------------------- live ranglijst (strategie 12, 13, 14): elke 2 s bijgewerkt
+create table if not exists public.pm_live_board (
+  strategy integer primary key,
+  rows jsonb not null default '[]'::jsonb,
+  meta jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+alter table public.pm_live_board enable row level security;
+drop policy if exists pm_live_board_read on public.pm_live_board;
+create policy pm_live_board_read on public.pm_live_board for select to anon, authenticated using (true);
+grant select on public.pm_live_board to anon, authenticated;
+
 -- ---------------------------------------------------------------- taak
 select cron.unschedule('pm-xka') where exists (select 1 from cron.job where jobname = 'pm-xka');
 select cron.schedule('pm-xka', '* * * * *', $$
