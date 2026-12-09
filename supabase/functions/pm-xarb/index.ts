@@ -21,9 +21,7 @@ import { handleSettings } from "./settings.ts";
 import { jobXc15, probeHourly } from "./xc15.ts";
 import { jobXu15 } from "./xu15.ts";
 import { jobXg15 } from "./xg15.ts";
-import { jobXl } from "./xl.ts";
 import { jobXp } from "./xp.ts";
-import { jobXo } from "./xo.ts";
 import { pfGet } from "./predictfun.ts";
 import { jobXpa } from "./xpa.ts";
 import { jobXka } from "./xka.ts";
@@ -74,9 +72,8 @@ Deno.serve(async (req) => {
     else if (job === "xc15") msg = await jobXc15(db, s, agent);
     else if (job === "xu15") msg = await jobXu15(db, s, agent);
     else if (job === "xg15") msg = await jobXg15(db, s, agent);
-    else if (job === "xl") msg = await jobXl(db, s, agent);
+    // strategie 9 (Limitless) en 11 (OmenX) verwijderd op 9 dec (keuze eigenaar)
     else if (job === "xp") msg = await jobXp(db, s, agent);
-    else if (job === "xo") msg = await jobXo(db, s, agent);
     else if (job === "xpa") msg = await jobXpa(db, s, agent);
     else if (job === "xka") msg = await jobXka(db, s, agent);
     else if (job === "hp") msg = await jobHp(db, s, agent);

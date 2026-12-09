@@ -190,7 +190,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title.startsWith("Strategie 14") || g.title.startsWith("Strategie 15") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title.startsWith("Strategie 14") || g.title.startsWith("Strategie 15") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));
