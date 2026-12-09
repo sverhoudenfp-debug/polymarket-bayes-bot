@@ -90,12 +90,12 @@ Deno.serve(async (req) => {
     }
     else if (job === "pfscan") {
       // alleen-lezen: alle open predict.fun-categorieën doorlopen en samenvatten wat er buiten crypto/aandelen/sport bestaat
-      const sp = new URL(req.url).searchParams, hrs = Number(sp.get("h") ?? 48);
+      const sp = new URL(req.url).searchParams, hrs = Number(sp.get("h") ?? 48), vv = sp.get("v");
       // deno-lint-ignore no-explicit-any
       const all: any[] = []; let cursor: string | null = null;
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < Number(sp.get("pages") ?? 40); i++) {
         // deno-lint-ignore no-explicit-any
-        const j: any = await pfGet(`/categories?status=OPEN&first=100${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`);
+        const j: any = await pfGet(`/categories?status=OPEN&first=100${vv ? `&marketVariants=${vv}` : ""}${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`);
         const d = Array.isArray(j?.data) ? j.data : []; all.push(...d);
         cursor = j?.cursor ?? null; if (!cursor || !d.length) break;
       }
@@ -105,7 +105,12 @@ Deno.serve(async (req) => {
       const other = all.filter((c) => !(c.tags ?? []).some((t: { name?: string }) => excl.test(String(t?.name ?? ""))));
       const soon = other.filter((c) => Date.parse(c.endsAt) - Date.now() < hrs * 3600_000);
       const ex = other[0];
-      msg = JSON.stringify({ total: all.length, other: other.length, soon: soon.length, tags: Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 40),
+      // deno-lint-ignore no-explicit-any
+      const mks = (l: any[]) => l.flatMap((c) => c.markets ?? []);
+      // deno-lint-ignore no-explicit-any
+      const link = (l: any[]) => ({ markets: mks(l).length, pm: mks(l).filter((m: any) => (m.polymarketConditionIds ?? []).length).length, kalshi: mks(l).filter((m: any) => m.kalshiMarketTicker).length });
+      msg = JSON.stringify({ total: all.length, more: !!cursor, other: other.length, soon: soon.length, linksAll: link(other), linksSoon: link(soon),
+        kEx: mks(soon).filter((m: { kalshiMarketTicker?: string }) => m.kalshiMarketTicker).slice(0, 8).map((m: { question?: string; title?: string; kalshiMarketTicker?: string }) => `${String(m.question ?? m.title).slice(0, 60)} → ${m.kalshiMarketTicker}`), tags: Object.entries(tagCount).sort((a, b) => b[1] - a[1]).slice(0, 40),
         soonList: soon.slice(0, 25).map((c) => ({ t: String(c.title).slice(0, 70), end: c.endsAt, mk: c.markets?.length, rp: c.resolutionProvider, tags: (c.tags ?? []).map((t: { name?: string }) => t?.name).slice(0, 3) })),
         example: ex ? { title: ex.title, rp: ex.resolutionProvider, desc: String(ex.description ?? "").slice(0, 600), mkKeys: Object.keys(ex.markets?.[0] ?? {}), mk0: JSON.stringify(ex.markets?.[0] ?? {}).slice(0, 900) } : null }).slice(0, 6000);
     }
