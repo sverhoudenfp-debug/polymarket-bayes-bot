@@ -63,9 +63,15 @@ export function isSportMarket(m: any): boolean {
   return isSportText(txt) || /\b(vs\.?|v\.)\s/i.test(String(m?.question ?? "")) && !/election|debate|court|trump|biden/i.test(txt);
 }
 
-/** Kies de kant om te kopen: beste ask tussen min en max (bij twee kanten de goedkoopste binnen de band). */
-export function pickSide(asks: [Level | undefined, Level | undefined], c: Pick<HpCfg, "min" | "max">): 0 | 1 | null {
-  const ok = asks.map((a) => !!a && a.price >= c.min - 1e-9 && a.price <= c.max + 1e-9);
+/** Hoogstens zoveel verschil tussen koop- en verkoopprijs: anders is de 96–98¢ geen echte marktprijs maar een losse
+ *  verkooporder in een lege markt (gezien op 9 dec: "No" te koop voor 97,5¢ terwijl het bod 0,2¢ was). */
+export const MAX_SPREAD = 0.04;
+/** Echte marktprijs? Bod op dezelfde kant hoogstens MAX_SPREAD onder de koopprijs. */
+export const realPrice = (ask: Level | undefined, bid: Level | undefined) => !!ask && !!bid && ask.price - bid.price <= MAX_SPREAD + 1e-9;
+
+/** Kies de kant om te kopen: beste ask tussen min en max, met een bod vlak eronder (bij twee kanten de goedkoopste). */
+export function pickSide(asks: [Level | undefined, Level | undefined], c: Pick<HpCfg, "min" | "max">, bids?: [Level | undefined, Level | undefined]): 0 | 1 | null {
+  const ok = asks.map((a, i) => !!a && a.price >= c.min - 1e-9 && a.price <= c.max + 1e-9 && (!bids || realPrice(a, bids[i])));
   if (ok[0] && ok[1]) return asks[0]!.price <= asks[1]!.price ? 0 : 1;
   return ok[0] ? 0 : ok[1] ? 1 : null;
 }
@@ -98,6 +104,7 @@ export function auditHp(p: any): Check[] {
   const f = lv.reduce((a, l) => a + (takerFee(fee, l.size, l.price) ?? NaN), 0);
   add("Kosten nagerekend", Number.isFinite(f) && Math.abs(f - p.fees) < 0.0002, `$${(Number.isFinite(f) ? f : 0).toFixed(4)}`);
   add("Inzet ≤ 10% van het testsaldo", p.cost + p.fees <= Number(p.stake_budget ?? 0) + 0.01, `$${(p.cost + p.fees).toFixed(2)} van max $${Number(p.stake_budget ?? 0).toFixed(2)} (saldo $${Number(p.balance_at ?? 0).toFixed(2)})`);
+  if (p.entry_bid !== undefined && p.entry_bid !== null) add(`Echte marktprijs: bod ≤ ${cents(MAX_SPREAD)} onder de koopprijs`, lv.length > 0 && lv[0].price - Number(p.entry_bid) <= MAX_SPREAD + 1e-9, `bod ${cents(Number(p.entry_bid))}, koop ${lv.length ? cents(lv[0].price) : "–"}`);
   add("Vers orderboek vlak voor het kopen", Number(p.book_age_ms ?? 9e9) <= 3000, `${p.book_age_ms ?? "?"} ms oud`);
   if (p.exit_at) {
     const seen: number[] = p.stop_seen ?? [];
@@ -163,7 +170,9 @@ async function buy(db: SupabaseClient, agent: Agent, c: HpCfg, m: Mk, side: 0 | 
   try { book = (await pmBooks([tok])).get(tok); } catch { return null; }
   const bookAge = Date.now() - t0;
   const asks = (book?.asks ?? []).sort((a, b) => a.price - b.price);
+  const bids = (book?.bids ?? []).sort((a, b) => b.price - a.price);
   if (!asks.length || asks[0].price < c.min - 1e-9 || asks[0].price > c.max + 1e-9) return null; // prijs al weg
+  if (!realPrice(asks[0], bids[0])) return null; // geen echte marktprijs (leeg orderboek aan de verkoopkant)
   if (!inWindow(m.kind, m.end - Date.now())) return null;
   const want = Math.floor(budget / c.max);
   const f = simulateIOC(asks, want, c.max, m.fee);
@@ -174,7 +183,7 @@ async function buy(db: SupabaseClient, agent: Agent, c: HpCfg, m: Mk, side: 0 | 
   const row = {
     market_id: m.id, condition_id: m.condition, token_id: tok, outcome: m.outcomes[side], question: m.question, slug: m.slug, kind: m.kind,
     end_ts: iso(m.end), fee: m.fee, entered_at: iso(), shares: fill.filled, avg: r4(fill.avg), cost: r4(fill.cost), fees: r5(fill.fees),
-    levels: levelsUsed(asks, fill.filled, c.max), book_age_ms: bookAge, stake_budget: r4(budget), balance_at: r4(balance),
+    levels: levelsUsed(asks, fill.filled, c.max), book_age_ms: bookAge, entry_bid: bids[0]?.price ?? null, stake_budget: r4(budget), balance_at: r4(balance),
     limits: { min: c.min, max: c.max, stop: c.stop }, sport_checked: true, status: "open",
   };
   const { data: ins, error } = await db.from("pm_hp_positions").insert(row).select("*").single();
@@ -284,9 +293,10 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
         const hi = Math.max(asks[0]?.price ?? 0, asks[1]?.price ?? 0);
         const sideHi = (asks[0]?.price ?? 0) >= (asks[1]?.price ?? 0) ? 0 : 1;
         const win = inWindow(m.kind, left);
-        board.push({ id: Number(m.id), q: m.question, end: iso(m.end), best: hi || null, side: hi ? `${m.outcomes[sideHi]}${done.has(m.id) ? " · gekocht" : !win && m.kind !== "other" ? ` · koopt vanaf laatste ${windowMs(m.kind) / 1000} s` : ""}` : "", net: null });
+        const real = realPrice(sideHi === 0 ? asks[0] : asks[1], sideHi === 0 ? a?.bids[0] : b?.bids[0]);
+        board.push({ id: Number(m.id), q: m.question, end: iso(m.end), best: hi || null, side: hi ? `${m.outcomes[sideHi]}${done.has(m.id) ? " · gekocht" : !real ? " · geen echte prijs (leeg boek)" : !win && m.kind !== "other" ? ` · koopt vanaf laatste ${windowMs(m.kind) / 1000} s` : ""}` : "", net: null });
         if (done.has(m.id) || !win) continue;
-        const side = pickSide(asks, c);
+        const side = pickSide(asks, c, [a?.bids[0], b?.bids[0]]);
         if (side === null) continue;
         const budget = Math.min(st.stake, st.free - 0.5);
         if (budget < 1) continue;
@@ -302,7 +312,7 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
       if (now - lastBoard > 2000) {
         lastBoard = now;
         // ranglijst: dichtst bij de koopband (96–98¢) bovenaan
-        const dist = (r: BoardRow) => r.best === null ? 9 : r.best >= c.min && r.best <= c.max ? 0 : r.best > c.max ? r.best - c.max : c.min - r.best;
+        const dist = (r: BoardRow) => r.best === null ? 9 : (r.side.includes("leeg boek") ? 1 : 0) + (r.best >= c.min && r.best <= c.max ? 0 : r.best > c.max ? r.best - c.max : c.min - r.best);
         const rows = [...board].sort((x, y) => dist(x) - dist(y)).map((r) => ({ ...r, best: r.best }));
         db.from("pm_live_board").upsert({ strategy: 15, rows, meta: { live: feed.open, markets: uni.list.length, sport_skipped: uni.sport, total: uni.total, band: [c.min, c.max] }, updated_at: iso() }).then(() => {}, () => {});
       }

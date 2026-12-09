@@ -36,7 +36,9 @@ export default function HpView() {
   useEffect(() => {
     let stop = false;
     const slow = async () => {
-      const [st, ps] = await Promise.all([get<Stats[]>("pm_hp_stats?select=*"), get<Pos[]>("pm_hp_positions?select=*&order=entered_at.desc&limit=100")]);
+      const st = await get<Stats[]>("pm_hp_stats?select=*");
+      const since = st?.[0]?.reset_at ? `&created_at=gte.${encodeURIComponent(String(st[0].reset_at))}` : "";
+      const ps = await get<Pos[]>(`pm_hp_positions?select=*&order=entered_at.desc&limit=100${since}`);
       if (!stop) { setS(st?.[0] ?? null); setPos(ps ?? []); }
     };
     const fast = async () => { const r = await get<Board[]>("pm_live_board?select=*&strategy=eq.15"); if (!stop && r?.[0]) setB(r[0]); };
@@ -69,7 +71,8 @@ export default function HpView() {
         <p className="muted small" style={{ margin: 0 }}>
           Koopt in elke markt die binnen een uur afloopt de kant die 96–98¢ kost: wint die kant, dan krijg je $1 per aandeel (±2–4% winst).
           Crypto up/down pas in het laatste stukje (5 min: laatste 60 s · 15 min: laatste 2 min · 1 uur en langer: laatste 5 min).
-          Inzet 10% van het testsaldo per trade, 1 keer per markt. Noodrem: zakt het bod onder 70¢, dan verkopen. Anders vasthouden tot de uitslag.
+          Alleen bij een echte marktprijs (het bod ligt hooguit 4¢ onder de koopprijs). Inzet 10% van het testsaldo per trade, 1 keer per markt.
+          Noodrem: zakt het bod onder 70¢, dan verkopen. Anders vasthouden tot de uitslag.
         </p>
 
         <section className="am-p hp-top" style={{ ["--acc" as string]: "#ff7a45" }}>

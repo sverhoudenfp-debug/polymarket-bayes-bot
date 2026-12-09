@@ -39,6 +39,13 @@ t("Kant kiezen: alleen 96–98¢", () => {
   assert.equal(pickSide([undefined, undefined], C), null);
 });
 
+t("Geen echte marktprijs (leeg boek) → niet kopen", () => {
+  // 9 dec: "No" te koop voor 97,5¢ terwijl het bod 0,2¢ was
+  assert.equal(pickSide([{ price: 0.03, size: 10 }, { price: 0.975, size: 20 }], C, [{ price: 0.01, size: 5 }, { price: 0.002, size: 20 }]), null);
+  assert.equal(pickSide([{ price: 0.97, size: 10 }, { price: 0.04, size: 20 }], C, [{ price: 0.95, size: 5 }, { price: 0.02, size: 20 }]), 0);
+  assert.equal(pickSide([{ price: 0.97, size: 10 }, { price: 0.04, size: 20 }], C, [undefined, undefined]), null);
+});
+
 t("Winst bij 97¢: ±3% na kosten; verlies = hele inzet", () => {
   const f = simulateIOC([{ price: 0.97, size: 100 }], 20, 0.98, FEE);
   const p = { shares: f.filled, avg: f.avg, cost: f.cost, fees: f.fees, levels: [] };
