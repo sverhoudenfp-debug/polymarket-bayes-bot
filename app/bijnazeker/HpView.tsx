@@ -52,14 +52,14 @@ export default function HpView() {
   const need = N(s?.breakeven) || 0.97;
   const age = b && now ? Math.max(0, Math.round((now - Date.parse(b.updated_at)) / 1000)) : null;
   const rows = b && age !== null && age < 120 ? b.rows : [];
-  const inBand = (v: number | null) => v !== null && v >= 0.96 && v <= 0.98;
+  const inBand = (v: number | null) => v !== null && v >= 0.97 && v <= 0.98;
 
   return (
     <>
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo" style={{ background: "#ff7a45", color: "#fff" }}>15</span>
-          <div><div className="w-title">Test · Bijna zeker</div><div className="w-sub">Alleen Polymarket · markten die binnen 1 uur aflopen (geen sport) · koopt de kant van 96–98¢ · alleen nep-geld</div></div>
+          <div><div className="w-title">Test · Bijna zeker</div><div className="w-sub">Alleen Polymarket · markten die binnen 1 uur aflopen (geen sport) · koopt de kant van 97–98¢ · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER · TEST</span>
@@ -69,7 +69,7 @@ export default function HpView() {
       </header>
       <main className="w-shell">
         <p className="muted small" style={{ margin: 0 }}>
-          Koopt in elke markt die binnen een uur afloopt de kant die 96–98¢ kost: wint die kant, dan krijg je $1 per aandeel (±2–4% winst).
+          Koopt in elke markt die binnen een uur afloopt de kant die 97–98¢ kost: wint die kant, dan krijg je $1 per aandeel (±2–4% winst).
           Crypto up/down pas in het laatste stukje (5 min: laatste 60 s · 15 min: laatste 2 min · 1 uur en langer: laatste 5 min).
           Alleen bij een echte marktprijs (het bod ligt hooguit 4¢ onder de koopprijs). Inzet 10% van het testsaldo per trade, 1 keer per markt.
           Noodrem: zakt het bod onder 70¢, dan verkopen. Anders vasthouden tot de uitslag.
@@ -115,7 +115,7 @@ export default function HpView() {
                 ))}
               </ul>
             ) : <p className="am-empty">Nog geen live lijst. De bot start elke minuut.</p>}
-            {rows.length ? <p className="am-foot">{rows.length} markten (sport overgeslagen: {N(b?.meta?.sport_skipped)}) · bovenaan het dichtst bij 96–98¢ · groen = nu in de koopband{age !== null ? ` · bijgewerkt ${age} s geleden` : ""}</p> : null}
+            {rows.length ? <p className="am-foot">{rows.length} markten (sport overgeslagen: {N(b?.meta?.sport_skipped)}) · bovenaan het dichtst bij 97–98¢ · groen = nu in de koopband{age !== null ? ` · bijgewerkt ${age} s geleden` : ""}</p> : null}
           </section>
 
           <section className="am-p" style={{ ["--acc" as string]: "#ff7a45" }}>
@@ -140,7 +140,7 @@ export default function HpView() {
                   );
                 })}
               </ul>
-            ) : <p className="am-empty">Nog geen trades. De bot koopt zodra een markt in het laatste uur (of bij crypto in het laatste stukje) tussen 96¢ en 98¢ staat.</p>}
+            ) : <p className="am-empty">Nog geen trades. De bot koopt zodra een markt in het laatste uur (of bij crypto in het laatste stukje) tussen 97¢ en 98¢ staat.</p>}
           </section>
         </div>
       </main>

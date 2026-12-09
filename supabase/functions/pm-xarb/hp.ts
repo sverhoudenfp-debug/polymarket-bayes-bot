@@ -28,7 +28,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const cents = (x: number) => `${(x * 100).toFixed(1)}¢`;
 
 export const hpCfg = (s: S) => ({
-  min: Number(s.hp_min_price ?? 0.96), max: Number(s.hp_max_price ?? 0.98), stop: Number(s.hp_stop_price ?? 0.7),
+  min: Number(s.hp_min_price ?? 0.97), max: Number(s.hp_max_price ?? 0.98), stop: Number(s.hp_stop_price ?? 0.7),
   stakePct: Number(s.hp_stake_pct ?? 0.1), bankroll: Number(s.hp_bankroll ?? 200), resetAt: String(s.hp_reset_at ?? "1970-01-01"),
   horizonMs: 60 * 60_000,
 });
