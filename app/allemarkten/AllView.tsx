@@ -1,5 +1,5 @@
 "use client";
-// Strategie 12 (Polymarket ↔ Kalshi) en 13 (Polymarket ↔ predict.fun) naast elkaar: saldo, gevolgde markten en trades.
+// Strategie 12 (Polymarket ↔ Kalshi), 13 (Polymarket ↔ predict.fun) en 14 (Kalshi ↔ predict.fun) naast elkaar: saldo, gevolgde markten en trades.
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -28,21 +28,29 @@ type Watch = { id: number; q: string; end: string; best: number | null; at: stri
 type Trade = { id: string; q: string; at: string; status: string; pairs: number; cost: number; pnl: number | null; exp: number | null; note: string | null; audit?: { rule: string; ok: boolean; detail: string }[] };
 
 function useData() {
-  const [d, setD] = useState<{ s12: Stats | null; s13: Stats | null; w12: Watch[]; w13: Watch[]; t12: Trade[]; t13: Trade[] } | null>(null);
+  const [d, setD] = useState<{ s12: Stats | null; s13: Stats | null; s14: Stats | null; w12: Watch[]; w13: Watch[]; w14: Watch[]; t12: Trade[]; t13: Trade[]; t14: Trade[]; disc: Record<string, unknown> | null } | null>(null);
   useEffect(() => {
     let stop = false;
     const load = async () => {
-      const [s12, s13, w12, w13, g12, g13] = await Promise.all([
+      const [s12, s13, w12, w13, g12, g13, s14, w14, g14, disc] = await Promise.all([
         get<Stats[]>("pm_xa12_stats?select=*"),
         get<Stats[]>("pm_xpa_stats?select=*"),
         get<Record<string, unknown>[]>(`pm_cross_markets?select=id,pm_question,pm_end,best_combined,price_at&matching_status=in.(ai_checked,approved)&pm_end=gt.${new Date().toISOString()}&order=best_combined.asc.nullslast&limit=40`),
         get<Record<string, unknown>[]>(`pm_xpa_pairs?select=id,pm_question,end_ts,best_combined,best_at&status=eq.active&end_ts=gt.${new Date().toISOString()}&order=best_combined.asc.nullslast&limit=40`),
         get<Record<string, unknown>[]>("pm_cross_execution?select=group_id,execution_status,hedged_pairs,total_cost,total_fees,pnl,expected_payout,created_at,error_message,track,cross:pm_cross_markets(pm_question)&track=eq.strict&order=created_at.desc&limit=40"),
         get<Record<string, unknown>[]>("pm_xpa_groups?select=id,status,pairs,invested,pnl,net_expected,created_at,audit,fills,pair:pm_xpa_pairs(pm_question)&order=created_at.desc&limit=40"),
+        get<Stats[]>("pm_xka_stats?select=*"),
+        get<Record<string, unknown>[]>(`pm_xka_pairs?select=id,pf_question,end_ts,best_combined,best_at&status=eq.active&end_ts=gt.${new Date().toISOString()}&order=best_combined.asc.nullslast&limit=40`),
+        get<Record<string, unknown>[]>("pm_xka_groups?select=id,status,pairs,invested,pnl,net_expected,created_at,audit,pair:pm_xka_pairs(pf_question)&order=created_at.desc&limit=40"),
+        get<Record<string, unknown>[]>("pm_xa_discovery?select=last&id=eq.1"),
       ]);
       if (stop) return;
       setD({
-        s12: s12?.[0] ?? null, s13: s13?.[0] ?? null,
+        s12: s12?.[0] ?? null, s13: s13?.[0] ?? null, s14: s14?.[0] ?? null,
+        disc: ((disc?.[0]?.last as Record<string, unknown>) ?? null),
+        w14: (w14 ?? []).map((r) => ({ id: N(r.id), q: String(r.pf_question ?? ""), end: String(r.end_ts ?? ""), best: r.best_combined === null ? null : N(r.best_combined), at: r.best_at as string | null })),
+        t14: (g14 ?? []).map((g) => ({ id: String(g.id), q: String((g.pair as { pf_question?: string } | null)?.pf_question ?? ""), at: String(g.created_at), status: String(g.status),
+          pairs: N(g.pairs), cost: N(g.invested), pnl: g.pnl === null ? null : N(g.pnl), exp: g.net_expected === null ? null : N(g.net_expected), note: null, audit: (g.audit as Trade["audit"]) ?? undefined })),
         w12: (w12 ?? []).map((r) => ({ id: N(r.id), q: String(r.pm_question ?? ""), end: String(r.pm_end ?? ""), best: r.best_combined === null ? null : N(r.best_combined), at: r.price_at as string | null })),
         w13: (w13 ?? []).map((r) => ({ id: N(r.id), q: String(r.pm_question ?? ""), end: String(r.end_ts ?? ""), best: r.best_combined === null ? null : N(r.best_combined), at: r.best_at as string | null })),
         t12: (g12 ?? []).map((g) => ({ id: String(g.group_id), q: String((g.cross as { pm_question?: string } | null)?.pm_question ?? "interne combinatie"), at: String(g.created_at), status: String(g.execution_status),
@@ -58,7 +66,7 @@ function useData() {
   return d;
 }
 
-function Panel({ n, title, sub, accent, s, watch, trades, now, ai }: { n: string; title: string; sub: string; accent: string; s: Stats | null; watch: Watch[]; trades: Trade[]; now: number; ai?: boolean }) {
+function Panel({ n, title, sub, accent, s, watch, trades, now, ai, scope, empty }: { n: string; title: string; sub: string; accent: string; s: Stats | null; watch: Watch[]; trades: Trade[]; now: number; ai?: boolean; scope?: string; empty?: string }) {
   const [open, setOpen] = useState<string | null>(null);
   const bank = N(s?.bankroll ?? 100), bal = N(s?.balance ?? bank), pnl = bal - bank;
   return (
@@ -67,6 +75,7 @@ function Panel({ n, title, sub, accent, s, watch, trades, now, ai }: { n: string
         <span className="am-n">{n}</span>
         <div><b>{title}</b><em>{sub}</em></div>
       </header>
+      {scope ? <p className="am-scope">{scope}</p> : null}
       <div className="am-bal">
         <div><span>Testsaldo</span><b>{usd(bal)}</b><em className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl, true)} sinds start {usd(bank)}</em></div>
         <div className="am-k">
@@ -95,7 +104,7 @@ function Panel({ n, title, sub, accent, s, watch, trades, now, ai }: { n: string
             );
           })}
         </ul>
-      ) : <p className="am-empty">{ai ? "Nog geen markten waarvan de AI heeft bevestigd dat ze op beide platforms exact gelijk zijn. De bot zoekt elke 10 minuten verder." : "Nog geen gekoppelde markten die binnen 48 uur sluiten. De bot kijkt elke 10 minuten opnieuw."}</p>}
+      ) : <p className="am-empty">{empty ?? (ai ? "Nog geen markten waarvan de AI heeft bevestigd dat ze op beide platforms exact gelijk zijn. De bot zoekt elke 10 minuten verder." : "Nog geen gekoppelde markten die binnen 48 uur sluiten. De bot kijkt elke 10 minuten opnieuw.")}</p>}
 
       <h3>Trades</h3>
       {trades.length ? (
@@ -133,7 +142,7 @@ export default function AllView() {
     <>
       <header className="w-top">
         <div className="w-brand">
-          <span className="w-logo" style={{ background: "#7c5cff", color: "#fff" }}>12·13</span>
+          <span className="w-logo" style={{ background: "#7c5cff", color: "#fff" }}>12–14</span>
           <div><div className="w-title">Test · Alle markten</div><div className="w-sub">Nieuws, weer, politiek, cultuur … (geen crypto, geen sport) · sluit binnen 48 uur · regels van strategie 6 · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
@@ -143,15 +152,20 @@ export default function AllView() {
       </header>
       <main className="w-shell">
         <p className="muted small" style={{ margin: 0 }}>
-          Beide strategieën kopen JA op het ene platform en NEE op het andere voor <b>exact dezelfde vraag</b>, zodat er altijd precies één kant uitbetaalt.
+          Alle drie de strategieën kopen JA op het ene platform en NEE op het andere voor <b>exact dezelfde vraag</b>, zodat er altijd precies één kant uitbetaalt.
           Alleen als beide samen ≤ 97¢ kosten en er na alle kosten ≥ 1¢ per paar overblijft. Daarna dezelfde stappen als strategie 6: twee prijscontroles binnen 3 s,
           verse orderboeken, beide orders tegelijk, tweede poging ≤ $1,01 of terugverkopen, max 3 aankopen per markt, niet in de laatste 2 minuten.
           Inzet: 5% van het eigen testsaldo per markt (10% bij ≥ 5¢ winst per paar).
         </p>
         {!d ? <p className="am-empty">Laden…</p> : (
           <div className="am-grid">
-            <Panel n="12" title="Polymarket ↔ Kalshi" sub="Koppelen met AI-controle: zelfde vraag, datum, meetbron en regels" accent="#2fb8ff" s={d.s12} watch={d.w12} trades={d.t12} now={now} ai />
-            <Panel n="13" title="Polymarket ↔ predict.fun" sub="Koppeling vermeld door predict.fun zelf; vraag en einddatum gecontroleerd" accent="#f0b90b" s={d.s13} watch={d.w13} trades={d.t13} now={now} />
+            <Panel n="12" title="Polymarket ↔ Kalshi" sub="Koppelen met AI-controle: zelfde vraag, datum, meetbron en regels" accent="#2fb8ff" s={d.s12} watch={d.w12} trades={d.t12} now={now} ai
+              scope={`Loopt rond door álle Polymarket-markten die binnen 48 uur sluiten (±400 per 10 min) en zoekt elk ervan op tussen ${N(d.disc?.now_kalshi_total).toLocaleString("nl-NL")} Kalshi-markten.`} />
+            <Panel n="13" title="Polymarket ↔ predict.fun" sub="Koppeling vermeld door predict.fun zelf; vraag en einddatum gecontroleerd" accent="#f0b90b" s={d.s13} watch={d.w13} trades={d.t13} now={now}
+              scope={`Bekijkt de volledige predict.fun-lijst elke 10 min: alle ${N(d.s13?.pairs_active).toLocaleString("nl-NL")} markten (buiten crypto, aandelen, sport) die binnen 48 uur sluiten.`} />
+            <Panel n="14" title="Kalshi ↔ predict.fun" sub="Keten: predict.fun → Polymarket (door predict.fun vermeld) → Kalshi (door de AI goedgekeurd)" accent="#21c07a" s={d.s14} watch={d.w14} trades={d.t14} now={now}
+              scope={`Legt alle ${N(d.s14?.pf_watched).toLocaleString("nl-NL")} predict.fun-markten van strategie 13 naast Kalshi, via de Kalshi-koppelingen die de AI van strategie 12 heeft goedgekeurd.`}
+              empty="Nog geen predict.fun-markt waarvoor de AI een exact gelijke Kalshi-markt heeft gevonden. Zodra strategie 12 er een goedkeurt die ook op predict.fun staat, verschijnt hij hier." />
           </div>
         )}
       </main>

@@ -143,6 +143,17 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 14 (test) — Alle markten Kalshi ↔ predict.fun (geen crypto, aandelen of sport · alleen paper)",
+    note: "Zelfde regels als strategie 12 en 13. Koppelen via een gecontroleerde keten: predict.fun → Polymarket (door predict.fun zelf vermeld) → Kalshi (door de AI van strategie 12 goedgekeurd).",
+    fields: {
+      xka_enabled: { label: "Strategie aan", help: "Alle markten die binnen 48 uur sluiten.", unit: "bool" },
+      xka_kill_switch: { label: "Noodstop strategie 14", help: "Aan = geen nieuwe nep-trades (uitslagen worden wel vastgelegd).", unit: "bool" },
+      xka_bankroll: { label: "Testsaldo (start)", help: "Standaard $100.", unit: "usd" },
+      xka_stake_pct: { label: "Inzet per markt", help: "Deel van het testsaldo per markt. Standaard 5%.", unit: "pct" },
+      xka_big_stake_pct: { label: "Inzet bij een grote kans", help: "Bij ≥ 5¢ winst per paar. Standaard 10%.", unit: "pct" },
+    },
+  },
+  {
     title: "Strategie 4 — Kruis 15 min: Up/Down Polymarket ↔ Kalshi (alleen paper)",
     note: "Koopt UP op Polymarket + NO op Kalshi (of DOWN + YES) voor dezelfde munt en dezelfde 15 minuten. Alleen als het paar onder de grens blijft én er na alle kosten van beide platforms winst overblijft. Vlak voor het kopen worden beide orderboeken opnieuw opgehaald.",
     fields: {
@@ -166,7 +177,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title.startsWith("Strategie 14") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));

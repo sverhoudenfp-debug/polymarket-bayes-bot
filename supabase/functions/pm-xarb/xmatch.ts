@@ -58,35 +58,35 @@ async function saveStats(db: SupabaseClient, last: Counts) {
 
 // ---------------------------------------------------------------- 0. VOORSELECTIE
 
-/** Polymarket-markten: altijd de top 100 op volume + een roulerend venster dieper in de lijst (alle categorieën en looptijden). */
+/**
+ * Polymarket-markten: altijd de top 100 op volume + een roulerend venster door de HELE lijst die binnen de looptijd sluit.
+ * Doorlopen op einddatum (oplopend) met een "vanaf"-tijd i.p.v. een paginanummer: Gamma staat maar 2000 als paginanummer
+ * toe, waardoor vroeger alles na de eerste ±2100 markten nooit werd bekeken. Nu wordt elke markt aan de beurt.
+ */
 async function pmUniverse(db: SupabaseClient, days: number, window: number) {
   const now = Date.now();
-  const q = `active=true&closed=false&order=volume24hr&ascending=false` +
-    `&end_date_min=${new Date(now + 3600_000).toISOString()}&end_date_max=${new Date(now + days * 86400_000).toISOString()}`;
-  const { data: cur } = await db.from("pm_private").select("value").eq("key", "pm_offset").maybeSingle();
-  let offset = Math.max(100, Number(cur?.value ?? 100) || 100);
+  const lo = new Date(now + 3600_000).toISOString(), hi = new Date(now + days * 86400_000).toISOString();
+  const { data: cur } = await db.from("pm_private").select("value").eq("key", "pm_cursor").maybeSingle();
+  let c: { min: string; off: number } = { min: lo, off: 0 };
+  try { const x = JSON.parse(String(cur?.value ?? "")); if (x?.min) c = { min: String(x.min), off: Number(x.off) || 0 }; } catch { /* begin bij het begin */ }
+  if (Date.parse(c.min) < Date.parse(lo) || Date.parse(c.min) > Date.parse(hi)) c = { min: lo, off: 0 };
   const out = new Map<string, NormMarket>();
   const add = (raw: Record<string, unknown>[]) => {
     for (const m of raw.map(normalizeMarket)) if (m && !m.closed && m.yes_token_id && m.end_date) out.set(m.id, m);
   };
-  add(await gammaGet(`/markets?${q}&limit=100&offset=0`));
+  add(await gammaGet(`/markets?active=true&closed=false&order=volume24hr&ascending=false&end_date_min=${lo}&end_date_max=${hi}&limit=100&offset=0`));
   let wrapped = false;
-  // Gamma staat met offset maximaal 2000 toe (daarna 422 "offset too large"). Voorheen bleef de bot dan
-  // vastzitten op offset 1900 en faalde de hele voorselectie elke ronde. Nu: netjes terug naar het begin.
-  const MAX_OFFSET = 2000;
   for (let got = 0; got < window; got += 100) {
-    if (offset > MAX_OFFSET) { offset = 100; wrapped = true; break; }
-    let raw: Record<string, unknown>[];
-    try { raw = await gammaGet(`/markets?${q}&limit=100&offset=${offset}`); }
-    catch (e) {
-      if (/offset too large|422/.test(String(e))) { offset = 100; wrapped = true; break; }
-      throw e;
-    }
+    const raw = await gammaGet(`/markets?active=true&closed=false&order=endDate&ascending=true&end_date_min=${encodeURIComponent(c.min)}&end_date_max=${hi}&limit=100&offset=${c.off}`);
     add(raw);
-    offset += 100;
-    if (raw.length < 100) { offset = 100; wrapped = true; break; }
+    if (raw.length < 100) { c = { min: lo, off: 0 }; wrapped = true; break; }
+    const lastEnd = String((raw[raw.length - 1] as { endDate?: string }).endDate ?? "");
+    // volgende keer verder vanaf de laatste einddatum; staan er 100+ markten op precies dezelfde tijd, dan doorbladeren
+    c = lastEnd && Date.parse(lastEnd) > Date.parse(c.min) ? { min: new Date(Date.parse(lastEnd)).toISOString(), off: 0 } : { min: c.min, off: c.off + 100 };
+    if (c.off >= 2000) c = { min: new Date(Date.parse(c.min) + 1000).toISOString(), off: 0 };
   }
-  await db.from("pm_private").upsert({ key: "pm_offset", value: String(offset) });
+  await db.from("pm_private").upsert({ key: "pm_cursor", value: JSON.stringify(c) });
+  const offset = Math.round((Date.parse(c.min) - now) / 60_000); // voortgang: minuten vooruit in de lijst
   return { markets: [...out.values()], offset, wrapped };
 }
 

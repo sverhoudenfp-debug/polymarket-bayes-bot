@@ -1378,8 +1378,10 @@ body:has(.cx) { background: #05070d; }
 .cx-ph { border-radius: 18px; background: var(--cx-panel); border: 1px solid var(--cx-line); }
 
 /* ---------------------------------------------------------------- strategie 12 en 13: alle markten */
-.am-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.am-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 1400px) { .am-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 1000px) { .am-grid { grid-template-columns: 1fr; } }
+.am-scope { margin: -4px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .am-panel { --a: #2fb8ff; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--a); border-radius: 14px; padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .am-h { display: flex; align-items: center; gap: 12px; }
 .am-h b { display: block; font-size: 16px; }

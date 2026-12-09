@@ -135,13 +135,16 @@ async function refreshPairs(db: SupabaseClient, c: XpaCfg, agent: Agent): Promis
   // deno-lint-ignore no-explicit-any
   const cats: any[] = [];
   let cursor: string | null = null;
-  for (let i = 0; i < 60; i++) {
+  // Alleen de gewone markten (DEFAULT) en tweet-markten: de duizenden crypto-/aandelen-up/down- en sportcategorieën
+  // laat predict.fun zelf al weg. Zo wordt de HELE lijst elke 10 minuten doorlopen (±6 pagina's i.p.v. een afgekapte 60).
+  let complete = false;
+  for (let i = 0; i < 40; i++) {
     // deno-lint-ignore no-explicit-any
-    const j: any = await pfGet(`/categories?status=OPEN&first=100${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`);
+    const j: any = await pfGet(`/categories?status=OPEN&first=100&marketVariants=DEFAULT,TWEET_COUNT${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`);
     const d = Array.isArray(j?.data) ? j.data : [];
     cats.push(...d);
     cursor = j?.cursor ?? null;
-    if (!cursor || !d.length) break;
+    if (!cursor || !d.length) { complete = true; break; }
   }
   const horizon = Date.now() + (c.maxHours + 1) * 3600_000;
   const keep = cats.filter((x) => !(x.tags ?? []).some((t: { name?: string }) => EXCLUDED_TAGS.test(String(t?.name ?? "")))
@@ -189,7 +192,7 @@ async function refreshPairs(db: SupabaseClient, c: XpaCfg, agent: Agent): Promis
     for (const r of data ?? []) r.status === "active" ? added++ : rejected++;
   }
   await db.from("pm_xpa_pairs").update({ status: "closed", updated_at: iso() }).eq("status", "active").lt("end_ts", iso());
-  const msg = `koppelingen: ${cats.length} predict.fun-categorieën, ${keep.length} buiten crypto/aandelen/sport binnen ${c.maxHours} uur, ${mk.length} markten met Polymarket-link → ${added} nieuw gekoppeld, ${rejected} afgekeurd`;
+  const msg = `koppelingen: ${cats.length} predict.fun-categorieën${complete ? " (volledige lijst)" : " (lijst afgekapt!)"}, ${keep.length} buiten crypto/aandelen/sport binnen ${c.maxHours} uur, ${mk.length} markten met Polymarket-link → ${added} nieuw gekoppeld, ${rejected} afgekeurd`;
   if (added) await agent.log("xarb", `Strategie 13: ${added} nieuwe markten gekoppeld met Polymarket (door predict.fun zelf vermeld, vraag en einddatum gecontroleerd).`);
   return msg;
 }
@@ -211,7 +214,8 @@ async function cash(db: SupabaseClient, c: XpaCfg) {
 
 const SEEN = new Map<string, number>();
 const PFB = new Map<string, { book: KBook; at: number }>();
-let ROT = 0;
+const PMB = new Map<string, { book: PBook; at: number }>();
+let ROT = 0, PMROT = 0;
 
 // deno-lint-ignore no-explicit-any
 type Pair = Record<string, any>;
@@ -296,12 +300,25 @@ async function scan(db: SupabaseClient, agent: Agent, c: XpaCfg, ms: number): Pr
   while (Date.now() - t0 < ms) {
     polls++;
     const now = Date.now();
-    const { data: pairs } = await db.from("pm_xpa_pairs").select("*").eq("status", "active").gt("end_ts", iso(now + STOP_BEFORE_MS)).lt("end_ts", iso(now + c.maxHours * 3600_000)).order("end_ts").limit(400);
-    if (!pairs?.length) { await sleep(5000); continue; }
+    // ALLE actieve koppelingen (niet alleen de eerste 400); Polymarket-boeken per ronde voor een roterend deel van 200 markten
+    // (zo is elk boek hooguit ±25 s oud), de rest uit het geheugen. Boeken ouder dan 60 s tellen niet mee.
+    const pairs: Pair[] = [];
+    for (let from = 0; from < 6000; from += 1000) {
+      const { data } = await db.from("pm_xpa_pairs").select("*").eq("status", "active").gt("end_ts", iso(now + STOP_BEFORE_MS)).lt("end_ts", iso(now + c.maxHours * 3600_000)).order("end_ts").range(from, from + 999);
+      pairs.push(...(data ?? []));
+      if ((data ?? []).length < 1000) break;
+    }
+    if (!pairs.length) { await sleep(5000); continue; }
     try {
-      const toks = [...new Set(pairs.flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean))];
+      const slice = Array.from({ length: Math.min(200, pairs.length) }, (_, i) => pairs[(PMROT + i) % pairs.length]);
+      PMROT = (PMROT + slice.length) % Math.max(1, pairs.length);
+      const toks = [...new Set(slice.flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean))];
+      for (let i = 0; i < toks.length; i += 200) for (const [k, v] of await pmBooks(toks.slice(i, i + 200))) PMB.set(k, { book: v, at: Date.now() });
       const books = new Map<string, PBook>();
-      for (let i = 0; i < toks.length; i += 200) for (const [k, v] of await pmBooks(toks.slice(i, i + 200))) books.set(k, v);
+      for (const p of pairs) for (const t of [p.pm_yes_token, p.pm_no_token]) {
+        const x = PMB.get(t);
+        if (x && Date.now() - x.at < 60_000) books.set(t, x.book);
+      }
       // predict.fun: per keer maar een paar orderboeken (gedeelde API-limiet), de beloftevolste eerst
       const score = (p: Pair) => {
         const y = books.get(p.pm_yes_token)?.asks[0]?.price ?? 1, n = books.get(p.pm_no_token)?.asks[0]?.price ?? 1;
