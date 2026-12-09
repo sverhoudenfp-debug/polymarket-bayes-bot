@@ -55,42 +55,33 @@ function useNow(ms: number) {
 
 // ---------------------------------------------------------------- pagina
 
-/** Bovenste laag: kies welke strategie je bekijkt. Strategie 6 blijft de hoofdstrategie (standaard). */
-export default function Command({ data, initial }: { data: Record<"6" | "10", SData>; initial: "6" | "10" }) {
-  const [which, setWhich] = useState<"6" | "10">(initial);
-  const pick = (w: "6" | "10") => { setWhich(w); try { window.history.replaceState(null, "", w === "10" ? "/?s=10" : "/"); } catch { /* niet erg */ } window.scrollTo({ top: 0, behavior: "smooth" }); };
+/** Bovenste laag: strategie 6 (hoofdstrategie). Strategie 10 is op 9 dec verwijderd (keuze eigenaar). */
+export default function Command({ data }: { data: Record<"6", SData> }) {
   return (
-    <main className={`cx cx-s${which}`}>
+    <main className="cx cx-s6">
       <div className="cx-bg" aria-hidden />
-      <StratSwitch data={data} which={which} pick={pick} />
-      <View key={which} prof={PROFS[which]} {...data[which]} />
+      <StratCard stats={data["6"].stats} />
+      <View prof={PROFS["6"]} {...data["6"]} />
     </main>
   );
 }
 
-/** Twee vensters naast elkaar: tik om te wisselen. Elk toont zijn eigen saldo en resultaat (ververst elke 10 s). */
-function StratSwitch({ data, which, pick }: { data: Record<"6" | "10", SData>; which: "6" | "10"; pick: (w: "6" | "10") => void }) {
-  const [st, setSt] = useState<Record<string, XcStats | null>>({ "6": data["6"].stats, "10": data["10"].stats });
+/** Kaart met saldo en resultaat van strategie 6 (ververst elke 10 s). */
+function StratCard({ stats }: { stats: XcStats | null }) {
+  const [x0, setX] = useState<XcStats | null>(stats);
   useEffect(() => {
-    const load = async () => {
-      const [a, b] = await Promise.all([get<XcStats[]>("pm_xu15_stats?select=*"), get<XcStats[]>("pm_xp_stats?select=*")]);
-      setSt((p) => ({ "6": a?.[0] ?? p["6"], "10": b?.[0] ?? p["10"] }));
-    };
+    const load = async () => { const a = await get<XcStats[]>("pm_xu15_stats?select=*"); if (a?.[0]) setX(a[0]); };
     const t = setInterval(load, 10_000);
     return () => clearInterval(t);
   }, []);
+  const P = PROFS["6"], x = x0 ?? ({} as XcStats), bank = N(x.bankroll ?? 100), bal = N(x.balance ?? bank), pnl = bal - bank;
   return (
-    <div className="cx-sw" role="tablist" aria-label="Strategie">
-      {(["6", "10"] as const).map((w) => {
-        const P = PROFS[w], x = st[w] ?? ({} as XcStats), bank = N(x.bankroll ?? 100), bal = N(x.balance ?? bank), pnl = bal - bank;
-        return (
-          <button key={w} role="tab" aria-selected={which === w} className={`cx-sw-b ${which === w ? "on" : ""}`} style={{ "--a": P.accent } as CSSProperties} onClick={() => pick(w)}>
-            <i className="cx-sw-n">{w}</i>
-            <span className="cx-sw-t"><b>{w === "6" ? "Hoofdstrategie" : "Test"} · {P.pm} ⇄ {P.k}</b><em>{w === "6" ? "15 min · zelfde prijsbron" : "5 + 15 min · startprijs-regel"}</em></span>
-            <span className="cx-sw-v"><b>{usd(bal)}</b><em className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl, true)}</em></span>
-          </button>
-        );
-      })}
+    <div className="cx-sw">
+      <div className="cx-sw-b on" style={{ "--a": P.accent } as CSSProperties}>
+        <i className="cx-sw-n">6</i>
+        <span className="cx-sw-t"><b>Hoofdstrategie · {P.pm} ⇄ {P.k}</b><em>15 min · zelfde prijsbron</em></span>
+        <span className="cx-sw-v"><b>{usd(bal)}</b><em className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl, true)}</em></span>
+      </div>
     </div>
   );
 }
