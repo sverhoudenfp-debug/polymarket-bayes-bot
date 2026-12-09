@@ -62,7 +62,7 @@ export class PmFeed {
   books = new Map<string, { bids: Map<number, number>; asks: Map<number, number>; at: number }>();
   msgs = 0; open = false; err = "";
   private ws: WebSocket | null = null;
-  private ping: number | null = null;
+  private ping: ReturnType<typeof setInterval> | null = null;
   start(tokens: string[]) {
     try { this.ws = new WebSocket("wss://ws-subscriptions-clob.polymarket.com/ws/market"); } catch (e) { this.err = String(e); return; }
     this.ws.onopen = () => {
