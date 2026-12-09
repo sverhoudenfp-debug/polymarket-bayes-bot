@@ -27,13 +27,14 @@ import { jobXo } from "./xo.ts";
 import { pfGet } from "./predictfun.ts";
 import { jobXpa } from "./xpa.ts";
 import { jobXka } from "./xka.ts";
+import { probeLive } from "./live.ts";
 import { jobOmx } from "./omenx.ts";
 import { jobXus } from "./xus.ts";
 import { jobLad } from "./lad.ts";
 
 const LABEL: Record<string, string> = {
   xsync: "Kalshi scannen en markten koppelen", xscan: "Prijzen vergelijken en kansen berekenen", xsettle: "Posities controleren en afwikkelen",
-  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", pfscan: "Diagnose predict.fun markten (alleen-lezen)", pfprobe: "Diagnose predict.fun (alleen-lezen)", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xpa: "Test: Polymarket ↔ predict.fun alle markten (strategie 13)", xka: "Test: Kalshi ↔ predict.fun alle markten (strategie 14)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
+  xdaily: "Dagoverzicht maken", xc15: "Kruis-arbitrage 15 min: Polymarket ↔ Kalshi", xc60probe: "Diagnose uur-markten", usprobe: "Diagnose Polymarket US", pfscan: "Diagnose predict.fun markten (alleen-lezen)", pfprobe: "Diagnose predict.fun (alleen-lezen)", uspost: "Diagnose Polymarket US (alleen-lezen opvragingen)", xu15: "Kruis-arbitrage 15 min: Polymarket US ↔ Kalshi", xg15: "Kruis-arbitrage 15 min: Polymarket US ↔ Gemini (strategie 8)", xl: "Test: Polymarket ↔ Limitless 15 + 5 min (strategie 9)", xp: "Test: Polymarket ↔ predict.fun 15 + 5 min (strategie 10)", omx: "OmenX meekijken (vervangen door strategie 11)", xo: "Test: OmenX ↔ Kalshi 15 min (strategie 11)", xpa: "Test: Polymarket ↔ predict.fun alle markten (strategie 13)", xka: "Test: Kalshi ↔ predict.fun alle markten (strategie 14)", wsprobe: "Diagnose live-verbindingen (alleen-lezen)", xus: "Alle markten: Polymarket US ↔ Kalshi", lad: "Trap-arbitrage (strategie 7)", btc5: "BTC 5-minuten: prijzen volgen en kopen",
 };
 
 Deno.serve(async (req) => {
@@ -53,7 +54,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" || job === "pfscan" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "xpa" || job === "xka" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" || job === "pfscan" || job === "wsprobe" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "xpa" || job === "xka" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
@@ -77,6 +78,10 @@ Deno.serve(async (req) => {
     else if (job === "xo") msg = await jobXo(db, s, agent);
     else if (job === "xpa") msg = await jobXpa(db, s, agent);
     else if (job === "xka") msg = await jobXka(db, s, agent);
+    else if (job === "wsprobe") {
+      const { data: ps } = await db.from("pm_xpa_pairs").select("pf_market_id, pm_yes_token, pm_no_token").eq("status", "active").gt("end_ts", new Date().toISOString()).limit(Number(new URL(req.url).searchParams.get("n") ?? 300));
+      msg = await probeLive((ps ?? []).map((p) => String(p.pf_market_id)), (ps ?? []).flatMap((p) => [p.pm_yes_token, p.pm_no_token]).filter(Boolean));
+    }
     else if (job === "omx") msg = await jobOmx(db);
     else if (job === "xus") msg = await jobXus(db, s, agent);
     else if (job === "lad") msg = await jobLad(db, s, agent);
