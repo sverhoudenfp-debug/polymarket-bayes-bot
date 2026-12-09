@@ -72,7 +72,7 @@ export default function HpView() {
           Koopt in elke markt die binnen een uur afloopt de kant die 97–98¢ kost: wint die kant, dan krijg je $1 per aandeel (±2–4% winst).
           Crypto up/down pas in het laatste stukje (5 min: laatste 60 s · 15 min: laatste 2 min · 1 uur en langer: laatste 5 min).
           Alleen bij een echte marktprijs (het bod ligt hooguit 4¢ onder de koopprijs). Inzet 10% van het testsaldo per trade, 1 keer per markt.
-          Noodrem: zakt het bod onder 70¢, dan verkopen. Anders vasthouden tot de uitslag.
+          Geen noodrem: elke trade wordt vastgehouden tot de uitslag.
         </p>
 
         <section className="am-p hp-top" style={{ ["--acc" as string]: "#ff7a45" }}>

@@ -28,7 +28,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const cents = (x: number) => `${(x * 100).toFixed(1)}¢`;
 
 export const hpCfg = (s: S) => ({
-  min: Number(s.hp_min_price ?? 0.97), max: Number(s.hp_max_price ?? 0.98), stop: Number(s.hp_stop_price ?? 0.7),
+  min: Number(s.hp_min_price ?? 0.97), max: Number(s.hp_max_price ?? 0.98), stop: Number(s.hp_stop_price ?? 0), // 0 = geen noodrem (keuze eigenaar 9 dec)
   stakePct: Number(s.hp_stake_pct ?? 0.1), bankroll: Number(s.hp_bankroll ?? 200), resetAt: String(s.hp_reset_at ?? "1970-01-01"),
   horizonMs: 60 * 60_000,
 });
@@ -289,7 +289,7 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
       const board: BoardRow[] = [];
       // 1) noodrem op open posities
       for (const p of open) {
-        if (p.status !== "open") continue;
+        if (p.status !== "open" || c.stop <= 0) continue; // noodrem uit: altijd vasthouden tot de uitslag
         const b = feed.book(String(p.token_id));
         const bid = b?.bids[0]?.price;
         if (bid === undefined || bid >= c.stop) { stopSeen.delete(p.id); continue; }

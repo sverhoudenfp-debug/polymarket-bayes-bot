@@ -152,7 +152,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
       hp_stake_pct: { label: "Inzet per trade", help: "Deel van het actuele testsaldo. Standaard 10%.", unit: "pct" },
       hp_min_price: { label: "Laagste koopprijs", help: "Standaard 96¢.", unit: "cents" },
       hp_max_price: { label: "Hoogste koopprijs", help: "Standaard 98¢.", unit: "cents" },
-      hp_stop_price: { label: "Noodrem onder", help: "Verkopen als het bod hieronder zakt. Standaard 70¢.", unit: "cents" },
+      hp_stop_price: { label: "Noodrem onder", help: "Verkopen als het bod hieronder zakt. 0 = geen noodrem (standaard).", unit: "cents" },
     },
   },
   {
