@@ -254,12 +254,24 @@ async function settle(db: SupabaseClient, agent: Agent): Promise<string> {
 
 export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<string> {
   const c = hpCfg(s), t0 = Date.now();
-  const settled = await settle(db, agent);
-  if (s.kill_switch || s.hp_kill_switch || s.hp_enabled === false) return `strategie 15 staat uit/noodstop. ${settled}`;
-  const uni = await universe();
+  const settling = settle(db, agent).catch(() => ""); // uitslagen op de achtergrond
+  if (s.kill_switch || s.hp_kill_switch || s.hp_enabled === false) return `strategie 15 staat uit/noodstop. ${await settling}`;
+  // Lijst van markten: uit het geheugen van de vorige ronde (zodat er meteen elke seconde gekeken wordt) en op de
+  // achtergrond vernieuwd; alleen de allereerste keer wachten.
+  const { data: cached } = await db.from("pm_private").select("value").eq("key", "hp_universe").maybeSingle();
+  let uni: Awaited<ReturnType<typeof universe>>;
+  const fresh = universe().then(async (u) => {
+    await db.from("pm_private").upsert({ key: "hp_universe", value: JSON.stringify({ at: Date.now(), ...u }) });
+    return u;
+  });
+  try {
+    const cu = cached?.value ? JSON.parse(String(cached.value)) : null;
+    if (cu && Date.now() - Number(cu.at) < 5 * 60_000) uni = { list: cu.list, sport: cu.sport, total: cu.total }; else uni = await fresh;
+  } catch { uni = await fresh; }
+  fresh.then((u) => { uni = u; }, () => {});
   const { data: openRows } = await db.from("pm_hp_positions").select("*").eq("status", "open");
   const open = openRows ?? [];
-  const { data: doneRows } = await db.from("pm_hp_positions").select("market_id").in("market_id", uni.list.map((m) => m.id));
+  const { data: doneRows } = await db.from("pm_hp_positions").select("market_id").gt("end_ts", iso(Date.now() - 60_000));
   const done = new Set([...(doneRows ?? []).map((r) => String(r.market_id)), ...open.map((p) => String(p.market_id))]);
   // Alleen live meeluisteren bij markten die (bijna) in hun koopvenster zitten + open posities (noodrem).
   // Crypto up/down buiten het venster geven heel veel prijsberichten en kosten dan alleen rekenkracht.
@@ -330,5 +342,6 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
       await sleep(Math.max(100, 1000 - (Date.now() - now)));
     }
   } finally { feed.close(); }
+  const settled = await settling;
   return `Polymarket bijna zeker (strategie 15): ${uni.list.length} markten binnen 1 uur (${uni.sport} sport overgeslagen), ${polls} rondes${feed.open ? " live" : ""}${events.length ? ` · ${events.join(" · ")}` : ""}${settled ? ` · ${settled}` : ""}`;
 }
