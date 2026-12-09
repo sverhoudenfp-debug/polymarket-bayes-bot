@@ -18,7 +18,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class PfFeed {
   // deno-lint-ignore no-explicit-any
   raw = new Map<string, { data: any; at: number }>();
-  msgs = 0; open = false; err = "";
+  msgs = 0; open = false; err = ""; ok = 0; bad = 0; badMsg = "";
   private ws: WebSocket | null = null;
   private req = 1;
   private subs = new Set<string>();
@@ -34,6 +34,7 @@ export class PfFeed {
       try {
         const m = JSON.parse(String(ev.data));
         if (m?.topic === "heartbeat") { this.ws?.send(JSON.stringify({ method: "heartbeat", data: m.data })); return; }
+        if (m?.type === "R") { if (m.success) this.ok++; else { this.bad++; this.badMsg ||= JSON.stringify(m).slice(0, 200); } return; }
         const t = String(m?.topic ?? "");
         if (m?.type === "M" && t.startsWith("predictOrderbook/")) this.raw.set(t.slice(17), { data: m.data, at: Date.now() });
       } catch { /* kapot bericht: overslaan */ }
@@ -42,9 +43,8 @@ export class PfFeed {
   sub(ids: string[]) {
     const fresh = ids.filter((i) => !this.subs.has(i));
     if (!this.open || !fresh.length) return;
-    for (let i = 0; i < fresh.length; i += 50) {
-      this.ws?.send(JSON.stringify({ method: "subscribe", requestId: this.req++, params: fresh.slice(i, i + 50).map((x) => `predictOrderbook/${x}`) }));
-    }
+    // één onderwerp per verzoek (meerdere tegelijk wordt niet altijd allemaal geaccepteerd)
+    for (const x of fresh) this.ws?.send(JSON.stringify({ method: "subscribe", requestId: this.req++, params: [`predictOrderbook/${x}`] }));
     for (const x of fresh) this.subs.add(x);
   }
   /** Boek als het hooguit maxAgeMs oud is (predict.fun stuurt alleen bij een wijziging, dus een stil boek blijft geldig zolang de verbinding open is). */
@@ -86,7 +86,8 @@ export class PmFeed {
   sub(tokens: string[]) {
     const fresh = tokens.filter((t) => t && !this.subs.has(t));
     if (!this.open || !fresh.length) return;
-    for (let i = 0; i < fresh.length; i += 200) this.ws?.send(JSON.stringify({ assets_ids: fresh.slice(i, i + 200), type: "market" }));
+    // eerste bericht: alle tokens in één keer; later toevoegen met "operation: subscribe"
+    this.ws?.send(JSON.stringify(this.subs.size ? { assets_ids: fresh, operation: "subscribe" } : { assets_ids: fresh, type: "market" }));
     for (const t of fresh) this.subs.add(t);
   }
   // deno-lint-ignore no-explicit-any
@@ -123,7 +124,7 @@ export async function probeLive(pfIds: string[], pmTokens: string[]): Promise<st
   await Promise.all([pf.ready(), pm.ready()]);
   await sleep(8000);
   const out = {
-    pf: { open: pf.open, err: pf.err, msgs: pf.msgs, books: pf.raw.size, of: pfIds.length, ex: [...pf.raw.entries()].slice(0, 1).map(([k, v]) => ({ k, top: JSON.stringify(v.data).slice(0, 200) })) },
+    pf: { open: pf.open, err: pf.err, msgs: pf.msgs, ok: pf.ok, bad: pf.bad, badMsg: pf.badMsg, books: pf.raw.size, of: pfIds.length, ex: [...pf.raw.entries()].slice(0, 1).map(([k, v]) => ({ k, top: JSON.stringify(v.data).slice(0, 200) })) },
     pm: { open: pm.open, err: pm.err, msgs: pm.msgs, books: pm.books.size, of: pmTokens.length, ex: pmTokens.slice(0, 1).map((t) => { const b = pm.book(t); return b ? { ask: b.asks[0], bid: b.bids[0] } : null; }) },
   };
   pf.close(); pm.close();
