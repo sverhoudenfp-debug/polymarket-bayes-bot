@@ -12,7 +12,7 @@ import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { Agent } from "./agent.ts";
 import { short } from "./agent.ts";
 import { pmFeeModel } from "./cross_arb.ts";
-import { type BoardRow, PmFeed } from "./live.ts";
+import { type BoardRow, PmFeed, writeBoard } from "./live.ts";
 import { gammaGet, parseArr } from "./polymarket.ts";
 import { levelsUsed } from "./xc15.ts";
 import { pmBooks } from "./xl.ts";
@@ -337,7 +337,7 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
         // ranglijst: dichtst bij de koopband (96–98¢) bovenaan
         const dist = (r: BoardRow) => r.best === null ? 9 : (r.side.includes("leeg boek") ? 1 : 0) + (r.best >= c.min && r.best <= c.max ? 0 : r.best > c.max ? r.best - c.max : c.min - r.best);
         const rows = [...board].sort((x, y) => dist(x) - dist(y)).map((r) => ({ ...r, best: r.best }));
-        db.from("pm_live_board").upsert({ strategy: 15, rows, meta: { live: feed.open, markets: uni.list.length, sport_skipped: uni.sport, total: uni.total, band: [c.min, c.max] }, updated_at: iso() }).then(() => {}, () => {});
+        writeBoard(db, 15, rows, { live: feed.open, markets: uni.list.length, sport_skipped: uni.sport, total: uni.total, band: [c.min, c.max] }, true).then(() => {}, () => {});
       }
       await sleep(Math.max(100, 1000 - (Date.now() - now)));
     }

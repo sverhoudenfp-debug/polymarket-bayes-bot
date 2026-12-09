@@ -349,7 +349,7 @@ async function scan(db: SupabaseClient, agent: Agent, c: XpaCfg, ms: number): Pr
         board.push({ id: p.id, q: p.pm_question ?? "", end: p.end_ts, best: best === null ? null : r4(best), side: k === "pmY_pfN" ? "JA Polymarket + NEE predict.fun" : "NEE Polymarket + JA predict.fun", net: plans[k].pairs >= 1 ? r4(plans[k].netPerPair) : null });
         if (best !== null) {
           const lb = lastBest.get(p.id);
-          if (!lb || (Math.abs(lb.v - best) > 0.004 && now - lb.at > 15_000) || now - lb.at > 120_000) {
+          if (!lb || (Math.abs(lb.v - best) > 0.01 && now - lb.at > 120_000) || now - lb.at > 600_000) {
             lastBest.set(p.id, { v: best, at: now });
             db.from("pm_xpa_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id).then(() => {}, () => {});
           }

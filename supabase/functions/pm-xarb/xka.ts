@@ -309,7 +309,7 @@ async function scan(db: SupabaseClient, agent: Agent, c: XkaCfg, ms: number): Pr
         board.push({ id: p.id, q: p.pf_question ?? "", end: p.end_ts, best: best === null ? null : r4(best), side: `${ks === "yes" ? "JA" : "NEE"} Kalshi + ${ps === "yes" ? "JA" : "NEE"} predict.fun`, net: plans[kk].pairs >= 1 ? r4(plans[kk].netPerPair) : null, k: p.kalshi_ticker });
         if (best !== null) {
           const lb = lastBest.get(p.id);
-          if (!lb || (Math.abs(lb.v - best) > 0.004 && now - lb.at > 15_000) || now - lb.at > 120_000) {
+          if (!lb || (Math.abs(lb.v - best) > 0.01 && now - lb.at > 120_000) || now - lb.at > 600_000) {
             lastBest.set(p.id, { v: best, at: now });
             db.from("pm_xka_pairs").update({ best_combined: r4(best), best_at: iso() }).eq("id", p.id).then(() => {}, () => {});
           }

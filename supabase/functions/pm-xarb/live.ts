@@ -136,7 +136,13 @@ export async function probeLive(pfIds: string[], pmTokens: string[]): Promise<st
 export type BoardRow = { id: number; q: string; end: string; best: number | null; side: string; net: number | null; k?: string };
 /** Eén rij per strategie met ALLE gevolgde markten, goedkoopste paar bovenaan (hooguit elke 2 s geschreven). */
 // deno-lint-ignore no-explicit-any
-export async function writeBoard(db: any, strategy: number, rows: BoardRow[], meta: Record<string, unknown> = {}) {
-  const sorted = [...rows].sort((a, b) => (a.best ?? 9) - (b.best ?? 9));
+const LAST_BOARD = new Map<number, { sig: string; at: number }>();
+/** Zuinig met de database: hooguit elke 10 s, en alleen als er iets veranderd is (anders elke 60 s een "nog live"-teken). */
+export async function writeBoard(db: any, strategy: number, rows: BoardRow[], meta: Record<string, unknown> = {}, presorted = false) {
+  const sorted = presorted ? rows : [...rows].sort((a, b) => (a.best ?? 9) - (b.best ?? 9));
+  const sig = JSON.stringify(sorted.map((r) => [r.id, r.best, r.side]));
+  const last = LAST_BOARD.get(strategy), now = Date.now();
+  if (last && (now - last.at < 10_000 || (last.sig === sig && now - last.at < 60_000))) return;
+  LAST_BOARD.set(strategy, { sig, at: now });
   await db.from("pm_live_board").upsert({ strategy, rows: sorted, meta, updated_at: new Date().toISOString() });
 }
