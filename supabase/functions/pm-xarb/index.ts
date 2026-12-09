@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
   if (!LABEL[job]) return new Response(JSON.stringify({ error: "onbekende taak" }), { status: 400 });
 
   // nooit twee keer dezelfde job tegelijk (idempotent)
-  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" || job === "pfscan" || job === "wsprobe" ? 5 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "xpa" || job === "xka" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
+  const { data: got } = await db.rpc("pm_try_lock", { p_job: job, p_seconds: job === "usprobe" || job === "uspost" || job === "pfprobe" || job === "pfscan" || job === "wsprobe" ? 5 : job === "xpa" || job === "xka" ? 58 : job === "btc5" || job === "xc15" || job === "xu15" || job === "xg15" || job === "xl" || job === "xp" || job === "xo" || job === "xpa" || job === "xka" || job === "omx" || job === "xus" || job === "lad" || job === "xscan" ? 75 : 170 });
   if (!got) return new Response(JSON.stringify({ [job]: "overgeslagen: vorige ronde loopt nog" }));
 
   const { data: s } = await db.from("pm_settings").select("*").eq("id", 1).single();
