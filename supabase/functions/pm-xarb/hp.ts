@@ -122,7 +122,7 @@ export function auditHp(p: any): Check[] {
 
 // ---------------------------------------------------------------- markten van het komende uur
 
-type Mk = { id: string; slug: string; question: string; end: number; kind: Kind; tokens: [string, string]; outcomes: [string, string]; fee: FeeModel; condition: string };
+type Mk = { id: string; slug: string; question: string; end: number; kind: Kind; tokens: [string, string]; outcomes: [string, string]; fee: FeeModel; condition: string; gp: [number, number] };
 
 // deno-lint-ignore no-explicit-any
 async function universe(): Promise<{ list: Mk[]; sport: number; total: number }> {
@@ -139,7 +139,8 @@ async function universe(): Promise<{ list: Mk[]; sport: number; total: number }>
       const end = Date.parse(String(m.endDate ?? ""));
       if (!Number.isFinite(end)) continue;
       out.set(String(m.id), { id: String(m.id), slug: String(m.slug ?? ""), question: String(m.question ?? ""), end, kind: kindOf(String(m.slug ?? ""), String(m.question ?? "")),
-        tokens: [toks[0], toks[1]], outcomes: [outs[0], outs[1]], fee: pmFeeModel(m), condition: String(m.conditionId ?? "") });
+        tokens: [toks[0], toks[1]], outcomes: [outs[0], outs[1]], fee: pmFeeModel(m), condition: String(m.conditionId ?? ""),
+        gp: [Number(parseArr(m.outcomePrices)[0] ?? NaN), Number(parseArr(m.outcomePrices)[1] ?? NaN)] });
     }
     if (raw.length < 100) break;
     const last = String((raw[raw.length - 1] as S).endDate ?? "");
@@ -260,8 +261,11 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
   const open = openRows ?? [];
   const { data: doneRows } = await db.from("pm_hp_positions").select("market_id").in("market_id", uni.list.map((m) => m.id));
   const done = new Set([...(doneRows ?? []).map((r) => String(r.market_id)), ...open.map((p) => String(p.market_id))]);
+  // Alleen live meeluisteren bij markten die (bijna) in hun koopvenster zitten + open posities (noodrem).
+  // Crypto up/down buiten het venster geven heel veel prijsberichten en kosten dan alleen rekenkracht.
+  const watchNow = (m: Mk, t: number) => m.end - t <= windowMs(m.kind) + 30_000;
   const feed = new PmFeed();
-  feed.start([...new Set([...uni.list.flatMap((m) => m.tokens), ...open.map((p) => String(p.token_id))])]);
+  feed.start([...new Set([...uni.list.filter((m) => watchNow(m, Date.now())).flatMap((m) => m.tokens), ...open.map((p) => String(p.token_id))])]);
   await feed.ready();
   await sleep(1500);
   let st = await cash(db, c), polls = 0, lastBoard = 0;
@@ -285,10 +289,17 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
         }
       }
       // 2) kansen zoeken in alle markten van het komende uur
+      feed.sub(uni.list.filter((m) => watchNow(m, now)).flatMap((m) => m.tokens)); // venster gaat open: nu live meeluisteren
       for (const m of uni.list) {
         const left = m.end - now;
         if (left <= 0) continue;
         const a = feed.book(m.tokens[0]), b = feed.book(m.tokens[1]);
+        if (!a && !b) {
+          // nog niet live gevolgd: laatste Polymarket-prijs tonen (alleen voor de lijst, er wordt niet op gekocht)
+          const hiG = Math.max(m.gp[0] || 0, m.gp[1] || 0), sG = (m.gp[0] || 0) >= (m.gp[1] || 0) ? 0 : 1;
+          board.push({ id: Number(m.id), q: m.question, end: iso(m.end), best: hiG || null, side: hiG ? `${m.outcomes[sG]}${done.has(m.id) ? " · gekocht" : m.kind !== "other" ? ` · koopt vanaf laatste ${windowMs(m.kind) / 1000} s` : ""}` : "", net: null });
+          continue;
+        }
         const asks: [Level | undefined, Level | undefined] = [a?.asks[0], b?.asks[0]];
         const hi = Math.max(asks[0]?.price ?? 0, asks[1]?.price ?? 0);
         const sideHi = (asks[0]?.price ?? 0) >= (asks[1]?.price ?? 0) ? 0 : 1;
@@ -309,7 +320,7 @@ export async function jobHp(db: SupabaseClient, s: S, agent: Agent): Promise<str
           if (np) open.push(np);
         } else done.delete(m.id); // prijs was al weg (niets gekocht): later opnieuw proberen mag
       }
-      if (now - lastBoard > 2000) {
+      if (now - lastBoard > 3000) {
         lastBoard = now;
         // ranglijst: dichtst bij de koopband (96–98¢) bovenaan
         const dist = (r: BoardRow) => r.best === null ? 9 : (r.side.includes("leeg boek") ? 1 : 0) + (r.best >= c.min && r.best <= c.max ? 0 : r.best > c.max ? r.best - c.max : c.min - r.best);
