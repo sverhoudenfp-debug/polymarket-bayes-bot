@@ -143,6 +143,19 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
     },
   },
   {
+    title: "Strategie 15 (test) — Bijna zeker: alleen Polymarket, markten die binnen 1 uur aflopen (geen sport · alleen paper)",
+    note: "Koopt de kant van 96–98¢. Crypto up/down pas in het laatste stukje (5 min: 60 s · 15 min: 2 min · langer: 5 min). 1 keer per markt.",
+    fields: {
+      hp_enabled: { label: "Strategie aan", help: "Elke seconde alle markten van het komende uur.", unit: "bool" },
+      hp_kill_switch: { label: "Noodstop strategie 15", help: "Aan = geen nieuwe nep-trades (uitslagen en noodrem werken wel).", unit: "bool" },
+      hp_bankroll: { label: "Testsaldo (start)", help: "Standaard $200.", unit: "usd" },
+      hp_stake_pct: { label: "Inzet per trade", help: "Deel van het actuele testsaldo. Standaard 10%.", unit: "pct" },
+      hp_min_price: { label: "Laagste koopprijs", help: "Standaard 96¢.", unit: "cents" },
+      hp_max_price: { label: "Hoogste koopprijs", help: "Standaard 98¢.", unit: "cents" },
+      hp_stop_price: { label: "Noodrem onder", help: "Verkopen als het bod hieronder zakt. Standaard 70¢.", unit: "cents" },
+    },
+  },
+  {
     title: "Strategie 14 (test) — Alle markten Kalshi ↔ predict.fun (geen crypto, aandelen of sport · alleen paper)",
     note: "Zelfde regels als strategie 12 en 13. Koppelen via een gecontroleerde keten: predict.fun → Polymarket (door predict.fun zelf vermeld) → Kalshi (door de AI van strategie 12 goedgekeurd).",
     fields: {
@@ -177,7 +190,7 @@ const GROUPS: { title: string; note?: string; fields: Record<string, Meta> }[] =
   },
 ];
 // Alleen strategie 6 · 15 min is actief; de andere strategieën zijn gepauzeerd en staan hier niet meer.
-const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title.startsWith("Strategie 14") || g.title === "Algemeen");
+const ACTIVE = GROUPS.filter((g) => g.title.startsWith("Strategie 6 — 15 min") || g.title.startsWith("Strategie 9") || g.title.startsWith("Strategie 10") || g.title.startsWith("Strategie 11") || g.title.startsWith("Strategie 12") || g.title.startsWith("Strategie 13") || g.title.startsWith("Strategie 14") || g.title.startsWith("Strategie 15") || g.title === "Algemeen");
 
 // weergave ↔ opslag (pct en cents tonen we ×100)
 const toView = (u: Unit, v: unknown) => (u === "pct" || u === "cents" ? Number(v) * 100 : Number(v));
