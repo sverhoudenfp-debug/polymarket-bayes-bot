@@ -115,7 +115,7 @@ export default async function Page() {
         </section>
 
         <p className="muted small">
-          {ok && data!.at ? `Server bijgewerkt ${new Date(data!.at.replace(" ", "T") + ":00Z").toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ` : ""}
+          {ok && data!.at ? `Server bijgewerkt ${new Date(data!.at.replace(" ", "T") + ":00Z").toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" })} · ` : ""}
           ververst elke minuut · bron: <a href={SRC} target="_blank" rel="noreferrer">statuspagina van de server</a>
         </p>
       </main>
