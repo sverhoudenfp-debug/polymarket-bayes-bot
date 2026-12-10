@@ -127,7 +127,6 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
         <div className="cx-top-r">
           <span className={`cx-live ${live ? "on" : ""}`}><i />{live ? "Live" : "Gepauzeerd"}</span>
           <span className="cx-clock">{clock}</span>
-          <Link href="/allemarkten" className="cx-btn">Alle markten</Link>
           <Link href="/bijnazeker" className="cx-btn">Bijna zeker</Link>
           <Link href="/marketmaker" className="cx-btn">Market-maker</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>

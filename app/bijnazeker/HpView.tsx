@@ -63,7 +63,6 @@ export default function HpView() {
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER · TEST</span>
-          <Link className="w-pill link" href="/allemarkten">Alle markten</Link>
           <Link className="w-pill link" href="/marketmaker">Market-maker</Link>
           <Link className="w-pill link" href="/">← Strategie 6</Link>
         </div>
