@@ -40,6 +40,9 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
   const job = new URL(req.url).searchParams.get("job") ?? "";
+  // Tijdelijk uit om de (gratis, overbelaste) database te ontlasten — 10 dec. Geen enkele databasevraag voor deze taken:
+  //   xsync = koppelingen zoeken voor strategie 12 (verreweg de zwaarste zoekvragen), xka = strategie 14 (hangt van 12 af).
+  if (job === "xsync" || job === "xka") return new Response(JSON.stringify({ [job]: "tijdelijk uit (database ontlasten)" }));
 
   // instellingen vanaf het dashboard: eigen beveiliging met wachtwoord
   if (job === "settings") return await handleSettings(req, db);
