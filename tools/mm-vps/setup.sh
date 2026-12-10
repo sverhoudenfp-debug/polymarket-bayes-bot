@@ -25,6 +25,13 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq build-essential pkg-config curl git python3 ca-certificates >/dev/null
 
+# kleine servers (1 GB geheugen): 2 GB wisselgeheugen, anders loopt het bouwen vast
+if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 1900000 ] && ! swapon --show | grep -q /swapfile; then
+  echo "   (klein geheugen: 2 GB wisselgeheugen aanmaken)"
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "== 2/5 aparte gebruiker 'mm' (de bot draait niet als root)"
 id mm >/dev/null 2>&1 || useradd -m -s /bin/bash mm
 mkdir -p $ROOT && chown mm:mm $ROOT
