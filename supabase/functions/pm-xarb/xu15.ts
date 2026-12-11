@@ -111,6 +111,8 @@ type KMarket = { ticker: string; target: number | null; open: string; close: str
 export type PBook = { asks: Level[]; bids: Level[]; ageMs?: number };
 /** Max. leeftijd van een Polymarket US-orderboek (ms). Ouder = verouderd (cache) → niet handelen. */
 export const MAX_BOOK_AGE = 4_000;
+/** Strenger bij het echte kopen: het Polymarket US-boek waarop we kopen mag hooguit 2 s oud zijn (zo realistisch mogelijk, alsof het echt geld is). */
+export const BUY_MAX_AGE = 2_000;
 /** Altijd vers ophalen: de gateway cachet anders tot 30 s. */
 export const fresh = (u: string) => fetch(`${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`, { headers: { accept: "application/json", "cache-control": "no-cache" } });
 
@@ -373,6 +375,10 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
     const [pb2, kb2] = await Promise.all([usBooks([pm.slug]), kalshiBook(k.ticker)]);
     const b2 = pb2.get(key);
     if (!b2) return null;
+    if ((b2.ageMs ?? Infinity) > BUY_MAX_AGE) {
+      await db.from("pm_xu15_rounds").update({ ...patch, note: `niet gekocht: Polymarket-prijs ${((b2.ageMs ?? 0) / 1000).toFixed(1)} s oud (max ${BUY_MAX_AGE / 1000} s)`, updated_at: iso() }).eq("id", r.id);
+      return null;
+    }
     const kA2 = kSide === "no" ? kb2.noAsks : kb2.yesAsks;
     const ps2 = planWithStake((b) => planCombo({ pm: b2.asks, k: kA2, pmFee: pm.fee, kFee: k.fee }, c, b, pm.minOrder), c, spent, cash.free);
     const plan2 = ps2?.plan;
@@ -396,8 +402,22 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
   const kAsks = kNow ? (kSide === "no" ? kNow.noAsks : kNow.yesAsks) : [];
   const kBids = kNow ? (kSide === "no" ? kNow.noBids : kNow.yesBids) : (kSide === "no" ? kk.noBids : kk.yesBids);
   const none = { filled: 0, avg: 0, cost: 0, fees: 0, feesKnown: true };
-  const pmFill = pmAsks.length ? simulateIOC(pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee) : none;
+  let pmFill = pmAsks.length ? simulateIOC(pmAsks, pick.plan.pairs, pick.plan.worstA, pm.fee) : none;
   const kFill = kAsks.length ? simulateIOC(kAsks, pick.plan.pairs, kLim, k.fee) : none;
+  // 1b) nacontrole (zoals met echt geld): vlak na het versturen een vers Polymarket-boek. Bieden kopers daar al méér dan
+  //     wat wij zouden betalen, dan was dat goedkope aanbod al weg (verouderde prijs). Alleen aanbod dat minstens zo duur is
+  //     als het hoogste bod van nu, telt als echt gekocht; de rest van de Kalshi-kant wordt hieronder teruggedraaid.
+  let staleNote = "", postBid: number | null = null, pmFilledBefore = pmFill.filled;
+  if (pmFill.filled > 0) {
+    const post = await usBooks([pm.slug]).then((m) => m.get(key) ?? null).catch(() => null);
+    postBid = post?.bids?.length ? Math.max(...post.bids.map((l) => l.price)) : null;
+    if (postBid !== null && postBid > pmFill.avg + 1e-9) {
+      const still = pmAsks.filter((l) => l.price >= postBid! - 1e-9);
+      const refill = still.length ? simulateIOC(still, pick.plan.pairs, pick.plan.worstA, pm.fee) : none;
+      staleNote = `Polymarket-prijs bleek verouderd: kopers boden direct daarna ${(postBid * 100).toFixed(1)}¢, meer dan de ${(pmFill.avg * 100).toFixed(1)}¢ die we zouden betalen → ${refill.filled} van ${pmFill.filled} aandelen telt als gekocht`;
+      pmFill = refill;
+    }
+  }
   if (pmFill.filled === 0 && kFill.filled === 0) {
     await db.from("pm_xu15_rounds").update({ ...patch, note: "beide orders niet gevuld (prijs was al weg) — niets gekocht", updated_at: iso() }).eq("id", r.id);
     return null;
@@ -438,6 +458,7 @@ async function tickXu(db: SupabaseClient, agent: Agent, c: XuCfg, a: string, pm:
     unwind_shares: Math.floor(unwind.sold + 1e-9), unwind_proceeds: r4(unwind.proceeds), unwind_fees: r5(unwind.fees),
     k_unwind_shares: Math.floor(kUnwind.sold + 1e-9), k_unwind_proceeds: r4(kUnwind.proceeds), k_unwind_fees: r4(kUnwind.fees),
     simultaneous: true, pm_delay_ms: pmArr, pm_book_age_ms: pmNow?.ageMs !== undefined ? Math.round(pmNow.ageMs) : undefined,
+    post_check: { bid_after: postBid, wanted: pmFilledBefore, counted: pmFill.filled, stale: !!staleNote }, stale_note: staleNote || undefined,
     combined: pairsFirst ? r4(pmFill.avg + kFill.avg) : rh ? r4(rh.platform === "k" ? pmFill.avg + rh.avg : kFill.avg + rh.avg) : 0, net_expected: 0,
     limits: { max_combined: c.maxCombined, min_net: c.minNet, safety: c.safety },
     book_pm: pmAsks.slice(0, 5), book_k: kAsks.slice(0, 5), k_delay_ms: kArr, gap_zone: 0, big_stake: pick.big || undefined,

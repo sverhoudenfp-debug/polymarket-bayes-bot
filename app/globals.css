@@ -1453,3 +1453,7 @@ body:has(.cx) { background: #05070d; }
 .mm-t th,.mm-t td{padding:5px 8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.07)}
 .mm-t th{font-weight:500;opacity:.6}
 .mm-t td.pos{color:#3ddc84}.mm-t td.neg{color:#ff6b6b}
+
+/* strategie 6: saldo met alleen verse prijzen */
+.cx-fresh { margin-top: 10px; }
+.cx-fresh b.pos { color: #3ddc84; } .cx-fresh b.neg { color: #ff6b6b; }

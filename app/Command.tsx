@@ -7,6 +7,7 @@ import { PnlChart } from "./Hero";
 import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
 import Agent from "./Agent";
 import { type A, bestOf, useLive } from "./useLive";
+import FreshBox from "./FreshBox";
 import { COIN_INFO as COIN, PF_BUFFER_DEFAULT, PROFS, type Prof } from "./strategies";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -149,6 +150,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
               <b><Count v={stake.big} fmt={(x) => usd(x)} /></b><em>bij een grote kans</em>
             </div>
           ) : null}
+          {P.id === "6" ? <FreshBox /> : null}
           {P.gapRule ? <p className="cx-rule">Extra regel: de bot koopt een combinatie alleen als de startprijzen minstens {((cfg.minBufferPct ?? PF_BUFFER_DEFAULT) * 100).toFixed(2)}% in haar voordeel uit elkaar liggen (± ${(47500 * (cfg.minBufferPct ?? PF_BUFFER_DEFAULT)).toFixed(2)} bij BTC). Liggen ze ongewoon dicht bij elkaar, dan slaat hij de ronde over.</p> : null}
         </div>
         {/* tijden hangen af van jouw tijdzone: pas tekenen in de browser (voorkomt verschil tussen server en browser) */}
