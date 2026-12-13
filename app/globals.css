@@ -1457,3 +1457,9 @@ body:has(.cx) { background: #05070d; }
 /* strategie 6: saldo met alleen verse prijzen */
 .cx-fresh { margin-top: 10px; }
 .cx-fresh b.pos { color: #3ddc84; } .cx-fresh b.neg { color: #ff6b6b; }
+
+/* sniper-pagina: saldoverloop */
+.sn-curve { width: 100%; height: 120px; margin-top: 12px; display: block; }
+.sn-curve path { fill: none; stroke-width: 2; }
+.sn-curve .sn-up { stroke: #3ddc84; } .sn-curve .sn-down { stroke: #ff6b6b; }
+.sn-curve .sn-base { stroke: rgba(255,255,255,.18); stroke-dasharray: 4 4; }

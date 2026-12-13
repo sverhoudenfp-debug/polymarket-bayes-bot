@@ -130,6 +130,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
           <span className="cx-clock">{clock}</span>
           <Link href="/bijnazeker" className="cx-btn">Bijna zeker</Link>
           <Link href="/marketmaker" className="cx-btn">Market-maker</Link>
+          <Link href="/sniper" className="cx-btn">Sniper</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>
