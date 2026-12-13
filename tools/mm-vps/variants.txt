@@ -1,0 +1,9 @@
+# Extra papier-versies van de market-maker-bot (naast A en B). De server leest dit elke 10 minuten.
+# Formaat:  letter | naam op de statuspagina | INSTELLING=getal ...
+# Alleen instellingen uit de vaste lijst in sync.sh; altijd MODE=paper. Een gewijzigde regel = nieuwe meting vanaf 0.
+#
+# Alle drie bouwen voort op B (BS_WEIGHT=1, QUOTE_H_CENTS=5, REPRICE_THR_CENTS=4), de enige die bijna quitte draait,
+# en proberen elk op een andere manier te voorkomen dat de bot koopt van snellere handelaren vlak voor een koerssprong.
+c | voorzichtig (B + sneller wegtrekken, langere pauze na vulling) | BS_WEIGHT=1 QUOTE_H_CENTS=5 REPRICE_THR_CENTS=4 PULL_USD=6 PULL_PAUSE_MS=3000 FILL_PAUSE_S=8 NET_CAP_SHARES=10
+d | ver onder de prijs (B + 8¢ marge, alleen duidelijke prijzen) | BS_WEIGHT=1 QUOTE_H_CENTS=8 REPRICE_THR_CENTS=4 ZONE_LO_CENTS=30 ZONE_HI_CENTS=70
+e | rustige minuten (B + niet in de laatste minuut) | BS_WEIGHT=1 QUOTE_H_CENTS=5 REPRICE_THR_CENTS=4 START_QUOTE_S=150 STOP_BEFORE_CLOSE_S=60 PULL_USD=8

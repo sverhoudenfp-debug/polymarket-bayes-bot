@@ -46,7 +46,7 @@ export default async function Page() {
     if (r.ok) data = parse(await r.text());
   } catch { data = null; }
   const ok = !!data && data.v.length > 0;
-  const acc = ["#4cc9f0", "#b388ff"];
+  const acc = ["#4cc9f0", "#b388ff", "#3ddc84", "#ffb454", "#ff6b9a", "#7aa2ff"];
 
   return (
     <>
@@ -65,7 +65,7 @@ export default async function Page() {
       <main className="w-shell">
         <p className="muted small" style={{ margin: 0 }}>
           De open-source bot van dexorynlabs, onveranderd. Per markt zet hij biedingen op UP én DOWN (10 aandelen per bod) en wacht tot iemand ze raakt.
-          Krijgt hij beide kanten samen onder $1, dan is dat winst. A draait met de standaardinstellingen, B met de instellingen die de maker het beste noemt.
+          Krijgt hij beide kanten samen onder $1, dan is dat winst. A draait met de standaardinstellingen, B met de instellingen die de maker het beste noemt. C, D en E zijn eigen proefversies (zelfde bot, alleen andere instellingen) die proberen winstgevend te worden; elke versie telt vanaf het moment dat haar instellingen zijn ingesteld.
           Er is geen startsaldo: hieronder staat de opgetelde winst of verlies. De kleine maker-vergoeding van Polymarket telt niet mee.
         </p>
 
@@ -76,7 +76,7 @@ export default async function Page() {
         {ok && (
           <div className="hp-grid">
             {data!.v.map((v, i) => (
-              <section key={v.name} className="am-p" style={{ ["--acc" as string]: acc[i % 2] }}>
+              <section key={v.name} className="am-p" style={{ ["--acc" as string]: acc[i % acc.length] }}>
                 <h3>{v.name}</h3>
                 <div className="am-bal">
                   <div>
