@@ -21,7 +21,7 @@ id mm >/dev/null 2>&1 || { echo "STOP: eerst de market-maker-installatie (tools/
 
 echo "== 1/5 benodigde programma's"
 export DEBIAN_FRONTEND=noninteractive
-apt-get install -y -qq python3-venv python3-yaml git curl >/dev/null
+apt-get update -qq && apt-get install -y -qq python3-venv python3-yaml git curl >/dev/null
 
 echo "== 2/5 bot ophalen (vaste, nagekeken versie) en papier-aanpassingen toepassen"
 mkdir -p $ROOT/run && chown -R mm:mm $ROOT
