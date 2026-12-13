@@ -2,8 +2,11 @@
 # Formaat:  letter | naam op de statuspagina | INSTELLING=getal ...
 # Alleen instellingen uit de vaste lijst in sync.sh; altijd MODE=paper. Een gewijzigde regel = nieuwe meting vanaf 0.
 #
-# Alle drie bouwen voort op B (BS_WEIGHT=1, QUOTE_H_CENTS=5, REPRICE_THR_CENTS=4), de enige die bijna quitte draait,
-# en proberen elk op een andere manier te voorkomen dat de bot koopt van snellere handelaren vlak voor een koerssprong.
-c | voorzichtig (B + sneller wegtrekken, langere pauze na vulling) | BS_WEIGHT=1 QUOTE_H_CENTS=5 REPRICE_THR_CENTS=4 PULL_USD=6 PULL_PAUSE_MS=3000 FILL_PAUSE_S=8 NET_CAP_SHARES=10
-d | ver onder de prijs (B + 8¢ marge, alleen duidelijke prijzen) | BS_WEIGHT=1 QUOTE_H_CENTS=8 REPRICE_THR_CENTS=4 ZONE_LO_CENTS=30 ZONE_HI_CENTS=70
-e | rustige minuten (B + niet in de laatste minuut) | BS_WEIGHT=1 QUOTE_H_CENTS=5 REPRICE_THR_CENTS=4 START_QUOTE_S=150 STOP_BEFORE_CLOSE_S=60 PULL_USD=8
+# Analyse van A en B (13 dec, 739 markten, ±12.700 vullingen): vrijwel al het verlies zit in vullingen op de GOEDKOPE kant
+# (onder 40¢: die wint veel minder vaak dan de prijs zegt), terwijl vullingen op de favoriet (70¢ en hoger) winst gaven.
+# Achteraf, alleen de vullingen vanaf 70¢: A +$675 over 355 markten, B +$335 over 407 markten.
+# Deze versies bieden daarom alleen op de favoriet: ZONE 0–70 = geen bod op een kant met eerlijke prijs onder 70¢.
+# NET_CAP_SHARES=40: met één kant loopt de voorraad op, dus iets meer ruimte (max ±40 aandelen ≈ $30 risico per markt).
+c | alleen favoriet vanaf 70¢ (A-instellingen) | ZONE_LO_CENTS=0 ZONE_HI_CENTS=70 NET_CAP_SHARES=40
+d | alleen favoriet vanaf 70¢ (B-instellingen) | BS_WEIGHT=1 QUOTE_H_CENTS=5 REPRICE_THR_CENTS=4 ZONE_LO_CENTS=0 ZONE_HI_CENTS=70 NET_CAP_SHARES=40
+e | alleen favoriet vanaf 70¢, pas vanaf minuut 3 | ZONE_LO_CENTS=0 ZONE_HI_CENTS=70 NET_CAP_SHARES=40 START_QUOTE_S=180
