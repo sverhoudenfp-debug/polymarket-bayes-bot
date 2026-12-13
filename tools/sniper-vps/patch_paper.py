@@ -24,7 +24,7 @@ def rep(a, b, n=1):
 
 rep("import random\n", "import json\nimport os\nimport random\n")
 rep('''def _fee_on_notional(notional: float, fee_bps: float) -> float:''',
-'''PAPER_FEE_RATE = float(os.environ.get("PAPER_FEE_RATE", "0.072"))
+'''PAPER_FEE_RATE = float(os.environ.get("PAPER_FEE_RATE", "0.05"))
 PAPER_SLIP = float(os.environ.get("PAPER_SLIP", "0.01"))
 PAPER_FILLS_JSONL = os.environ.get("PAPER_FILLS_JSONL", "")
 
