@@ -20,6 +20,11 @@ DRIE VERSIES naast elkaar (zelfde marktgegevens, elk eigen testsaldo en eigen tr
   C  volledig + late-instapfilter: als B, maar geen nieuwe aankopen in de laatste 6 minuten als de koers binnen
                   0,05% van de startprijs staat (alle 7 dure verliezen van de oude strategie 4 waren zulke late instappen).
 Kans op 'oneens' per afstand van de eindprijs tot de startprijs komt uit de analyse van 4.135 rondes (14 dec).
+  D  alleen de veilige kant: het verschil tussen de Kalshi- en Polymarket-prijs keert terug naar zijn gemiddelde
+                  (gemiddelde van de vorige 4 rondes). Daaruit volgt welk van de twee paren het risico op dubbel verlies
+                  draagt; D koopt alleen het andere paar en houdt vast tot de uitslag (analyse 4.174 rondes, 7 dagen:
+                  dubbel verlies op de veilige kant 5x, op de riskante kant 25x).
+  E  als D, maar alleen als de verwachte verandering minstens 0,005% is (duidelijke richting).
 
 Afstand tot de startprijs wordt gemeten met Binance (openbaar): startprijs = gemiddelde van de minuut voor de start.
 Uitslag: rechtstreeks van Polymarket en Kalshi. Geen sleutels, geen wallet, geen echte orders.
@@ -40,6 +45,11 @@ VERSIONS = {
     "a": dict(name="A — basis (één controle op 60 s voor het einde)", exit="t60", post_check=False, late_filter=False),
     "b": dict(name="B — volledig (bewaken, slim verkopen, nacontrole)", exit="smart", post_check=True, late_filter=False),
     "c": dict(name="C — volledig + geen late instap dicht bij de startprijs", exit="smart", post_check=True, late_filter=True),
+    # D/E (14 dec, analyse 4.174 rondes): het verschil tussen Kalshi- en Polymarket-prijs keert terug naar zijn gemiddelde.
+    # Daardoor is vooraf te zien welke van de twee paren het risico op 'dubbel verlies' draagt. D/E kopen alleen het andere paar
+    # en houden vast tot de uitslag (op die kant is 'oneens' vaker dubbele winst dan dubbel verlies, dus vooraf verkopen kost alleen geld).
+    "d": dict(name="D — alleen de veilige kant (richting bronverschil), vasthouden", exit="none", post_check=True, late_filter=False, direction=True, min_pred=0.0),
+    "e": dict(name="E — als D, maar alleen bij een duidelijke richting", exit="none", post_check=True, late_filter=False, direction=True, min_pred=0.005),
 }
 # kans dat de platforms het oneens zijn, naar afstand (%) van de eindprijs tot de startprijs (analyse 4.135 rondes)
 MISMATCH_RATE = [(0.005, 0.26), (0.01, 0.22), (0.02, 0.063), (0.03, 0.041), (0.05, 0.004)]  # daarboven: 0
@@ -348,6 +358,41 @@ def p_mismatch(a, mkt, spot, left):
     return min(1.0, p), d
 
 
+# ------------------------------------------------------------------------------------------- richting bronverschil (D/E)
+BASIS = {}       # (munt, start) -> (Kalshi-startprijs - Polymarket-startprijs) / Polymarket-startprijs in %
+BASIS_TRY = {}
+
+
+def basis_of(a, s):
+    """Bronverschil bij de start van ronde s; uit eigen gegevens, anders opgehaald bij Polymarket en Kalshi."""
+    if (a, s) in BASIS:
+        return BASIS[(a, s)]
+    if time.time() - BASIS_TRY.get((a, s), 0) < 60:
+        return None
+    BASIS_TRY[(a, s)] = time.time()
+    try:
+        ev = http(f"{GAMMA}/events?slug={a}-updown-15m-{s}")
+        S = float(((ev[0].get("eventMetadata") or {}).get("priceToBeat")) or 0) if ev else 0
+        km = (http(f"{K}/markets?event_ticker={kalshi_event(a, s + WIN)}").get("markets") or [None])[0]
+        T = float(km["floor_strike"]) if km and km.get("floor_strike") is not None else 0
+        if S > 0 and T > 0:
+            BASIS[(a, s)] = (T - S) / S * 100
+            return BASIS[(a, s)]
+    except Exception:
+        pass
+    return None
+
+
+def basis_pred(a, start, S, T):
+    """Verwachte verandering van het bronverschil tot het einde = gemiddelde van de vorige 4 rondes - nu.
+    > 0: 'UP Polymarket + NEE Kalshi' draagt het risico op dubbel verlies; < 0: 'DOWN Polymarket + JA Kalshi'."""
+    BASIS[(a, start)] = (T - S) / S * 100
+    prev = [basis_of(a, start - WIN * i) for i in range(1, 5)]
+    if any(x is None for x in prev):
+        return None
+    return statistics.fmean(prev) - BASIS[(a, start)]
+
+
 # ------------------------------------------------------------------------------------------- kopen
 SEEN = {}
 
@@ -395,10 +440,20 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
     budget = min(CFG["max_usd"] - round_cost(r), cash_free(vs) - 1)
     if budget < 2:
         return
+    safe, pred = None, None
+    if cfgv.get("direction"):
+        pred = basis_pred(a, start, S, T)
+        if pred is None:
+            r["note"] = "richting bronverschil nog onbekend (vorige rondes ophalen)"; return
+        if abs(pred) < cfgv["min_pred"]:
+            r["note"] = f"richting bronverschil te onduidelijk ({pred:+.4f}%) — niet kopen"; return
+        safe = "pm_up_k_no" if pred < 0 else "pm_down_k_yes"
     cands = []
     for combo in ("pm_up_k_no", "pm_down_k_yes"):
         zone = max(0.0, S - T) if combo == "pm_up_k_no" else max(0.0, T - S)
-        if zone > CFG["max_gap_pct"] * S + 1e-12:
+        if safe and combo != safe:
+            continue
+        if not safe and zone > CFG["max_gap_pct"] * S + 1e-12:
             continue
         tk = r.setdefault("took", {})
         c_tok = mk["up"] if combo == "pm_up_k_no" else mk["down"]; c_ks = "no" if combo == "pm_up_k_no" else "yes"
@@ -410,7 +465,7 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
     best = min(((up["asks"] or [(9, 0)])[0][0] + (kk["no_asks"] or [(9, 0)])[0][0]), ((dn["asks"] or [(9, 0)])[0][0] + (kk["yes_asks"] or [(9, 0)])[0][0]))
     r["best_seen"] = min(r.get("best_seen") or 9, best)
     if not cands:
-        r["note"] = f"beste paar nu {best*100:.1f}c — geen kans na kosten"; return
+        r["note"] = f"beste paar nu {best*100:.1f}c — geen kans na kosten" + (f" (alleen {COMBO_NL[safe]} toegestaan)" if safe else ""); return
     _, combo, plan, zone = max(cands, key=lambda x: x[0])
     key = f"{vid}:{a}:{start}:{combo}"; prev = SEEN.get(key); SEEN[key] = now
     if not prev or now - prev > 6:
@@ -499,7 +554,8 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
                 note += f"{u['sold']:.0f} Kalshi-contracten terugverkocht. "
     f = dict(t=time.time(), combo=combo, pm_side=pm_side, k_side=k_side, pm_sh=r4(pm_sh), k_sh=r4(k_sh), pairs=r4(min(pm_sh, k_sh)),
              pm_avg=r4(pf["avg"]), k_avg=r4(kf["avg"]), cost=r4(cost), fees=r4(pf["fees"] + kf["fees"]), zone=r4(zone),
-             left_s=int(end - time.time()), dist_entry=None if dist is None else r4(dist), note=note.strip())
+             left_s=int(end - time.time()), dist_entry=None if dist is None else r4(dist), note=note.strip(),
+             pred=None if pred is None else round(pred, 5))
     r["fills"].append(f); r["status"] = "entered"; r["note"] = None
     log(f"[{vid.upper()}] KOOP {a.upper()} {start}: {f['pairs']} paren {COMBO_NL[combo]} PM {f['pm_avg']*100:.1f}c + K {f['k_avg']*100:.1f}c, kosten ${f['cost']:.2f} {f['note']}")
 
@@ -541,7 +597,7 @@ def do_exit(vid, a, start, mk, r, why, extra):
 
 def try_exit(vid, a, start, mk, mkt, r, spot, pbs, kbs):
     end = start + WIN; now = time.time(); left = end - now
-    if r["status"] != "entered":
+    if r["status"] != "entered" or VERSIONS[vid]["exit"] == "none":
         return
     S = mkt.get("bin_strike")
     if VERSIONS[vid]["exit"] == "t60":  # versie A: één controle op T-60 s
