@@ -352,6 +352,24 @@ def p_mismatch(a, mkt, spot, left):
 SEEN = {}
 
 
+def minus_own(levels, took):
+    """Eigen eerdere aankopen in deze ronde van het aanbod aftrekken: wat wij al kochten is in het echt weg.
+    (Komt er op die prijs nieuw aanbod bij, dan tellen we dat dus niet mee: liever iets te streng dan te mooi.)"""
+    if not took:
+        return levels
+    out = []
+    for p, s in levels:
+        left = s - took.get(f"{p:.4f}", 0.0)
+        if left > 1e-9:
+            out.append((p, left))
+    return out
+
+
+def remember(took, legs):
+    for q, p in legs:
+        k = f"{p:.4f}"; took[k] = took.get(k, 0.0) + q
+
+
 def post_check(levels_bought, avg, fresh_bids, legs_levels):
     """Nacontrole: bieden kopers direct na onze aankoop al meer dan wat wij betaalden, dan was dat goedkope aanbod
     al ingehaald. Alleen aanbod dat minstens zo duur is als het hoogste bod van nu telt als echt gekocht."""
@@ -382,7 +400,10 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
         zone = max(0.0, S - T) if combo == "pm_up_k_no" else max(0.0, T - S)
         if zone > CFG["max_gap_pct"] * S + 1e-12:
             continue
-        pm_asks = (up if combo == "pm_up_k_no" else dn)["asks"]; k_asks = kk["no_asks" if combo == "pm_up_k_no" else "yes_asks"]
+        tk = r.setdefault("took", {})
+        c_tok = mk["up"] if combo == "pm_up_k_no" else mk["down"]; c_ks = "no" if combo == "pm_up_k_no" else "yes"
+        pm_asks = minus_own((up if combo == "pm_up_k_no" else dn)["asks"], tk.get(f"pm:{c_tok}"))
+        k_asks = minus_own(kk[f"{c_ks}_asks"], tk.get(f"k:{c_ks}"))
         p = plan_pairs(pm_asks, k_asks, mk["pm_fee"], mk["k_fee"], budget, mk["pm_min"])
         if p:
             cands.append((p["net"], combo, p, zone))
@@ -400,7 +421,8 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
         b2 = pm_books([tok])[tok]; k2 = k_book(mk["k_ticker"])
     except Exception:
         return
-    plan = plan_pairs(b2["asks"], k2[f"{k_side}_asks"], mk["pm_fee"], mk["k_fee"], budget, mk["pm_min"])
+    tk = r.setdefault("took", {}); t_pm = tk.setdefault(f"pm:{tok}", {}); t_k = tk.setdefault(f"k:{k_side}", {})
+    plan = plan_pairs(minus_own(b2["asks"], t_pm), minus_own(k2[f"{k_side}_asks"], t_k), mk["pm_fee"], mk["k_fee"], budget, mk["pm_min"])
     if not plan:
         r["note"] = "kans verdween bij de controle vlak voor het kopen"; return
     k_lim = kalshi_limit(plan["cost_a"] / plan["pairs"], plan["fee_a"] / plan["pairs"], plan["worst_b"], mk["k_fee"]["mult"])
@@ -416,7 +438,7 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
     th = [threading.Thread(target=g_pm), threading.Thread(target=g_k)]
     [t.start() for t in th]; [t.join() for t in th]
     pm_now, k_now = res["pm"], res["k"]
-    pm_asks_now = pm_now["asks"] if pm_now else []; k_asks_now = k_now[f"{k_side}_asks"] if k_now else []
+    pm_asks_now = minus_own(pm_now["asks"], t_pm) if pm_now else []; k_asks_now = minus_own(k_now[f"{k_side}_asks"], t_k) if k_now else []
     pf = ioc(pm_asks_now, plan["pairs"], plan["worst_a"], mk["pm_fee"]); kf = ioc(k_asks_now, plan["pairs"], k_lim, mk["k_fee"])
     check_note = ""
     if cfgv["post_check"] and (pf["filled"] or kf["filled"]):  # (3) nacontrole op beide platforms
@@ -437,6 +459,7 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
     if pf["filled"] == 0 and kf["filled"] == 0:
         r["note"] = ("nacontrole: " + check_note) if check_note else "beide orders niet gevuld (prijs was al weg)"
         return
+    remember(t_pm, pf["legs"]); remember(t_k, kf["legs"])
     pairs_first = min(pf["filled"], kf["filled"]); extra_pm = pf["filled"] - pairs_first; extra_k = kf["filled"] - pairs_first
     cost = pf["cost"] + pf["fees"] + kf["cost"] + kf["fees"]; pm_sh, k_sh = pf["filled"], kf["filled"]; note = check_note
     if extra_pm or extra_k:  # tweede poging: alsnog kopen (paar <= $1,01) of terugverkopen, de goedkoopste
@@ -447,13 +470,13 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
         if extra_pm:
             have = (pf["cost"] + pf["fees"]) / pf["filled"]
             lim = rehedge_limit(have, mk["k_fee"])
-            h = ioc(kb2[f"{k_side}_asks"], extra_pm, lim, mk["k_fee"]) if lim > 0 else ioc([], 0, 0, mk["k_fee"])
+            h = ioc(minus_own(kb2[f"{k_side}_asks"], t_k), extra_pm, lim, mk["k_fee"]) if lim > 0 else ioc([], 0, 0, mk["k_fee"])
             u = sell(pm2["bids"], extra_pm, mk["pm_fee"])
             hedge_loss = have + (h["cost"] + h["fees"]) / h["filled"] - 1 if h["filled"] else 9
             unwind_loss = have - (u["proceeds"] - u["fees"]) / u["sold"] if u["sold"] else 9
             rest = extra_pm
             if h["filled"] and hedge_loss <= unwind_loss:
-                cost += h["cost"] + h["fees"]; k_sh += h["filled"]; rest = extra_pm - h["filled"]
+                cost += h["cost"] + h["fees"]; k_sh += h["filled"]; rest = extra_pm - h["filled"]; remember(t_k, h["legs"])
                 kf = dict(kf, avg=(kf["cost"] + h["cost"]) / (kf["filled"] + h["filled"]))
                 note += f"Kalshi alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c. "
             if rest > 0:
@@ -462,13 +485,13 @@ def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
         else:
             have = (kf["cost"] + kf["fees"]) / kf["filled"]
             lim = rehedge_limit(have, mk["pm_fee"])
-            h = ioc(pm2["asks"], extra_k, lim, mk["pm_fee"]) if lim > 0 and extra_k >= mk["pm_min"] else ioc([], 0, 0, mk["pm_fee"])
+            h = ioc(minus_own(pm2["asks"], t_pm), extra_k, lim, mk["pm_fee"]) if lim > 0 and extra_k >= mk["pm_min"] else ioc([], 0, 0, mk["pm_fee"])
             u = sell(kb2[f"{k_side}_bids"], extra_k, mk["k_fee"])
             hedge_loss = have + (h["cost"] + h["fees"]) / h["filled"] - 1 if h["filled"] else 9
             unwind_loss = have - (u["proceeds"] - u["fees"]) / u["sold"] if u["sold"] else 9
             rest = extra_k
             if h["filled"] and hedge_loss <= unwind_loss:
-                cost += h["cost"] + h["fees"]; pm_sh += h["filled"]; rest = extra_k - h["filled"]
+                cost += h["cost"] + h["fees"]; pm_sh += h["filled"]; rest = extra_k - h["filled"]; remember(t_pm, h["legs"])
                 pf = dict(pf, avg=(pf["cost"] + h["cost"]) / (pf["filled"] + h["filled"]))
                 note += f"Polymarket alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c. "
             if rest > 0:
