@@ -47,13 +47,14 @@ sub("bot/pricefeeds.py",
     "        \"\"\"priceToBeat = Chainlink-TWAP van de 60 s voor de start; vergelijk met onze eigen mediaan.\"\"\"\n"
     "        raw = self.raw_twap(asset, start_ts - 60, start_ts)\n"
     "        if not raw or price_to_beat <= 0:\n"
-    "            return\n"
+    "            return \"te weinig eigen prijzen\"\n"
     "        rel = price_to_beat / raw - 1.0\n"
     "        if abs(rel) > 0.003:\n"
-    "            return\n"
+    "            return f\"overgeslagen ({rel:+.5f})\"\n"
     "        n = self.cl_offset_n[asset]\n"
     "        self.cl_offset[asset] = rel if n == 0 else self.cl_offset[asset] + 0.3 * (rel - self.cl_offset[asset])\n"
-    "        self.cl_offset_n[asset] = n + 1\n\n"
+    "        self.cl_offset_n[asset] = n + 1\n"
+    "        return f\"{rel:+.5f} -> {self.cl_offset[asset]:+.5f}\"\n\n"
     "    def sources_ok(self, now: Optional[float] = None)")
 
 p = ROOT / "bot/pricefeeds.py"
@@ -80,6 +81,7 @@ if "Vervanging" not in s:
     p.write_text(s)
 
 # ── 2 + 3. exacte startprijs en het echte tarief per markt ───────────────────
+sub("bot/updown.py", "\nimport aiohttp\n", "\nimport aiohttp\nfrom loguru import logger\n")
 sub("bot/updown.py",
     "def taker_fee_per_share(price: float) -> float:\n    return FEE_RATE * price * (1.0 - price)\n",
     "FEE_RATES: Dict[str, float] = {}     # markt-id -> tarief uit Polymarkets feeSchedule\n\n\n"
@@ -120,9 +122,10 @@ sub("bot/updown.py",
     "                ptb = float(((data[0].get(\"eventMetadata\") or {}).get(\"priceToBeat\")) or 0)\n"
     "                if ptb > 0:\n"
     "                    self._refs[w.slug] = (ptb, \"chainlink\")\n"
-    "                    self._hub.calibrate(w.asset, w.start_ts, ptb)\n"
+    "                    res = self._hub.calibrate(w.asset, w.start_ts, ptb)\n"
+    "                    logger.info(f\"priceToBeat {w.slug} = {ptb:.8g} | afstelling {res}\")\n"
     "            except Exception as ex:\n"
-    "                self.last_error = f\"priceToBeat {w.slug}: {ex}\"\n\n"
+    "                logger.warning(f\"priceToBeat {w.slug}: {ex!r}\")\n\n"
     "    async def _journal_outcomes(self, now: float):\n")
 sub("bot/updown.py",
     "        hit = self._refs.get(w.slug)\n        if hit and hit[1] == \"chainlink\":\n            return hit\n"
