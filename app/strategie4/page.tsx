@@ -9,12 +9,19 @@ export const metadata = { title: "Test · Strategie 4+ (Polymarket ↔ Kalshi)" 
 const SRC = "http://142.93.39.46:8080/s4.json";
 const NL: Record<string, string> = { btc: "BTC", eth: "ETH", sol: "SOL", xrp: "XRP", doge: "DOGE", hype: "HYPE", bnb: "BNB" };
 
-type Row = { asset: string; start: number; combo: string; pairs: number; price: number; cost: number; status: string; pnl: number | null; exit: string | null; mismatch: boolean | null; pm: string | null; k: string | null };
-type D = {
-  updated: number; started: number; start: number; balance: number; pnl: number; trades: number; settled: number; open: number;
-  wins: number; losses: number; exits: number; exits_pnl: number; mismatch_trades: number; mismatch_hit: number; mismatch_avoided: number;
-  compared: number; mismatches: number; staked: number; recent: Row[]; curve: [number, number][];
+type Row = { asset: string; start: number; combo: string; pairs: number; price: number; cost: number; status: string; pnl: number | null; exited?: boolean; exit: string | null; hold_pnl?: number | null; mismatch: boolean | null; pm: string | null; k: string | null; note?: string };
+type V = {
+  id: string; name: string; start: number; balance: number; pnl: number; trades: number; settled: number; open: number;
+  wins: number; losses: number; exits: number; exits_pnl: number; exits_vs_hold?: number; mismatch_trades: number; mismatch_hit: number; mismatch_avoided: number;
+  staked: number; recent: Row[]; curve: [number, number][];
 };
+type D = { updated: number; started: number; compared: number; mismatches: number; versions: V[] };
+const HOW: Record<string, string> = {
+  a: "Kijkt één keer, precies 60 seconden voor het einde: staat de koers dan binnen 0,03% van de startprijs, dan verkoopt hij het paar.",
+  b: "Bewaakt de hele laatste 2 minuten (elke ±2 s). Rekent steeds uit hoe groot de kans is dat de platforms het oneens worden en wat dat zou kosten, en vergelijkt dat met wat verkopen nú echt oplevert; alleen als het risico duurder is, verkoopt hij. Controleert ook direct na elke aankoop of de prijs op beide platforms nog echt te krijgen was.",
+  c: "Als B, plus: geen nieuwe aankopen in de laatste 6 minuten als de koers binnen 0,05% van de startprijs staat. Alle 7 dure verliezen van de oude strategie 4 waren precies zulke late instappen.",
+};
+const ACC: Record<string, string> = { a: "#7aa2ff", b: "#3ddc84", c: "#ffb454" };
 
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
 const cls = (x: number | null) => (x === null ? "" : x > 0 ? "pos" : x < 0 ? "neg" : "");
@@ -40,9 +47,53 @@ function Curve({ pts, start }: { pts: [number, number][]; start: number }) {
 }
 
 function statusText(r: Row) {
-  if (r.status === "settled") return r.mismatch ? `uitslag: oneens (PM ${r.pm}, Kalshi ${r.k})` : "afgerekend";
-  if (r.status === "exited") return "verkocht, wacht op uitslag";
+  const pre = r.exited ? "vooraf verkocht · " : "";
+  if (r.status === "settled") return pre + (r.mismatch ? `platforms oneens (PM ${r.pm}, Kalshi ${r.k})` : "afgerekend");
+  if (r.status === "exited") return "vooraf verkocht, wacht op uitslag";
   return "wacht op uitslag";
+}
+
+function Version({ v }: { v: V }) {
+  return (
+    <section className="am-p" style={{ ["--acc" as string]: ACC[v.id] ?? "#7aa2ff" }}>
+      <h3>{v.name}</h3>
+      <p className="muted small" style={{ marginTop: 0 }}>{HOW[v.id]}</p>
+      <div className="am-bal">
+        <div>
+          <span>Testsaldo</span>
+          <b>{usd(v.balance)}</b>
+          <em className={cls(v.pnl)}>{usd(v.pnl, true)} sinds start {usd(v.start)}</em>
+        </div>
+        <div className="am-k">
+          <span><b>{v.trades}</b> trades · <b>{v.open}</b> wacht · <b>{v.wins}</b>/<b>{v.losses}</b> winst/verlies</span>
+          <span><b>{v.exits}</b> keer vooraf verkocht{v.exits_vs_hold !== undefined && v.exits ? <> · t.o.v. vasthouden {" "}<b className={cls(v.exits_vs_hold)}>{usd(v.exits_vs_hold, true)}</b></> : null}</span>
+          <span>oneens bij onze trades: <b>{v.mismatch_trades}</b> ({v.mismatch_avoided} vooraf verkocht, {v.mismatch_hit} geraakt)</span>
+          <span><b>{usd(v.staked)}</b> ingezet</span>
+        </div>
+      </div>
+      <Curve pts={v.curve} start={v.start} />
+      {v.recent.length === 0 ? (
+        <p className="am-foot">Nog geen trades. De bot koopt alleen als een paar na alle kosten minstens 1¢ winst geeft; dat komt niet elke ronde voor.</p>
+      ) : (
+        <table className="mm-t">
+          <thead><tr><th>Ronde</th><th>Munt</th><th>Paar</th><th>Prijs</th><th>Inzet</th><th>Status</th><th>Resultaat</th></tr></thead>
+          <tbody>
+            {v.recent.slice(0, 15).map((r) => (
+              <tr key={`${r.asset}${r.start}`} title={[r.exit, r.note].filter(Boolean).join(" · ")}>
+                <td>{hm(r.start)}–{hm(r.start + 900)}</td>
+                <td>{NL[r.asset] ?? r.asset}</td>
+                <td>{r.pairs}× {r.combo}</td>
+                <td>{(r.price * 100).toFixed(1)}¢</td>
+                <td>{usd(r.cost)}</td>
+                <td>{statusText(r)}</td>
+                <td className={cls(r.pnl)}>{r.pnl === null || r.pnl === undefined ? "wacht…" : usd(r.pnl, true)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
 }
 
 export default async function Page() {
@@ -72,7 +123,8 @@ export default async function Page() {
           Zelfde methode als strategie 6, maar met Polymarket internationaal: koop UP aan de ene kant en NEE aan de andere als het paar na alle kosten minder dan $1 kost.
           Polymarket rekent af op Chainlink, Kalshi op CF Benchmarks; eindigt de koers vlak bij de startprijs, dan kunnen ze het oneens zijn. In de oude strategie 4 kostte
           dat 7 keer bijna de hele inzet. Nieuw: staat de koers 60 seconden voor het einde nog binnen 0,03% van de startprijs, dan verkoopt de bot het paar tegen de echte
-          biedingen. Startsaldo $200 nepgeld, max $30 per ronde, echte orderboeken en kosten, uitslag rechtstreeks van beide platforms.
+          biedingen. Drie versies met elk een ander veiligheidsplan draaien naast elkaar. Per versie $200 nepgeld, max $30 per ronde, echte orderboeken en kosten,
+          uitslag rechtstreeks van beide platforms. Tip: beweeg over een trade voor de uitleg waarom hij verkocht of vasthield.
         </p>
 
         {!d && (
@@ -81,47 +133,11 @@ export default async function Page() {
 
         {d && (
           <>
-            <section className="am-p" style={{ ["--acc" as string]: "#7aa2ff" }}>
-              <h3>Testsaldo</h3>
-              <div className="am-bal">
-                <div>
-                  <span>Saldo</span>
-                  <b>{usd(d.balance)}</b>
-                  <em className={cls(d.pnl)}>{usd(d.pnl, true)} sinds start {usd(d.start)} ({nl(d.started)})</em>
-                </div>
-                <div className="am-k">
-                  <span><b>{d.trades}</b> trades · <b>{d.open}</b> wacht op uitslag · <b>{d.wins}</b>/<b>{d.losses}</b> winst/verlies</span>
-                  <span><b>{d.exits}</b> keer vooraf verkocht (resultaat {usd(d.exits_pnl, true)})</span>
-                  <span>platforms oneens: <b>{d.mismatches}</b> van {d.compared} rondes · bij onze trades {d.mismatch_trades}, waarvan <b>{d.mismatch_avoided}</b> vooraf verkocht en <b>{d.mismatch_hit}</b> geraakt</span>
-                  <span><b>{usd(d.staked)}</b> ingezet</span>
-                </div>
-              </div>
-              <Curve pts={d.curve} start={d.start} />
-            </section>
-
-            <section className="am-p">
-              <h3>Trades</h3>
-              {d.recent.length === 0 ? (
-                <p className="am-foot">Nog geen trades. De bot koopt alleen als een paar na alle kosten minstens 1¢ winst geeft; dat komt niet elke ronde voor.</p>
-              ) : (
-                <table className="mm-t">
-                  <thead><tr><th>Ronde</th><th>Munt</th><th>Paar</th><th>Prijs</th><th>Inzet</th><th>Status</th><th>Resultaat</th></tr></thead>
-                  <tbody>
-                    {d.recent.slice(0, 30).map((r) => (
-                      <tr key={`${r.asset}${r.start}`} title={r.exit ?? ""}>
-                        <td>{hm(r.start)}–{hm(r.start + 900)}</td>
-                        <td>{NL[r.asset] ?? r.asset}</td>
-                        <td>{r.pairs}× {r.combo}</td>
-                        <td>{(r.price * 100).toFixed(1)}¢</td>
-                        <td>{usd(r.cost)}</td>
-                        <td>{r.exit && r.status !== "entered" && r.exit.includes("verkocht") ? "vooraf verkocht · " : ""}{statusText(r)}</td>
-                        <td className={cls(r.pnl)}>{r.pnl === null || r.pnl === undefined ? "wacht…" : usd(r.pnl, true)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </section>
+            <p className="muted small" style={{ margin: 0 }}>
+              Sinds de start van deze test: platforms oneens in <b>{d.mismatches}</b> van {d.compared} afgeronde rondes (alle munten, ook zonder trade).
+              Elke versie heeft een eigen testsaldo en eigen trades; ze kijken naar dezelfde markten.
+            </p>
+            {(d.versions ?? []).map((v) => <Version key={v.id} v={v} />)}
           </>
         )}
 
