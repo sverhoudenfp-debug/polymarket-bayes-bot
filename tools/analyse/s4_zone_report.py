@@ -4,6 +4,9 @@ import json, statistics as st
 from collections import defaultdict
 R = [json.loads(l) for l in open("rounds.jsonl")]
 R = [r for r in R if None not in (r["pm_s"], r["pm_f"], r["k_s"], r["k_f"], r["pm_up"]) and r["k_res"] in ("yes", "no")]
+for r in R:
+    for k in ("pm_s", "pm_f", "k_s", "k_f"):
+        r[k] = float(r[k])
 print("rondes compleet:", len(R))
 for r in R:
     r["mis"] = r["pm_up"] != (r["k_res"] == "yes")
