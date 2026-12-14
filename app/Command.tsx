@@ -131,6 +131,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
           <Link href="/bijnazeker" className="cx-btn">Bijna zeker</Link>
           <Link href="/marketmaker" className="cx-btn">Market-maker</Link>
           <Link href="/sniper" className="cx-btn">Sniper</Link>
+          <Link href="/strategie4" className="cx-btn">Strategie 4+</Link>
           <Link href="/instellingen" className="cx-btn">Instellingen</Link>
         </div>
       </header>
