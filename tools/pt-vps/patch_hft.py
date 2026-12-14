@@ -22,7 +22,7 @@ ROOT = Path(sys.argv[1])
 def sub(rel, old, new, count=1):
     p = ROOT / rel
     s = p.read_text()
-    if new in s and old not in s:
+    if new in s:          # al aangepast (script mag vaker draaien)
         return
     n = s.count(old)
     if n != count:
@@ -128,7 +128,10 @@ sub("bot/updown.py",
     "        hit = self._refs.get(w.slug)\n        if hit and hit[1] == \"chainlink\":\n            return hit\n"
     "        r = self._hub.ref_at(w.asset, w.start_ts)\n        if r is not None:\n"
     "            self._refs[w.slug] = (r, \"chainlink\")\n            return self._refs[w.slug]\n",
-    "        hit = self._refs.get(w.slug)\n        if hit and hit[1] == \"chainlink\":\n            return hit\n"
+    "        hit = self._refs.get(w.slug)\n"
+    "        if self._hub.cl_offset_n.get(w.asset, 0) == 0:\n"
+    "            return None      # eigen prijs nog niet afgesteld op Chainlink: nog niet handelen\n"
+    "        if hit and hit[1] == \"chainlink\":\n            return hit\n"
     "        r = self._hub.ref_at(w.asset, w.start_ts)\n        if r is not None:\n"
     "            return (r, \"eigen\")      # benadering; met FAST_REQUIRE_EXACT_REF wordt hier niet op gehandeld\n")
 
