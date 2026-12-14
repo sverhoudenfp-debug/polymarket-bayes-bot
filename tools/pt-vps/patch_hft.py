@@ -186,6 +186,14 @@ sub("main.py",
     "            await asyncio.sleep(15)\n\n"
     "    status_task = asyncio.create_task(status_loop())\n")
 
+# minder geheugen: numpy/scipy zijn alleen nodig voor de (uitgeschakelde) lange markten
+sub("bot/analyzer.py", "import numpy as np\nfrom scipy.stats import norm\n",
+    "import math as _m\n\n\nclass _NP:\n    log = staticmethod(_m.log)\n    sqrt = staticmethod(_m.sqrt)\n"
+    "    exp = staticmethod(_m.exp)\n\n\nclass _Norm:\n    @staticmethod\n    def cdf(x):\n"
+    "        return 0.5 * (1.0 + _m.erf(x / _m.sqrt(2.0)))\n\n\nnp, norm = _NP(), _Norm()\n")
+sub("bot/price_feed.py", "import numpy as np\n", "")
+sub("bot/price_feed.py", "            arr = np.array(closes)\n", "            import numpy as np\n            arr = np.array(closes)\n")
+
 # geen echte orders mogelijk: live-pad blokkeren
 sub("bot/executor.py",
     "            return await self._live_execute(opp, size_usdc)\n",
