@@ -27,7 +27,7 @@ STATE = f"{ROOT}/state.json"
 ASSETS = ["btc", "eth", "sol", "xrp", "doge", "hype", "bnb"]
 BIN = {"btc": "BTCUSDT", "eth": "ETHUSDT", "sol": "SOLUSDT", "xrp": "XRPUSDT", "doge": "DOGEUSDT", "hype": "HYPEUSDT", "bnb": "BNBUSDT"}
 WIN = 900
-START_BAL = 1000.0
+START_BAL = float(os.environ.get("S4_START", "200"))  # testsaldo in nep-dollars
 CFG = dict(max_combined=0.97, min_net=0.01, min_roi=0.01, safety=0.005, max_usd=30.0, max_fills=3, max_gap_pct=0.0003,
            entry_after=15, stop_before=120, max_slip=0.03, rehedge_cap=1.01,
            exit_at=60, exit_dist_pct=0.03)  # NIEUW: op T-60 s binnen 0,03% -> verkopen

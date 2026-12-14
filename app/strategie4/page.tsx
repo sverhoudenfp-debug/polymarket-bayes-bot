@@ -72,7 +72,7 @@ export default async function Page() {
           Zelfde methode als strategie 6, maar met Polymarket internationaal: koop UP aan de ene kant en NEE aan de andere als het paar na alle kosten minder dan $1 kost.
           Polymarket rekent af op Chainlink, Kalshi op CF Benchmarks; eindigt de koers vlak bij de startprijs, dan kunnen ze het oneens zijn. In de oude strategie 4 kostte
           dat 7 keer bijna de hele inzet. Nieuw: staat de koers 60 seconden voor het einde nog binnen 0,03% van de startprijs, dan verkoopt de bot het paar tegen de echte
-          biedingen. Startsaldo $1.000 nepgeld, max $30 per ronde, echte orderboeken en kosten, uitslag rechtstreeks van beide platforms.
+          biedingen. Startsaldo $200 nepgeld, max $30 per ronde, echte orderboeken en kosten, uitslag rechtstreeks van beide platforms.
         </p>
 
         {!d && (
