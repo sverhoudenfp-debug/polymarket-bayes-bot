@@ -9,9 +9,17 @@ Zelfde regels als strategie 4 (zie supabase/functions/pm-xarb/xc15.ts):
   * kans moet 2 prijscontroles achter elkaar bestaan; vlak voor kopen verse orderboeken; beide orders tegelijk,
     gevuld tegen de echte orderboeken; lukt een kant maar deels: de goedkoopste van "alsnog kopen (paar <= $1,01)"
     of "overschot terugverkopen tegen de echte biedingen".
-NIEUW (uit de analyse van 14 dec): staat de koers 60 s voor het einde nog binnen 0,03% van de startprijs, dan
-verkoopt de bot het hele paar tegen de echte biedingen van dat moment (met kosten). Daar ontstaat anders het risico
-dat de twee platforms een andere uitslag geven (Chainlink vs CF Benchmarks).
+DRIE VERSIES naast elkaar (zelfde marktgegevens, elk eigen testsaldo en eigen trades):
+  A  basis      : staat de koers precies 60 s voor het einde binnen 0,03% van de startprijs -> paar verkopen.
+  B  volledig   : (1) de hele laatste 2 minuten bewaken (elke ±2 s, tot 15 s voor het einde);
+                  (2) slim verkopen: verwacht verlies (kans dat de platforms het oneens worden x aantal paren)
+                      tegenover wat verkopen NU echt kost volgens de biedingen; alleen verkopen als dat goedkoper is;
+                  (3) nacontrole direct na het kopen op BEIDE platforms: was een goedkoop aanbod al ingehaald
+                      (bod nu hoger dan onze prijs), dan telt dat deel niet als gekocht (rest wordt teruggedraaid);
+                  (4) bij elke trade afstand, kansen, verkoopkosten en uitslag vastleggen.
+  C  volledig + late-instapfilter: als B, maar geen nieuwe aankopen in de laatste 6 minuten als de koers binnen
+                  0,05% van de startprijs staat (alle 7 dure verliezen van de oude strategie 4 waren zulke late instappen).
+Kans op 'oneens' per afstand van de eindprijs tot de startprijs komt uit de analyse van 4.135 rondes (14 dec).
 
 Afstand tot de startprijs wordt gemeten met Binance (openbaar): startprijs = gemiddelde van de minuut voor de start.
 Uitslag: rechtstreeks van Polymarket en Kalshi. Geen sleutels, geen wallet, geen echte orders.
@@ -27,10 +35,19 @@ STATE = f"{ROOT}/state.json"
 ASSETS = ["btc", "eth", "sol", "xrp", "doge", "hype", "bnb"]
 BIN = {"btc": "BTCUSDT", "eth": "ETHUSDT", "sol": "SOLUSDT", "xrp": "XRPUSDT", "doge": "DOGEUSDT", "hype": "HYPEUSDT", "bnb": "BNBUSDT"}
 WIN = 900
-START_BAL = float(os.environ.get("S4_START", "200"))  # testsaldo in nep-dollars
+START_BAL = float(os.environ.get("S4_START", "200"))  # testsaldo in nep-dollars, per versie
+VERSIONS = {
+    "a": dict(name="A — basis (één controle op 60 s voor het einde)", exit="t60", post_check=False, late_filter=False),
+    "b": dict(name="B — volledig (bewaken, slim verkopen, nacontrole)", exit="smart", post_check=True, late_filter=False),
+    "c": dict(name="C — volledig + geen late instap dicht bij de startprijs", exit="smart", post_check=True, late_filter=True),
+}
+# kans dat de platforms het oneens zijn, naar afstand (%) van de eindprijs tot de startprijs (analyse 4.135 rondes)
+MISMATCH_RATE = [(0.005, 0.26), (0.01, 0.22), (0.02, 0.063), (0.03, 0.041), (0.05, 0.004)]  # daarboven: 0
 CFG = dict(max_combined=0.97, min_net=0.01, min_roi=0.01, safety=0.005, max_usd=30.0, max_fills=3, max_gap_pct=0.0003,
            entry_after=15, stop_before=120, max_slip=0.03, rehedge_cap=1.01,
-           exit_at=60, exit_dist_pct=0.03)  # NIEUW: op T-60 s binnen 0,03% -> verkopen
+           exit_at=60, exit_dist_pct=0.03,            # versie A: op T-60 s binnen 0,03% -> verkopen
+           watch_from=120, watch_until=15, exit_margin=0.10,  # versies B/C: bewaken T-120..T-15; verkopen als risico > kosten + 10c
+           late_s=360, late_dist_pct=0.05)            # versie C: geen instap in laatste 6 min binnen 0,05%
 K = "https://api.elections.kalshi.com/trade-api/v2"
 CLOB = "https://clob.polymarket.com"
 GAMMA = "https://gamma-api.polymarket.com"
@@ -246,11 +263,25 @@ def binance_prices():
 
 
 # ------------------------------------------------------------------------------------------- toestand
+# st = {started, markets: {key: marktgegevens + uitslag}, compared, mismatches, v: {versie: {rounds: {key: trades}}}}
 def load_state():
     try:
-        return json.load(open(STATE))
+        st = json.load(open(STATE))
     except Exception:
-        return {"started": time.time(), "rounds": {}, "compared": 0, "mismatches": 0, "mismatch_near": 0}
+        st = {}
+    st.setdefault("started", time.time()); st.setdefault("markets", {}); st.setdefault("compared", 0); st.setdefault("mismatches", 0)
+    st.setdefault("v", {})
+    if "rounds" in st:  # oude opzet (één versie) -> wordt versie A, met de bestaande trades
+        old = st.pop("rounds")
+        st["v"].setdefault("a", {"rounds": {}, "started": st["started"]})
+        for k, r in old.items():
+            st["markets"].setdefault(k, dict(asset=r["asset"], start=r["start"], pm_id=r.get("pm_id"), k_ticker=r.get("k_ticker"),
+                                             k_target=r.get("k_target"), pm_open=r.get("pm_open"), bin_strike=r.get("bin_strike")))
+            if r.get("fills"):
+                st["v"]["a"]["rounds"][k] = r
+    for v in VERSIONS:
+        st["v"].setdefault(v, {"rounds": {}, "started": time.time()})
+    return st
 
 
 def save_state(st):
@@ -261,27 +292,89 @@ def round_cost(r):
     return sum(f["cost"] for f in r["fills"])
 
 
-def cash_free(st):
-    bal = START_BAL + sum(r.get("pnl") or 0 for r in st["rounds"].values() if r.get("status") == "settled")
-    locked = sum(round_cost(r) - (r.get("exit", {}) or {}).get("net", 0) for r in st["rounds"].values() if r.get("status") in ("entered", "exited"))
+def cash_free(vs):
+    rs = vs["rounds"].values()
+    bal = START_BAL + sum(r.get("pnl") or 0 for r in rs if r.get("status") == "settled")
+    locked = sum(round_cost(r) - (r.get("exit") or {}).get("net", 0) for r in rs if r.get("status") in ("entered", "exited"))
     return bal - locked
+
+
+def mismatch_rate(dist_pct):
+    for hi, p in MISMATCH_RATE:
+        if dist_pct < hi:
+            return p
+    return 0.0
+
+
+# ------------------------------------------------------------------------------------------- koersen (Binance, voor afstand tot startprijs)
+SPOT_HIST = {a: [] for a in ASSETS}  # (tijd, prijs) laatste ±10 min
+
+
+def record_spot(spot):
+    t = time.time()
+    for a, p in spot.items():
+        if p:
+            h = SPOT_HIST[a]; h.append((t, p))
+            while h and h[0][0] < t - 600:
+                h.pop(0)
+
+
+def vol_per_s(a):
+    """beweeglijkheid (log-rendement per seconde) uit de eigen metingen van de laatste 10 minuten."""
+    h = SPOT_HIST[a]
+    rets = [math.log(h[i][1] / h[i - 1][1]) / math.sqrt(max(0.5, h[i][0] - h[i - 1][0])) for i in range(1, len(h)) if h[i - 1][1] > 0]
+    return statistics.pstdev(rets) if len(rets) > 30 else None
+
+
+def p_mismatch(a, mkt, spot, left):
+    """Kans dat de platforms het oneens worden: verdeling van de eindafstand (normaal rond de huidige afstand,
+    spreiding = beweeglijkheid over de resterende tijd; de 60s-middeling aan het einde halveert die ruwweg)
+    gecombineerd met de gemeten 'oneens'-kans per afstand."""
+    S = mkt.get("bin_strike")
+    if not S or not spot:
+        return None, None
+    d = (spot - S) / S * 100  # huidige afstand in %, met teken
+    vol = vol_per_s(a)
+    if not vol:
+        return mismatch_rate(abs(d)), d
+    sd = vol * 100 * math.sqrt(max(1.0, left)) * 0.6
+    if sd < 1e-6:
+        return mismatch_rate(abs(d)), d
+    cdf = lambda x: 0.5 * (1 + math.erf((x - d) / (sd * math.sqrt(2))))
+    p, lo = 0.0, 0.0
+    for hi, rate in MISMATCH_RATE:  # banden aan beide kanten van de startprijs
+        p += rate * ((cdf(hi) - cdf(lo)) + (cdf(-lo) - cdf(-hi)))
+        lo = hi
+    return min(1.0, p), d
 
 
 # ------------------------------------------------------------------------------------------- kopen
 SEEN = {}
 
 
-def try_buy(st, a, start, mk, r, pbs, kbs):
-    now = time.time(); end = start + WIN
+def post_check(levels_bought, avg, fresh_bids, legs_levels):
+    """Nacontrole: bieden kopers direct na onze aankoop al meer dan wat wij betaalden, dan was dat goedkope aanbod
+    al ingehaald. Alleen aanbod dat minstens zo duur is als het hoogste bod van nu telt als echt gekocht."""
+    top = max((p for p, _ in fresh_bids), default=None)
+    if top is None or top <= avg + 1e-9:
+        return None, top
+    return [x for x in legs_levels if x[0] >= top - 1e-9], top
+
+
+def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
+    cfgv = VERSIONS[vid]; now = time.time(); end = start + WIN
     if not (now - start >= CFG["entry_after"] and now <= end - CFG["stop_before"] and len(r["fills"]) < CFG["max_fills"] and r["status"] in ("watching", "entered")):
         return
-    S, T = r.get("pm_open"), mk["k_target"]
+    S, T = mkt.get("pm_open"), mk["k_target"]
     if not S or not T:
         r["note"] = "startprijs van een platform nog onbekend"; return
     up, dn, kk = pbs.get(mk["up"]), pbs.get(mk["down"]), kbs.get(mk["k_ticker"])
     if not up or not dn or not kk:
         return
-    budget = min(CFG["max_usd"] - round_cost(r), cash_free(st) - 1)
+    dist = abs(spot - mkt["bin_strike"]) / mkt["bin_strike"] * 100 if spot and mkt.get("bin_strike") else None
+    if cfgv["late_filter"] and end - now < CFG["late_s"] and (dist is None or dist < CFG["late_dist_pct"]):
+        r["note"] = f"late-instapfilter: nog {int(end-now)} s en koers {'?' if dist is None else f'{dist:.3f}%'} van de startprijs — niet kopen"; return
+    budget = min(CFG["max_usd"] - round_cost(r), cash_free(vs) - 1)
     if budget < 2:
         return
     cands = []
@@ -293,18 +386,17 @@ def try_buy(st, a, start, mk, r, pbs, kbs):
         p = plan_pairs(pm_asks, k_asks, mk["pm_fee"], mk["k_fee"], budget, mk["pm_min"])
         if p:
             cands.append((p["net"], combo, p, zone))
-    best = min([x[0] + x[1] for x in [((up["asks"] or [(9, 0)])[0][0], (kk["no_asks"] or [(9, 0)])[0][0]), ((dn["asks"] or [(9, 0)])[0][0], (kk["yes_asks"] or [(9, 0)])[0][0])]])
+    best = min(((up["asks"] or [(9, 0)])[0][0] + (kk["no_asks"] or [(9, 0)])[0][0]), ((dn["asks"] or [(9, 0)])[0][0] + (kk["yes_asks"] or [(9, 0)])[0][0]))
     r["best_seen"] = min(r.get("best_seen") or 9, best)
     if not cands:
         r["note"] = f"beste paar nu {best*100:.1f}c — geen kans na kosten"; return
     _, combo, plan, zone = max(cands, key=lambda x: x[0])
-    key = f"{a}:{start}:{combo}"; prev = SEEN.get(key); SEEN[key] = now
+    key = f"{vid}:{a}:{start}:{combo}"; prev = SEEN.get(key); SEEN[key] = now
     if not prev or now - prev > 6:
         r["note"] = f"{COMBO_NL[combo]} {(plan['avg_a']+plan['avg_b'])*100:.1f}c — wacht op 2e prijscontrole"; return
     pm_side = "up" if combo == "pm_up_k_no" else "down"; k_side = "no" if combo == "pm_up_k_no" else "yes"
     tok = mk["up"] if pm_side == "up" else mk["down"]
-    # vlak voor kopen: verse orderboeken en opnieuw rekenen
-    try:
+    try:  # vlak voor kopen: verse orderboeken en opnieuw rekenen
         b2 = pm_books([tok])[tok]; k2 = k_book(mk["k_ticker"])
     except Exception:
         return
@@ -314,8 +406,7 @@ def try_buy(st, a, start, mk, r, pbs, kbs):
     k_lim = kalshi_limit(plan["cost_a"] / plan["pairs"], plan["fee_a"] / plan["pairs"], plan["worst_b"], mk["k_fee"]["mult"])
     if k_lim <= 0:
         return
-    # beide orders tegelijk: gevuld tegen de orderboeken zoals die bij aankomst zijn
-    res = {}
+    res = {}  # beide orders tegelijk: gevuld tegen de orderboeken zoals die bij aankomst zijn
     def g_pm():
         try: res["pm"] = pm_books([tok])[tok]
         except Exception: res["pm"] = None
@@ -325,12 +416,29 @@ def try_buy(st, a, start, mk, r, pbs, kbs):
     th = [threading.Thread(target=g_pm), threading.Thread(target=g_k)]
     [t.start() for t in th]; [t.join() for t in th]
     pm_now, k_now = res["pm"], res["k"]
-    pf = ioc(pm_now["asks"], plan["pairs"], plan["worst_a"], mk["pm_fee"]) if pm_now else ioc([], 0, 0, mk["pm_fee"])
-    kf = ioc(k_now[f"{k_side}_asks"], plan["pairs"], k_lim, mk["k_fee"]) if k_now else ioc([], 0, 0, mk["k_fee"])
+    pm_asks_now = pm_now["asks"] if pm_now else []; k_asks_now = k_now[f"{k_side}_asks"] if k_now else []
+    pf = ioc(pm_asks_now, plan["pairs"], plan["worst_a"], mk["pm_fee"]); kf = ioc(k_asks_now, plan["pairs"], k_lim, mk["k_fee"])
+    check_note = ""
+    if cfgv["post_check"] and (pf["filled"] or kf["filled"]):  # (3) nacontrole op beide platforms
+        try:
+            pm_post = pm_books([tok])[tok]; k_post = k_book(mk["k_ticker"])
+            if pf["filled"]:
+                keep, top = post_check(None, pf["avg"], pm_post["bids"], pm_asks_now)
+                if keep is not None:
+                    old = pf["filled"]; pf = ioc(keep, plan["pairs"], plan["worst_a"], mk["pm_fee"])
+                    check_note += f"Polymarket-prijs was al ingehaald (bod nu {top*100:.1f}c): {pf['filled']} van {old} telt. "
+            if kf["filled"]:
+                keep, top = post_check(None, kf["avg"], k_post[f"{k_side}_bids"], k_asks_now)
+                if keep is not None:
+                    old = kf["filled"]; kf = ioc(keep, plan["pairs"], k_lim, mk["k_fee"])
+                    check_note += f"Kalshi-prijs was al ingehaald (bod nu {top*100:.1f}c): {kf['filled']} van {old} telt. "
+        except Exception:
+            pass
     if pf["filled"] == 0 and kf["filled"] == 0:
-        r["note"] = "beide orders niet gevuld (prijs was al weg)"; return
+        r["note"] = ("nacontrole: " + check_note) if check_note else "beide orders niet gevuld (prijs was al weg)"
+        return
     pairs_first = min(pf["filled"], kf["filled"]); extra_pm = pf["filled"] - pairs_first; extra_k = kf["filled"] - pairs_first
-    cost = pf["cost"] + pf["fees"] + kf["cost"] + kf["fees"]; pm_sh, k_sh = pf["filled"], kf["filled"]; note = ""
+    cost = pf["cost"] + pf["fees"] + kf["cost"] + kf["fees"]; pm_sh, k_sh = pf["filled"], kf["filled"]; note = check_note
     if extra_pm or extra_k:  # tweede poging: alsnog kopen (paar <= $1,01) of terugverkopen, de goedkoopste
         try:
             pm2 = pm_books([tok])[tok]; kb2 = k_book(mk["k_ticker"])
@@ -343,14 +451,14 @@ def try_buy(st, a, start, mk, r, pbs, kbs):
             u = sell(pm2["bids"], extra_pm, mk["pm_fee"])
             hedge_loss = have + (h["cost"] + h["fees"]) / h["filled"] - 1 if h["filled"] else 9
             unwind_loss = have - (u["proceeds"] - u["fees"]) / u["sold"] if u["sold"] else 9
+            rest = extra_pm
             if h["filled"] and hedge_loss <= unwind_loss:
                 cost += h["cost"] + h["fees"]; k_sh += h["filled"]; rest = extra_pm - h["filled"]
-                note = f"Kalshi alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c"
-            else:
-                rest = extra_pm
+                kf = dict(kf, avg=(kf["cost"] + h["cost"]) / (kf["filled"] + h["filled"]))
+                note += f"Kalshi alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c. "
             if rest > 0:
                 u = sell(pm2["bids"], rest, mk["pm_fee"]); cost -= u["proceeds"] - u["fees"]; pm_sh -= u["sold"]
-                note += f"{'; ' if note else ''}{u['sold']:.0f} Polymarket-aandelen terugverkocht"
+                note += f"{u['sold']:.0f} Polymarket-aandelen terugverkocht. "
         else:
             have = (kf["cost"] + kf["fees"]) / kf["filled"]
             lim = rehedge_limit(have, mk["pm_fee"])
@@ -358,53 +466,22 @@ def try_buy(st, a, start, mk, r, pbs, kbs):
             u = sell(kb2[f"{k_side}_bids"], extra_k, mk["k_fee"])
             hedge_loss = have + (h["cost"] + h["fees"]) / h["filled"] - 1 if h["filled"] else 9
             unwind_loss = have - (u["proceeds"] - u["fees"]) / u["sold"] if u["sold"] else 9
+            rest = extra_k
             if h["filled"] and hedge_loss <= unwind_loss:
                 cost += h["cost"] + h["fees"]; pm_sh += h["filled"]; rest = extra_k - h["filled"]
-                note = f"Polymarket alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c"
-            else:
-                rest = extra_k
+                pf = dict(pf, avg=(pf["cost"] + h["cost"]) / (pf["filled"] + h["filled"]))
+                note += f"Polymarket alsnog gekocht: {h['filled']} x {h['avg']*100:.1f}c. "
             if rest > 0:
                 u = sell(kb2[f"{k_side}_bids"], rest, mk["k_fee"]); cost -= u["proceeds"] - u["fees"]; k_sh -= u["sold"]
-                note += f"{'; ' if note else ''}{u['sold']:.0f} Kalshi-contracten terugverkocht"
+                note += f"{u['sold']:.0f} Kalshi-contracten terugverkocht. "
     f = dict(t=time.time(), combo=combo, pm_side=pm_side, k_side=k_side, pm_sh=r4(pm_sh), k_sh=r4(k_sh), pairs=r4(min(pm_sh, k_sh)),
              pm_avg=r4(pf["avg"]), k_avg=r4(kf["avg"]), cost=r4(cost), fees=r4(pf["fees"] + kf["fees"]), zone=r4(zone),
-             left_s=int(end - time.time()), note=note)
+             left_s=int(end - time.time()), dist_entry=None if dist is None else r4(dist), note=note.strip())
     r["fills"].append(f); r["status"] = "entered"; r["note"] = None
-    log(f"KOOP {a.upper()} {start}: {f['pairs']} paren {COMBO_NL[combo]} PM {f['pm_avg']*100:.1f}c + K {f['k_avg']*100:.1f}c, kosten ${f['cost']:.2f} {note}")
+    log(f"[{vid.upper()}] KOOP {a.upper()} {start}: {f['pairs']} paren {COMBO_NL[combo]} PM {f['pm_avg']*100:.1f}c + K {f['k_avg']*100:.1f}c, kosten ${f['cost']:.2f} {f['note']}")
 
 
-# ------------------------------------------------------------------------------------------- NIEUW: verkoopregel op T-60
-def try_exit(a, start, mk, r, spot):
-    end = start + WIN; now = time.time()
-    if r["status"] != "entered" or r.get("exit_checked") or now < end - CFG["exit_at"] or now > end - 5:
-        return
-    r["exit_checked"] = True
-    S = r.get("bin_strike"); px = spot
-    if not S or not px:
-        r["exit_note"] = "afstand onbekend (geen Binance-koers) — vastgehouden"; return
-    dist = abs(px - S) / S * 100
-    r["dist_t60"] = r4(dist)
-    if dist >= CFG["exit_dist_pct"]:
-        r["exit_note"] = f"op T-{int(end-now)}s {dist:.4f}% van de startprijs — veilig, vastgehouden"; return
-    pm_sh = sum(f["pm_sh"] for f in r["fills"]); k_sh = sum(f["k_sh"] for f in r["fills"])
-    pm_tok = {f["pm_side"] for f in r["fills"]}; k_side = {f["k_side"] for f in r["fills"]}
-    proceeds = fees = 0.0; sold_pm = sold_k = 0.0
-    try:
-        books = pm_books([mk["up"], mk["down"]]); kb = k_book(mk["k_ticker"])
-    except Exception:
-        r["exit_note"] = "verkopen mislukt (orderboek niet op te halen) — vastgehouden"; return
-    for f in r["fills"]:
-        tok = mk["up"] if f["pm_side"] == "up" else mk["down"]
-        u = sell(books[tok]["bids"], f["pm_sh"], mk["pm_fee"]); books[tok]["bids"] = consume(books[tok]["bids"], u["sold"])
-        v = sell(kb[f"{f['k_side']}_bids"], f["k_sh"], mk["k_fee"]); kb[f"{f['k_side']}_bids"] = consume(kb[f"{f['k_side']}_bids"], v["sold"])
-        proceeds += u["proceeds"] + v["proceeds"]; fees += u["fees"] + v["fees"]; sold_pm += u["sold"]; sold_k += v["sold"]
-    r["exit"] = dict(t=time.time(), dist=r4(dist), sold_pm=r4(sold_pm), sold_k=r4(sold_k), proceeds=r4(proceeds), fees=r4(fees), net=r4(proceeds - fees),
-                     left_pm=r4(pm_sh - sold_pm), left_k=r4(k_sh - sold_k))
-    r["status"] = "exited"
-    r["exit_note"] = f"op T-{int(end-now)}s nog maar {dist:.4f}% van de startprijs — paar verkocht voor ${proceeds - fees:.2f}"
-    log(f"VERKOCHT {a.upper()} {start}: afstand {dist:.4f}%, opbrengst ${proceeds - fees:.2f} (kosten paar ${round_cost(r):.2f})")
-
-
+# ------------------------------------------------------------------------------------------- verkopen
 def consume(bids, qty):
     out, left = [], qty
     for p, s in sorted(bids, reverse=True):
@@ -414,51 +491,124 @@ def consume(bids, qty):
     return out
 
 
+def exit_value(r, mk, books, kb):
+    """Wat het hele paar NU opbrengt bij verkopen tegen de biedingen (na kosten), en hoeveel er dan blijft liggen."""
+    books = {t: dict(b) for t, b in books.items()}; kb = dict(kb)
+    proceeds = fees = sold_pm = sold_k = 0.0
+    for f in r["fills"]:
+        tok = mk["up"] if f["pm_side"] == "up" else mk["down"]
+        u = sell(books[tok]["bids"], f["pm_sh"], mk["pm_fee"]); books[tok]["bids"] = consume(books[tok]["bids"], u["sold"])
+        v = sell(kb[f"{f['k_side']}_bids"], f["k_sh"], mk["k_fee"]); kb[f"{f['k_side']}_bids"] = consume(kb[f"{f['k_side']}_bids"], v["sold"])
+        proceeds += u["proceeds"] + v["proceeds"]; fees += u["fees"] + v["fees"]; sold_pm += u["sold"]; sold_k += v["sold"]
+    return dict(proceeds=proceeds, fees=fees, net=proceeds - fees, sold_pm=sold_pm, sold_k=sold_k)
+
+
+def do_exit(vid, a, start, mk, r, why, extra):
+    try:
+        books = pm_books([mk["up"], mk["down"]]); kb = k_book(mk["k_ticker"])  # verse boeken, echte biedingen
+    except Exception:
+        r.setdefault("exit_log", []).append(dict(t=time.time(), why="verkopen mislukt: orderboek niet op te halen")); return
+    ev = exit_value(r, mk, books, kb)
+    pm_sh = sum(f["pm_sh"] for f in r["fills"]); k_sh = sum(f["k_sh"] for f in r["fills"])
+    r["exit"] = dict(t=time.time(), proceeds=r4(ev["proceeds"]), fees=r4(ev["fees"]), net=r4(ev["net"]), sold_pm=r4(ev["sold_pm"]), sold_k=r4(ev["sold_k"]),
+                     left_pm=r4(pm_sh - ev["sold_pm"]), left_k=r4(k_sh - ev["sold_k"]), **extra)
+    r["status"] = "exited"; r["exit_note"] = why
+    log(f"[{vid.upper()}] VERKOCHT {a.upper()} {start}: {why} — opbrengst ${ev['net']:.2f} (paar kostte ${round_cost(r):.2f})")
+
+
+def try_exit(vid, a, start, mk, mkt, r, spot, pbs, kbs):
+    end = start + WIN; now = time.time(); left = end - now
+    if r["status"] != "entered":
+        return
+    S = mkt.get("bin_strike")
+    if VERSIONS[vid]["exit"] == "t60":  # versie A: één controle op T-60 s
+        if r.get("exit_checked") or left > CFG["exit_at"] or left < 5:
+            return
+        r["exit_checked"] = True
+        if not S or not spot:
+            r["exit_note"] = "afstand onbekend (geen Binance-koers) — vastgehouden"; return
+        dist = abs(spot - S) / S * 100; r["dist_t60"] = r4(dist)
+        if dist >= CFG["exit_dist_pct"]:
+            r["exit_note"] = f"op T-{int(left)}s {dist:.4f}% van de startprijs — veilig, vastgehouden"; return
+        do_exit(vid, a, start, mk, r, f"op T-{int(left)}s nog maar {dist:.4f}% van de startprijs", dict(dist=r4(dist)))
+        return
+    # versies B/C: (1) bewaken van T-120 tot T-15, (2) slim verkopen
+    if left > CFG["watch_from"] or left < CFG["watch_until"]:
+        return
+    p, d = p_mismatch(a, mkt, spot, left)
+    if p is None:
+        return
+    pairs = sum(f["pairs"] for f in r["fills"])
+    ev = exit_value(r, mk, {t: pbs[t] for t in (mk["up"], mk["down"]) if t in pbs}, kbs[mk["k_ticker"]]) if mk["up"] in pbs and mk["down"] in pbs and mk["k_ticker"] in kbs else None
+    if not ev:
+        return
+    exit_cost = pairs - ev["net"]           # normaal betaalt één kant $1 per paar; zoveel minder krijg je door nu te verkopen
+    risk = p * pairs                         # verwacht verlies als je vasthoudt (oneens = beide kanten verliezen)
+    r["watch"] = dict(left=int(left), dist=r4(abs(d)), p=round(p, 4), risk=round(risk, 2), exit_cost=round(exit_cost, 2))  # (4) vastleggen
+    r.setdefault("watch_min_dist", abs(d)); r["watch_min_dist"] = min(r["watch_min_dist"], abs(d))
+    r["watch_max_p"] = max(r.get("watch_max_p", 0), p)
+    if risk > exit_cost + CFG["exit_margin"]:
+        do_exit(vid, a, start, mk, r, f"op T-{int(left)}s {abs(d):.4f}% van de startprijs: kans op 'oneens' {p*100:.1f}% "
+                f"(verwacht verlies ${risk:.2f}) > verkoopkosten ${exit_cost:.2f}", dict(dist=r4(abs(d)), p=round(p, 4), risk=round(risk, 2), exit_cost=round(exit_cost, 2)))
+
+
 # ------------------------------------------------------------------------------------------- afrekenen
 def settle(st):
     now = time.time()
-    for key, r in st["rounds"].items():
-        if r["status"] not in ("entered", "exited", "watching") or now < r["start"] + WIN + 45:
+    for key, m in st["markets"].items():
+        if m.get("done") or now < m["start"] + WIN + 45:
             continue
         try:
-            if not r.get("pm_winner"):
-                m = http(f"{GAMMA}/markets/{r['pm_id']}")
-                if m.get("closed"):
-                    outs = [x.lower() for x in json.loads(m["outcomes"])]; pr = [float(x) for x in json.loads(m["outcomePrices"])]
+            if not m.get("pm_winner"):
+                x = http(f"{GAMMA}/markets/{m['pm_id']}")
+                if x.get("closed"):
+                    outs = [o.lower() for o in json.loads(x["outcomes"])]; pr = [float(o) for o in json.loads(x["outcomePrices"])]
                     wi = next((i for i, p in enumerate(pr) if p >= 0.99), None)
                     if wi is not None:
-                        r["pm_winner"] = outs[wi]
-            if not r.get("k_result"):
-                km = http(f"{K}/markets/{r['k_ticker']}").get("market") or {}
+                        m["pm_winner"] = outs[wi]
+            if not m.get("k_result"):
+                km = http(f"{K}/markets/{m['k_ticker']}").get("market") or {}
                 if km.get("result") in ("yes", "no"):
-                    r["k_result"] = km["result"]
+                    m["k_result"] = km["result"]
         except Exception:
             continue
-        if not (r.get("pm_winner") and r.get("k_result")):
-            if now > r["start"] + WIN + 6 * 3600:
-                r["status"] = "geen_uitslag"
+        if not (m.get("pm_winner") and m.get("k_result")):
+            if now > m["start"] + WIN + 6 * 3600:
+                m["done"] = True
+                for vs in st["v"].values():
+                    r = vs["rounds"].get(key)
+                    if r and r["status"] in ("entered", "exited"):
+                        r["status"] = "geen_uitslag"
             continue
-        mism = (r["pm_winner"] == "up") != (r["k_result"] == "yes")
-        r["mismatch"] = mism
-        st["compared"] += 1; st["mismatches"] += int(mism)
-        if r["status"] == "watching":
-            r["status"] = "no_trade"; continue
-        ex = r.get("exit") or {}
-        payout = 0.0
-        for f in r["fills"]:
-            pm_left = f["pm_sh"] * (ex.get("left_pm", 0) / max(1e-9, sum(x["pm_sh"] for x in r["fills"]))) if ex else f["pm_sh"]
-            k_left = f["k_sh"] * (ex.get("left_k", 0) / max(1e-9, sum(x["k_sh"] for x in r["fills"]))) if ex else f["k_sh"]
-            payout += (pm_left if f["pm_side"] == r["pm_winner"] else 0) + (k_left if f["k_side"] == r["k_result"] else 0)
-        r["payout"] = r4(payout)
-        r["pnl"] = r4(payout + ex.get("net", 0) - round_cost(r))
-        r["avoided"] = bool(ex) and mism  # verkocht EN de platforms waren het inderdaad oneens
-        r["status"] = "settled"
-        log(f"AFGEREKEND {key}: PM {r['pm_winner']} / Kalshi {r['k_result']}{' ONEENS' if mism else ''} -> {r['pnl']:+.2f}{' (vooraf verkocht)' if ex else ''}")
+        m["done"] = True
+        mism = (m["pm_winner"] == "up") != (m["k_result"] == "yes")
+        m["mismatch"] = mism; st["compared"] += 1; st["mismatches"] += int(mism)
+        for vid, vs in st["v"].items():
+            r = vs["rounds"].get(key)
+            if not r or r["status"] not in ("entered", "exited"):
+                continue
+            ex = r.get("exit") or {}
+            tot_pm = sum(f["pm_sh"] for f in r["fills"]) or 1e-9; tot_k = sum(f["k_sh"] for f in r["fills"]) or 1e-9
+            payout = 0.0
+            for f in r["fills"]:
+                pm_left = f["pm_sh"] * (ex.get("left_pm", 0) / tot_pm) if ex else f["pm_sh"]
+                k_left = f["k_sh"] * (ex.get("left_k", 0) / tot_k) if ex else f["k_sh"]
+                payout += (pm_left if f["pm_side"] == m["pm_winner"] else 0) + (k_left if f["k_side"] == m["k_result"] else 0)
+            r.update(pm_winner=m["pm_winner"], k_result=m["k_result"], mismatch=mism, payout=r4(payout),
+                     pnl=r4(payout + ex.get("net", 0) - round_cost(r)), avoided=bool(ex) and mism, status="settled")
+            if ex:  # (4) wat had vasthouden opgeleverd? zo zie je of verkopen de juiste keuze was
+                hold = sum((f["pm_sh"] if f["pm_side"] == m["pm_winner"] else 0) + (f["k_sh"] if f["k_side"] == m["k_result"] else 0) for f in r["fills"])
+                r["hold_pnl"] = r4(hold - round_cost(r))
+            log(f"[{vid.upper()}] AFGEREKEND {key}: PM {m['pm_winner']} / Kalshi {m['k_result']}{' ONEENS' if mism else ''} -> {r['pnl']:+.2f}{' (vooraf verkocht)' if ex else ''}")
+    # oude marktgegevens zonder trades opruimen
+    for k_ in [k_ for k_, m in st["markets"].items() if m.get("done") and m["start"] < now - 2 * 86400
+               and not any(k_ in vs["rounds"] for vs in st["v"].values())]:
+        st["markets"].pop(k_)
 
 
 # ------------------------------------------------------------------------------------------- status voor het dashboard
-def write_status(st):
-    rs = [r for r in st["rounds"].values() if r["fills"]]
+def version_status(vid, vs):
+    rs = [r for r in vs["rounds"].values() if r["fills"]]
     done = sorted([r for r in rs if r["status"] == "settled"], key=lambda r: r["start"])
     bal, curve = START_BAL, []
     for r in done:
@@ -468,15 +618,23 @@ def write_status(st):
         f0 = r["fills"][0]
         recent.append(dict(asset=r["asset"], start=r["start"], combo=COMBO_NL[f0["combo"]], pairs=r4(sum(f["pairs"] for f in r["fills"])),
                            price=r4(sum(f["pm_avg"] + f["k_avg"] for f in r["fills"]) / len(r["fills"])), cost=r4(round_cost(r)),
-                           status=r["status"], pnl=r.get("pnl"), exit=r.get("exit_note"), mismatch=r.get("mismatch"),
-                           pm=r.get("pm_winner"), k=r.get("k_result")))
-    out = dict(updated=time.time(), started=st["started"], start=START_BAL, balance=round(START_BAL + sum(r["pnl"] for r in done), 2),
-               pnl=round(sum(r["pnl"] for r in done), 2), trades=len(rs), settled=len(done), open=len(rs) - len(done),
-               wins=sum(r["pnl"] > 0 for r in done), losses=sum(r["pnl"] < 0 for r in done),
-               exits=sum(1 for r in rs if r.get("exit")), exits_pnl=round(sum(r["pnl"] for r in done if r.get("exit")), 2),
-               mismatch_trades=sum(1 for r in done if r.get("mismatch")), mismatch_hit=sum(1 for r in done if r.get("mismatch") and not r.get("exit")),
-               mismatch_avoided=sum(1 for r in done if r.get("avoided")), compared=st["compared"], mismatches=st["mismatches"],
-               staked=round(sum(round_cost(r) for r in rs), 2), recent=recent, curve=curve[-500:], rules=CFG)
+                           status=r["status"], pnl=r.get("pnl"), exited=bool(r.get("exit")), exit=r.get("exit_note"), hold_pnl=r.get("hold_pnl"),
+                           mismatch=r.get("mismatch"), pm=r.get("pm_winner"), k=r.get("k_result"),
+                           note="; ".join(f["note"] for f in r["fills"] if f.get("note"))))
+    ex_done = [r for r in done if r.get("exit")]
+    return dict(id=vid, name=VERSIONS[vid]["name"], start=START_BAL, balance=round(START_BAL + sum(r["pnl"] for r in done), 2),
+                pnl=round(sum(r["pnl"] for r in done), 2), trades=len(rs), settled=len(done), open=len(rs) - len(done),
+                wins=sum(r["pnl"] > 0 for r in done), losses=sum(r["pnl"] < 0 for r in done),
+                exits=sum(1 for r in rs if r.get("exit")), exits_pnl=round(sum(r["pnl"] for r in ex_done), 2),
+                exits_vs_hold=round(sum(r["pnl"] - (r.get("hold_pnl") or 0) for r in ex_done), 2),
+                mismatch_trades=sum(1 for r in done if r.get("mismatch")), mismatch_hit=sum(1 for r in done if r.get("mismatch") and not r.get("exit")),
+                mismatch_avoided=sum(1 for r in done if r.get("avoided")), staked=round(sum(round_cost(r) for r in rs), 2),
+                recent=recent, curve=curve[-500:])
+
+
+def write_status(st):
+    out = dict(updated=time.time(), started=st["started"], compared=st["compared"], mismatches=st["mismatches"], rules=CFG,
+               versions=[version_status(v, st["v"][v]) for v in VERSIONS])
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     json.dump(out, open(OUT + ".tmp", "w")); os.replace(OUT + ".tmp", OUT)
 
@@ -485,11 +643,15 @@ def write_status(st):
 def main():
     os.makedirs(ROOT, exist_ok=True)
     st = load_state(); MK = {}; last_settle = last_status = 0
-    log("Strategie 4+ papiertest gestart")
+    log("Strategie 4+ papiertest gestart (versies " + ", ".join(VERSIONS) + ")")
     while True:
         t0 = time.time()
         try:
             start = int(t0 // WIN * WIN)
+            try:
+                spot = binance_prices(); record_spot(spot)
+            except Exception:
+                spot = {}
             for a in ASSETS:
                 key = f"{a}:{start}"
                 if key not in MK:
@@ -500,37 +662,32 @@ def main():
                 mk = MK[key]
                 if not mk:
                     continue
-                r = st["rounds"].setdefault(key, dict(asset=a, start=start, status="watching", fills=[], pm_id=mk["pm_id"], k_ticker=mk["k_ticker"],
-                                                     k_target=mk["k_target"], pm_open=None, bin_strike=None))
-                if not r.get("pm_open") and t0 - start > 5:
-                    r["pm_open"] = pm_open_price(a, start)
-                if not r.get("bin_strike") and t0 - start > 3:
+                m = st["markets"].setdefault(key, dict(asset=a, start=start, pm_id=mk["pm_id"], k_ticker=mk["k_ticker"], k_target=mk["k_target"], pm_open=None, bin_strike=None))
+                if not m.get("pm_open") and t0 - start > 5:
+                    m["pm_open"] = pm_open_price(a, start)
+                if not m.get("bin_strike") and t0 - start > 3:
                     try:
-                        r["bin_strike"] = binance_strike(a, start)
+                        m["bin_strike"] = binance_strike(a, start)
                     except Exception:
                         pass
-            # verlopen marktinfo opruimen
             for k_ in [k_ for k_ in MK if int(k_.split(":")[1]) < start - WIN]:
                 MK.pop(k_, None)
             live = [(a, MK.get(f"{a}:{start}")) for a in ASSETS if MK.get(f"{a}:{start}")]
             if live:
-                toks = [t for _, mk in live for t in (mk["up"], mk["down"])]
-                pbs = pm_books(toks); kbs = k_books([mk["k_ticker"] for _, mk in live])
-                spot = {}
-                if t0 >= start + WIN - CFG["exit_at"] - 2:
-                    try:
-                        spot = binance_prices()
-                    except Exception:
-                        spot = {}
+                pbs = pm_books([t for _, mk in live for t in (mk["up"], mk["down"])]); kbs = k_books([mk["k_ticker"] for _, mk in live])
                 for a, mk in live:
-                    r = st["rounds"][f"{a}:{start}"]
-                    try_buy(st, a, start, mk, r, pbs, kbs)
-                    try_exit(a, start, mk, r, spot.get(a))
+                    key = f"{a}:{start}"; m = st["markets"][key]
+                    for vid, vs in st["v"].items():
+                        r = vs["rounds"].get(key) or dict(asset=a, start=start, status="watching", fills=[])
+                        try:
+                            try_buy(vid, vs, m, a, start, mk, r, pbs, kbs, spot.get(a))
+                            try_exit(vid, a, start, mk, m, r, spot.get(a), pbs, kbs)
+                        except Exception:
+                            log(f"[{vid}] fout bij {key}", traceback.format_exc()[-400:])
+                        if r["fills"]:
+                            vs["rounds"][key] = r
             if t0 - last_settle > 30:
                 settle(st); last_settle = t0
-                # oude rondes zonder trade opruimen (alleen de telling blijft)
-                for k_ in [k_ for k_, r in st["rounds"].items() if r["status"] == "no_trade" and r["start"] < t0 - 86400]:
-                    st["rounds"].pop(k_)
             save_state(st)
             if t0 - last_status > 20:
                 write_status(st); last_status = t0
