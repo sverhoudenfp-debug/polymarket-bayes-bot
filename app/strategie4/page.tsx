@@ -113,6 +113,7 @@ export default async function Page() {
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER · TEST</span>
+          <Link className="w-pill link" href="/polytutor">Polytutor</Link>
           <Link className="w-pill link" href="/sniper">Sniper</Link>
           <Link className="w-pill link" href="/">← Strategie 6</Link>
         </div>
