@@ -31,13 +31,14 @@ LIVE_OUT = os.path.join(os.path.dirname(OUT), "pf_live.json")
 LIVE, LIVE_SPAN = {}, 300  # goedkoopste paar per markt, laatste 5 minuten (voor de live grafiek)
 STATE = f"{ROOT}/state.json"
 KEY = os.environ.get("PREDICT_API_KEY", "").strip()
+VERSION = "v3-90c-halflaat"  # wijzigen = testsaldo opnieuw op START_BAL
 START_BAL = float(os.environ.get("PF_START", "200"))
 ASSETS = ["btc", "eth", "bnb", "sol", "xrp", "doge", "hype"]
 TFS = [15, 5]
 CFG = {
     15: dict(entry_after=15, entry_until=780, force_at=120),
     5: dict(entry_after=10, entry_until=240, force_at=60),
-    "max_combined": 0.95, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
+    "max_combined": 0.90, "late_frac": 0.25, "late_stake": 0.5, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
     "flip_min": 0.005, "flip_stop": 10, "min_delay": 0.15,
 }
 PF = "https://api.predict.fun/v1"
@@ -218,6 +219,13 @@ def load_state():
         st = json.load(open(STATE))
     except Exception:
         st = {}
+    if st and st.get("version") != VERSION:  # nieuwe versie van de regels: oude test bewaren, saldo terug naar START_BAL
+        try:
+            os.replace(STATE, f"{ROOT}/state-{int(time.time())}.json")
+        except Exception:
+            pass
+        st = {}
+    st["version"] = VERSION
     st.setdefault("started", time.time()); st.setdefault("rounds", {})
     return st
 
@@ -242,7 +250,8 @@ def try_buy(st, key, mk, pbs, fbook):
     now = time.time(); c = CFG[mk["tf"]]
     if key in st["rounds"] or not (mk["start"] + c["entry_after"] <= now <= mk["start"] + c["entry_until"]):
         return
-    budget = min(CFG["max_usd"], cash_free(st) - 1)
+    late = now - mk["start"] > CFG["late_frac"] * mk["tf"] * 60  # na het eerste kwart: halve inzet (minder tijd om terug te verkopen)
+    budget = min(CFG["max_usd"] * (CFG["late_stake"] if late else 1), cash_free(st) - 1)
     if budget < 3:
         return
     best = None

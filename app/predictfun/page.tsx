@@ -82,9 +82,8 @@ export default async function Page() {
           De oude strategie 10 kocht Up op het ene en Down op het andere platform als het paar onder $1 kostte, en wachtte op de uitslag. Maar Polymarket en predict.fun
           rekenen af op een iets andere prijs en waren het in 10,5% van de rondes oneens, waardoor beide kanten verloren. Nieuw: de bot wacht niet op de uitslag, maar
           verkoopt het paar terug zodra dat na alle kosten minstens 0,5¢ per paar winst oplevert (elke ±2 s gecontroleerd tegen de echte biedingen). Lukt dat niet,
-          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen alleen als het paar 95¢ of minder kost (zonder kosten), tot minuut 13 (15 min) of minuut 4 (5 min); max $30 per ronde; $200 nepgeld. De grens stond eerst op 97¢: in de geschiedenis gingen paren van 95–97¢ na de dubbele kosten vaker mis.
-          In de opgeslagen prijzen van 8–9 december (552 rondes) lukte terugverkopen met winst bij 87–94% van de paren en was het resultaat bij alle munten positief,
-          maar de marge is dun (±1¢ per paar).
+          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen alleen als het paar 90¢ of minder kost (zonder kosten), tot minuut 13 (15 min) of minuut 4 (5 min); max $30 per ronde, en na het eerste kwart van de ronde maar $15 (minder tijd om terug te verkopen = meer risico). Hij verkoopt zodra het bod ±2¢ boven de koopprijs ligt (kosten + 0,5¢ winst). In de geschiedenis: gemiddeld kopen op 87¢, verkopen op 92¢. Saldo op 15 dec 14:05 opnieuw op $200 gezet (eerst 97¢-, daarna 95¢-grens getest).
+          In de opgeslagen prijzen van 8–9 december lukte terugverkopen met winst bij 95% van de paren onder 90¢, met minder grote verliezen dan bij 95¢.
         </p>
 
         <LiveScope />
