@@ -37,14 +37,14 @@ LIVE_OUT = os.path.join(os.path.dirname(OUT), "pf_live.json")
 LIVE, LIVE_SPAN = {}, 300  # goedkoopste paar per markt, laatste 5 minuten (voor de live grafiek)
 STATE = f"{ROOT}/state.json"
 KEY = os.environ.get("PREDICT_API_KEY", "").strip()
-VERSION = "v4-88c-tier-exitcap"  # wijzigen = testsaldo opnieuw op START_BAL
+VERSION = "v5-pf-eerst"  # wijzigen = testsaldo opnieuw op START_BAL
 START_BAL = float(os.environ.get("PF_START", "200"))
 ASSETS = ["btc", "eth", "bnb", "sol", "xrp", "doge", "hype"]
 TFS = [15, 5]
 CFG = {
     15: dict(entry_after=15, entry_until=780, force_at=120),
     5: dict(entry_after=10, entry_until=240, force_at=60),
-    "max_combined": 0.90, "full_limit": 0.88, "edge_usd": 10.0, "exit_band": 0.05, "late_frac": 0.25, "late_stake": 0.5, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
+    "max_combined": 0.90, "full_limit": 0.88, "pm_slip": 0.01, "pm_delay": 0.15, "edge_usd": 10.0, "exit_band": 0.05, "late_frac": 0.25, "late_stake": 0.5, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
     "flip_min": 0.005, "flip_stop": 10, "min_delay": 0.15,
 }
 PF = "https://api.predict.fun/v1"
@@ -302,30 +302,39 @@ def try_buy(st, key, mk, pbs, fbook):
     plan = smart_plan(pb, fb, mk["pm_fee"], mk["pf_fee"], budget, mk["pm_min"])
     if not plan:
         return
-    time.sleep(mk["delay"])  # wachttijd (speed bump / taker-vertraging): vullen tegen de boeken van NA de wachttijd
-    res = {}
-    def g_pm():
-        try: res["pm"] = pm_books([tok])[tok]
-        except Exception: res["pm"] = None
-    def g_pf():
-        try: res["pf"] = pf_book(mk["pf_id"], mk["up_is_yes"])[side]
-        except Exception: res["pf"] = None
-    th = [threading.Thread(target=g_pm), threading.Thread(target=g_pf)]; [t.start() for t in th]; [t.join() for t in th]
-    if not res["pm"] or not res["pf"]:
+    # Stap 1: eerst de dunne kant (predict.fun) kopen, na de wachttijd, tegen het boek van NA de wachttijd.
+    time.sleep(mk["delay"])
+    try:
+        pfb2 = pf_book(mk["pf_id"], mk["up_is_yes"])[side]
+    except Exception:
         return
-    fa, ca, la = take(res["pm"]["asks"], plan["pairs"], plan["worst_a"]); fa = math.floor(fa + 1e-9)
-    fb_, cb, lb = take(res["pf"]["asks"], plan["pairs"], plan["worst_b"]); fb_ = math.floor(fb_ + 1e-9)
+    fb_, cb, lb = take(pfb2["asks"], plan["pairs"], plan["worst_b"]); fb_ = math.floor(fb_ + 1e-9)
+    if fb_ < mk["pm_min"]:
+        if fb_ == 0:  # niets gekocht = niets verloren; volgende lus mag het opnieuw proberen
+            st["missed"] = st.get("missed", 0) + 1; st["notes"][key] = "predict.fun-prijs was al weg (niets gekocht)"; return
+    _, cb, lb = take(pfb2["asks"], fb_, plan["worst_b"])
+    pf_unit = (cb + fee_legs(mk["pf_fee"], lb)) / fb_
+    # Stap 2: pas daarna Polymarket (diep boek), met eigen wachttijd. Maximaal 1c duurder dan gepland en nooit zo duur dat het paar verlies geeft.
+    pm_lim = min(plan["worst_a"] + CFG["pm_slip"], 1 - pf_unit - CFG["safety"] - fee_unit(mk["pm_fee"], plan["worst_a"]))
+    time.sleep(CFG["pm_delay"])
+    try:
+        pmb2 = pm_books([tok])[tok]
+    except Exception:
+        pmb2 = dict(asks=[], bids=[])
+    fa, ca, la = take(pmb2["asks"], fb_, pm_lim) if fb_ >= mk["pm_min"] else (0, 0.0, []); fa = math.floor(fa + 1e-9)
     if fa < mk["pm_min"]:
         fa, ca, la = 0, 0.0, []
-    if fa == 0 and fb_ == 0:
-        st["notes"][key] = "prijs was al weg bij het kopen"; return
-    _, ca, la = take(res["pm"]["asks"], fa, plan["worst_a"]) if fa else (0, 0.0, [])
-    _, cb, lb = take(res["pf"]["asks"], fb_, plan["worst_b"]) if fb_ else (0, 0.0, [])
+    _, ca, la = take(pmb2["asks"], fa, pm_lim) if fa else (0, 0.0, [])
+    res = {"pm": pmb2, "pf": pfb2}
     cost = ca + cb + fee_legs(mk["pm_fee"], la) + fee_legs(mk["pf_fee"], lb)
     pairs = min(fa, fb_); note = ""
     if fa > pairs:  # overschot Polymarket meteen terugverkopen
         u = sell(res["pm"]["bids"], fa - pairs, mk["pm_fee"]); cost -= u["proceeds"] - u["fees"]; note = f"{fa - pairs} Polymarket-aandelen meteen terugverkocht"
     if fb_ > pairs:
+        try:
+            res["pf"] = pf_book(mk["pf_id"], mk["up_is_yes"])[side]  # verse biedingen voor het terugverkopen
+        except Exception:
+            pass
         u = sell(res["pf"]["bids"], fb_ - pairs, mk["pf_fee"]); cost -= u["proceeds"] - u["fees"]; note = f"{fb_ - pairs} predict.fun-aandelen meteen terugverkocht"
     r = dict(asset=mk["asset"], tf=mk["tf"], start=mk["start"], combo=combo, tok=tok, pf_side=side, pairs=pairs, cost=r4(cost),
              raw=r4(plan["raw"]), tier=plan.get("tier"), cap=plan.get("cap"), t_buy=time.time(), status="entered" if pairs else "settled", note=note, pm_id=mk["pm_id"],
@@ -436,7 +445,7 @@ def write_status(st, info):
                held=grp([r for r in done if not r.get("why")]),
                by_tf={str(tf): grp([r for r in done if r["tf"] == tf]) for tf in TFS},
                by_asset={a: grp([r for r in done if r["asset"] == a]) for a in ASSETS if any(r["asset"] == a for r in done)},
-               staked=round(sum(r["cost"] for r in rs), 2), markets=info, recent=recent, curve=curve[-500:], rules=CFG)
+               staked=round(sum(r["cost"] for r in rs), 2), missed=st.get("missed", 0), half=sum(1 for r in rs if not r.get("pairs")), markets=info, recent=recent, curve=curve[-500:], rules=CFG)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     json.dump(out, open(OUT + ".tmp", "w")); os.replace(OUT + ".tmp", OUT)
 

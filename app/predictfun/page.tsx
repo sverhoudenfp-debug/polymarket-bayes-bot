@@ -16,7 +16,7 @@ type Row = {
 };
 type D = {
   updated: number; started: number; start: number; balance: number; pnl: number; trades: number; settled: number; open: number;
-  flipped: G; forced: G; held: G; by_tf: Record<string, G>; by_asset: Record<string, G>; staked: number; markets: string[];
+  flipped: G; forced: G; held: G; by_tf: Record<string, G>; by_asset: Record<string, G>; staked: number; markets: string[]; missed?: number; half?: number;
   recent: Row[]; curve: [number, number][];
 };
 
@@ -83,7 +83,7 @@ export default async function Page() {
           De oude strategie 10 kocht Up op het ene en Down op het andere platform als het paar onder $1 kostte, en wachtte op de uitslag. Maar Polymarket en predict.fun
           rekenen af op een iets andere prijs en waren het in 10,5% van de rondes oneens, waardoor beide kanten verloren. Nieuw: de bot wacht niet op de uitslag, maar
           verkoopt het paar terug zodra dat na alle kosten minstens 0,5¢ per paar winst oplevert (elke ±2 s gecontroleerd tegen de echte biedingen). Lukt dat niet,
-          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen tot minuut 13 (15 min) of minuut 4 (5 min): paren van 88¢ of minder met max $30 (na het eerste kwart van de ronde $15), paren van 89–90¢ met max $10. Nooit meer paren dan de kopers op beide platforms binnen 5¢ van het beste bod kunnen opnemen, zodat een noodverkoop niet diep door het boek zakt. Hij verkoopt zodra het bod ±2¢ boven de koopprijs ligt (kosten + 0,5¢ winst). In de geschiedenis: gemiddeld kopen op 87¢, verkopen op 92¢. Saldo op 15 dec 15:40 opnieuw op $200 gezet voor deze versie (eerder getest: 97¢, 95¢ en 90¢ zonder verkoopbuffer).
+          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen tot minuut 13 (15 min) of minuut 4 (5 min): paren van 88¢ of minder met max $30 (na het eerste kwart van de ronde $15), paren van 89–90¢ met max $10. Nooit meer paren dan de kopers op beide platforms binnen 5¢ van het beste bod kunnen opnemen, zodat een noodverkoop niet diep door het boek zakt. Volgorde: eerst predict.fun (dunne kant); alleen als dat lukt Polymarket (diep boek, max 1¢ duurder dan gepland). Verdwijnt de predict.fun-prijs, dan wordt er niets gekocht. Hij verkoopt zodra het bod ±2¢ boven de koopprijs ligt (kosten + 0,5¢ winst). In de geschiedenis: gemiddeld kopen op 87¢, verkopen op 92¢. Saldo op 15 dec 16:05 opnieuw op $200 gezet voor deze versie (eerder getest: 97¢, 95¢ en 90¢ zonder verkoopbuffer).
           In de opgeslagen prijzen van 8–9 december lukte terugverkopen met winst bij 95% van de paren onder 90¢, met minder grote verliezen dan bij 95¢.
         </p>
 
@@ -106,6 +106,7 @@ export default async function Page() {
                 <span>met winst terugverkocht: <b>{grp(d.flipped)}</b></span>
                 <span>op tijd verkocht zonder winst: <b>{grp(d.forced)}</b></span>
                 <span>vastgehouden tot de uitslag: <b>{grp(d.held)}</b></span>
+                <span>kans al weg vóór het kopen (niets gekocht): <b>{d.missed ?? 0}×</b> · half paar teruggedraaid: <b>{d.half ?? 0}×</b></span>
                 <span>5 min: <b>{grp(d.by_tf?.["5"])}</b> · 15 min: <b>{grp(d.by_tf?.["15"])}</b></span>
               </div>
             </div>

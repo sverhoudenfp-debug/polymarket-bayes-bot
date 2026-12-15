@@ -24,12 +24,12 @@ DATA = f"{MDIR}/data"
 STATE = f"{MDIR}/kp_state.json"
 STOP_FILE = f"{MDIR}/STOP"
 OUT = os.path.join(os.path.dirname(os.environ.get("PF_OUT", "/opt/mm/www/pf.json")), "master.json")
-VERSION = "kp-v2-88c-tier-exitcap"
+VERSION = "kp-v3-pf-eerst"
 START_BAL = 200.0
 ASSETS = ["btc", "eth"]
 TF = 15
 ET = ZoneInfo("America/New_York")
-CFG = dict(entry_after=15, entry_until=780, force_at=120, flip_stop=10, max_combined=0.90, full_limit=0.88, edge_usd=10.0, exit_band=0.05, min_net=0.01, safety=0.005,
+CFG = dict(entry_after=15, entry_until=780, force_at=120, flip_stop=10, max_combined=0.90, full_limit=0.88, k_slip=0.01, edge_usd=10.0, exit_band=0.05, min_net=0.01, safety=0.005,
            max_slip=0.03, max_usd=30.0, max_frac=0.15, late_frac=0.25, late_stake=0.5, flip_min=0.005, delay=0.15,
            max_age=3.0, day_loss=0.05, max_dd=0.15, max_open_frac=0.40)
 COMBO_NL = {"k_up": "UP Kalshi + DOWN predict.fun", "k_down": "DOWN Kalshi + UP predict.fun"}
@@ -258,30 +258,36 @@ def try_buy(st, key, mk, km, kb, fbook, fb_age, now):
     plan = smart_plan(kb2[kside], fb2[pside], km["fee"], mk["pf_fee"], budget)
     if not plan:
         return skip(st, "geen winstgevend paar dat ook weer te verkopen is")
-    time.sleep(max(c["delay"], mk.get("delay") or 0))  # wachttijd predict.fun; vullen tegen de boeken van NA de wachttijd
-    res = {}
-    def g_k():
-        try: res["k"] = k_book(km["ticker"])[kside]
-        except Exception: res["k"] = None
-    def g_p():
-        try: res["p"] = H["pf_book"](mk["pf_id"], mk["up_is_yes"])[pside]
-        except Exception: res["p"] = None
-    th = [threading.Thread(target=g_k), threading.Thread(target=g_p)]; [t.start() for t in th]; [t.join() for t in th]
-    if not res["k"] or not res["p"]:
-        return skip(st, "boeken na wachttijd niet op te halen")
-    fa, _, _ = take(res["k"]["asks"], plan["pairs"], plan["worst_a"]); fa = math.floor(fa + 1e-9)
-    fb, _, _ = take(res["p"]["asks"], plan["pairs"], plan["worst_b"]); fb = math.floor(fb + 1e-9)
-    if fa == 0 and fb == 0:
-        st["rounds"][key] = dict(asset=mk["asset"], start=mk["start"], status="missed", t_buy=now, planned=plan["pairs"], pairs=0, cost=0)
-        return skip(st, "prijs was weg na de wachttijd")
-    _, ca, la = take(res["k"]["asks"], fa, plan["worst_a"]) if fa else (0, 0.0, [])
-    _, cb, lb = take(res["p"]["asks"], fb, plan["worst_b"]) if fb else (0, 0.0, [])
+    # Stap 1: eerst de dunne kant (predict.fun), na de wachttijd, tegen het boek van NA de wachttijd.
+    time.sleep(max(c["delay"], mk.get("delay") or 0))
+    try:
+        pfb2 = H["pf_book"](mk["pf_id"], mk["up_is_yes"])[pside]
+    except Exception:
+        return skip(st, "predict.fun-boek na wachttijd niet op te halen")
+    fb, _, _ = take(pfb2["asks"], plan["pairs"], plan["worst_b"]); fb = math.floor(fb + 1e-9)
+    if fb == 0:  # niets gekocht = niets verloren
+        return skip(st, "predict.fun-prijs was al weg (niets gekocht)")
+    _, cb, lb = take(pfb2["asks"], fb, plan["worst_b"])
+    pf_unit = (cb + fee_legs(mk["pf_fee"], lb)) / fb
+    # Stap 2: dan Kalshi (diep boek): maximaal 1c duurder dan gepland en nooit zo duur dat het paar verlies geeft.
+    k_lim = min(plan["worst_a"] + c["k_slip"], 1 - pf_unit - c["safety"] - fee_unit(km["fee"], plan["worst_a"]))
+    try:
+        kb3 = k_book(km["ticker"])[kside]
+    except Exception:
+        kb3 = dict(asks=[], bids=[])
+    fa, _, _ = take(kb3["asks"], fb, k_lim); fa = math.floor(fa + 1e-9)
+    _, ca, la = take(kb3["asks"], fa, k_lim) if fa else (0, 0.0, [])
+    res = {"k": kb3, "p": pfb2}
     cost = ca + cb + fee_legs(km["fee"], la) + fee_legs(mk["pf_fee"], lb)
     pairs = min(fa, fb); note = ""; leg = 0.0
     if fa > pairs:
         u = sell(res["k"]["bids"], fa - pairs, km["fee"]); back = u["proceeds"] - u["fees"]; cost -= back
         leg = (fa - pairs) * (ca / fa) - back; note = f"{fa - pairs} Kalshi-contracten meteen terugverkocht"
     if fb > pairs:
+        try:
+            res["p"] = H["pf_book"](mk["pf_id"], mk["up_is_yes"])[pside]
+        except Exception:
+            pass
         u = sell(res["p"]["bids"], fb - pairs, mk["pf_fee"]); back = u["proceeds"] - u["fees"]; cost -= back
         leg = (fb - pairs) * (cb / fb) - back; note = f"{fb - pairs} predict.fun-aandelen meteen terugverkocht"
     exp_unit = plan["cost"] / plan["pairs"]
