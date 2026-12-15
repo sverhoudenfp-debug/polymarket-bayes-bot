@@ -37,14 +37,14 @@ LIVE_OUT = os.path.join(os.path.dirname(OUT), "pf_live.json")
 LIVE, LIVE_SPAN = {}, 300  # goedkoopste paar per markt, laatste 5 minuten (voor de live grafiek)
 STATE = f"{ROOT}/state.json"
 KEY = os.environ.get("PREDICT_API_KEY", "").strip()
-VERSION = "v3-90c-halflaat"  # wijzigen = testsaldo opnieuw op START_BAL
+VERSION = "v4-88c-tier-exitcap"  # wijzigen = testsaldo opnieuw op START_BAL
 START_BAL = float(os.environ.get("PF_START", "200"))
 ASSETS = ["btc", "eth", "bnb", "sol", "xrp", "doge", "hype"]
 TFS = [15, 5]
 CFG = {
     15: dict(entry_after=15, entry_until=780, force_at=120),
     5: dict(entry_after=10, entry_until=240, force_at=60),
-    "max_combined": 0.90, "late_frac": 0.25, "late_stake": 0.5, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
+    "max_combined": 0.90, "full_limit": 0.88, "edge_usd": 10.0, "exit_band": 0.05, "late_frac": 0.25, "late_stake": 0.5, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
     "flip_min": 0.005, "flip_stop": 10, "min_delay": 0.15,
 }
 PF = "https://api.predict.fun/v1"
@@ -114,7 +114,7 @@ def sell(bids, qty, fee):
     return dict(sold=qty - left, proceeds=proceeds, fees=fee_legs(fee, legs))
 
 
-def plan_pairs(a, b, fa, fb, budget, min_a):
+def plan_pairs(a, b, fa, fb, budget, min_a, limit=None, cap=None):
     """Zoveel mogelijk paren kopen zolang elk extra paar (incl. kosten) aan de regels voldoet."""
     a = sorted(x for x in a if 0 < x[0] < 1 and x[1] > 0); b = sorted(x for x in b if 0 < x[0] < 1 and x[1] > 0)
     if not a or not b:
@@ -123,11 +123,11 @@ def plan_pairs(a, b, fa, fb, budget, min_a):
     while i < len(a) and j < len(b):
         pa, pb = a[i][0], b[j][0]
         unit = pa + pb + fee_unit(fa, pa) + fee_unit(fb, pb)
-        if pa + pb > CFG["max_combined"] + 1e-12 or 1 - unit < CFG["min_net"] + CFG["safety"] - 1e-12:
+        if pa + pb > (limit or CFG["max_combined"]) + 1e-12 or 1 - unit < CFG["min_net"] + CFG["safety"] - 1e-12:
             break
         if (pa - a[0][0]) + (pb - b[0][0]) > CFG["max_slip"] + 1e-12:
             break
-        q = min(ra, rb, (budget - spent) / unit)
+        q = min(ra, rb, (budget - spent) / unit, (cap - pairs) if cap is not None else 1e18)
         if q <= 1e-9:
             break
         pairs += q; spent += q * unit; ra -= q; rb -= q
@@ -141,6 +141,29 @@ def plan_pairs(a, b, fa, fb, budget, min_a):
     _, ca, la = take(a, pairs); _, cb, lb = take(b, pairs)
     return dict(pairs=pairs, worst_a=max(p for _, p in la), worst_b=max(p for _, p in lb),
                 cost=ca + cb + fee_legs(fa, la) + fee_legs(fb, lb), raw=(ca + cb) / pairs)
+
+
+def exit_cap(bids_a, bids_b):
+    """Hoeveel paren de kopers op beide platforms nu kunnen opnemen binnen 5c van het beste bod."""
+    def depth(bids):
+        if not bids:
+            return 0.0
+        top = max(p for p, _ in bids)
+        return sum(s for p, s in bids if p >= top - CFG["exit_band"] - 1e-12)
+    return math.floor(min(depth(bids_a), depth(bids_b)) + 1e-9)
+
+
+def smart_plan(book_a, book_b, fa, fb, budget, min_a=1):
+    """Eerst paren <= 88c met de volle inzet; alleen als die er niet zijn: 89-90c met maximaal $10.
+    Nooit meer paren dan de kopers op beide platforms kunnen opnemen (exit_cap)."""
+    cap = exit_cap(book_a["bids"], book_b["bids"])
+    if cap < max(min_a, 1):
+        return None
+    p = plan_pairs(book_a["asks"], book_b["asks"], fa, fb, budget, min_a, limit=CFG["full_limit"], cap=cap)
+    if p:
+        return dict(p, tier="88", cap=cap)
+    p = plan_pairs(book_a["asks"], book_b["asks"], fa, fb, min(budget, CFG["edge_usd"]), min_a, limit=CFG["max_combined"], cap=cap)
+    return dict(p, tier="90", cap=cap) if p else None
 
 
 def pm_books(tokens):
@@ -266,7 +289,7 @@ def try_buy(st, key, mk, pbs, fbook):
     for combo, tok, side in (("up_no", mk["up"], "down"), ("down_yes", mk["down"], "up")):
         if tok not in pbs:
             continue
-        p = plan_pairs(pbs[tok]["asks"], fbook[side]["asks"], mk["pm_fee"], mk["pf_fee"], budget, mk["pm_min"])
+        p = smart_plan(pbs[tok], fbook[side], mk["pm_fee"], mk["pf_fee"], budget, mk["pm_min"])
         if p and (not best or p["cost"] / p["pairs"] < best[0]["cost"] / best[0]["pairs"]):
             best = (p, combo, tok, side)
     if not best:
@@ -276,7 +299,7 @@ def try_buy(st, key, mk, pbs, fbook):
         pb = pm_books([tok])[tok]; fb = pf_book(mk["pf_id"], mk["up_is_yes"])[side]
     except Exception:
         return
-    plan = plan_pairs(pb["asks"], fb["asks"], mk["pm_fee"], mk["pf_fee"], budget, mk["pm_min"])
+    plan = smart_plan(pb, fb, mk["pm_fee"], mk["pf_fee"], budget, mk["pm_min"])
     if not plan:
         return
     time.sleep(mk["delay"])  # wachttijd (speed bump / taker-vertraging): vullen tegen de boeken van NA de wachttijd
@@ -305,7 +328,7 @@ def try_buy(st, key, mk, pbs, fbook):
     if fb_ > pairs:
         u = sell(res["pf"]["bids"], fb_ - pairs, mk["pf_fee"]); cost -= u["proceeds"] - u["fees"]; note = f"{fb_ - pairs} predict.fun-aandelen meteen terugverkocht"
     r = dict(asset=mk["asset"], tf=mk["tf"], start=mk["start"], combo=combo, tok=tok, pf_side=side, pairs=pairs, cost=r4(cost),
-             raw=r4(plan["raw"]), t_buy=time.time(), status="entered" if pairs else "settled", note=note, pm_id=mk["pm_id"],
+             raw=r4(plan["raw"]), tier=plan.get("tier"), cap=plan.get("cap"), t_buy=time.time(), status="entered" if pairs else "settled", note=note, pm_id=mk["pm_id"],
              pnl=r4(-cost) if not pairs else None)
     st["rounds"][key] = r
     log(f"KOOP {key}: {pairs} paren {COMBO_NL[combo]} voor ${cost:.2f} ({plan['raw']*100:.1f}c per paar zonder kosten) {note}")
@@ -404,10 +427,11 @@ def write_status(st, info):
     for r in sorted(rs, key=lambda r: r.get("t_buy", r["start"]), reverse=True)[:40]:
         recent.append(dict(asset=r["asset"], tf=r["tf"], start=r["start"], combo=COMBO_NL[r["combo"]], pairs=r["pairs"], raw=r["raw"],
                            cost=r["cost"], status=r["status"], pnl=r.get("pnl"), why=r.get("why"), held_s=int(r["t_sell"] - r["t_buy"]) if r.get("t_sell") else None,
-                           best_gain=r.get("best_gain"), mismatch=r.get("mismatch"), note=r.get("note")))
+                           best_gain=r.get("best_gain"), mismatch=r.get("mismatch"), note=r.get("note"), tier=r.get("tier")))
     out = dict(updated=time.time(), started=st["started"], start=START_BAL, balance=round(bal, 2), pnl=round(bal - START_BAL, 2),
                trades=len(rs), settled=len(done), open=len(rs) - len(done),
                flipped=grp([r for r in done if (r.get("why") or "").startswith("terugverkocht")]),
+               by_tier={t: grp([r for r in done if r.get("tier") == t]) for t in ("88", "90")},
                forced=grp([r for r in done if "T-" in (r.get("why") or "")]),
                held=grp([r for r in done if not r.get("why")]),
                by_tf={str(tf): grp([r for r in done if r["tf"] == tf]) for tf in TFS},

@@ -129,7 +129,7 @@ export default async function Page() {
         <section className="am-p" id="kp" style={{ ["--acc" as string]: "#ff9f43" }}>
           <h3 style={{ marginTop: 0 }}>Nieuwe module: Kalshi ↔ predict.fun (15 min)</h3>
           <p className="muted small" style={{ marginTop: 0 }}>
-            Koopt UP op het ene en DOWN op het andere platform als het paar 90¢ of minder kost, en verkoopt het terug zodra dat na alle kosten minstens 0,5¢ per paar oplevert.
+            Koopt UP op het ene en DOWN op het andere platform als het paar 90¢ of minder kost (89–90¢ maximaal $10), en nooit meer paren dan de kopers op beide platforms binnen 5¢ kunnen opnemen. Verkoopt het terug zodra dat na alle kosten minstens 0,5¢ per paar oplevert.
             Lukt dat niet, dan noodverkoop 2 minuten voor het einde; nooit vasthouden tot de uitslag (predict.fun gaf in 6% van de rondes een andere uitslag).
             Max $30 per trade (15% van het saldo), na het eerste kwart de helft. Stopt vanzelf bij −5% op een dag of −15% vanaf de top.
           </p>

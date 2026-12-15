@@ -24,12 +24,12 @@ DATA = f"{MDIR}/data"
 STATE = f"{MDIR}/kp_state.json"
 STOP_FILE = f"{MDIR}/STOP"
 OUT = os.path.join(os.path.dirname(os.environ.get("PF_OUT", "/opt/mm/www/pf.json")), "master.json")
-VERSION = "kp-v1"
+VERSION = "kp-v2-88c-tier-exitcap"
 START_BAL = 200.0
 ASSETS = ["btc", "eth"]
 TF = 15
 ET = ZoneInfo("America/New_York")
-CFG = dict(entry_after=15, entry_until=780, force_at=120, flip_stop=10, max_combined=0.90, min_net=0.01, safety=0.005,
+CFG = dict(entry_after=15, entry_until=780, force_at=120, flip_stop=10, max_combined=0.90, full_limit=0.88, edge_usd=10.0, exit_band=0.05, min_net=0.01, safety=0.005,
            max_slip=0.03, max_usd=30.0, max_frac=0.15, late_frac=0.25, late_stake=0.5, flip_min=0.005, delay=0.15,
            max_age=3.0, day_loss=0.05, max_dd=0.15, max_open_frac=0.40)
 COMBO_NL = {"k_up": "UP Kalshi + DOWN predict.fun", "k_down": "DOWN Kalshi + UP predict.fun"}
@@ -79,7 +79,7 @@ def sell(bids, qty, fee):
     return dict(sold=qty - left, proceeds=proceeds, fees=fee_legs(fee, legs))
 
 
-def plan_pairs(a, b, fa, fb, budget):
+def plan_pairs(a, b, fa, fb, budget, limit=None, cap=None):
     a = sorted(x for x in a if 0 < x[0] < 1 and x[1] > 0); b = sorted(x for x in b if 0 < x[0] < 1 and x[1] > 0)
     if not a or not b:
         return None
@@ -87,11 +87,11 @@ def plan_pairs(a, b, fa, fb, budget):
     while i < len(a) and j < len(b):
         pa, pb = a[i][0], b[j][0]
         unit = pa + pb + fee_unit(fa, pa) + fee_unit(fb, pb)
-        if pa + pb > CFG["max_combined"] + 1e-12 or 1 - unit < CFG["min_net"] + CFG["safety"] - 1e-12:
+        if pa + pb > (limit or CFG["max_combined"]) + 1e-12 or 1 - unit < CFG["min_net"] + CFG["safety"] - 1e-12:
             break
         if (pa - a[0][0]) + (pb - b[0][0]) > CFG["max_slip"] + 1e-12:
             break
-        q = min(ra, rb, (budget - spent) / unit)
+        q = min(ra, rb, (budget - spent) / unit, (cap - pairs) if cap is not None else 1e18)
         if q <= 1e-9:
             break
         pairs += q; spent += q * unit; ra -= q; rb -= q
@@ -105,6 +105,28 @@ def plan_pairs(a, b, fa, fb, budget):
     _, ca, la = take(a, pairs); _, cb, lb = take(b, pairs)
     return dict(pairs=pairs, worst_a=max(p for _, p in la), worst_b=max(p for _, p in lb),
                 cost=ca + cb + fee_legs(fa, la) + fee_legs(fb, lb), raw=(ca + cb) / pairs)
+
+
+def exit_cap(bids_a, bids_b):
+    """Hoeveel paren de kopers op beide platforms nu kunnen opnemen binnen 5c van het beste bod."""
+    def depth(bids):
+        if not bids:
+            return 0.0
+        top = max(p for p, _ in bids)
+        return sum(s for p, s in bids if p >= top - CFG["exit_band"] - 1e-12)
+    return math.floor(min(depth(bids_a), depth(bids_b)) + 1e-9)
+
+
+def smart_plan(book_a, book_b, fa, fb, budget):
+    """Eerst paren <= 88c met de volle inzet; alleen als die er niet zijn: 89-90c met maximaal $10."""
+    cap = exit_cap(book_a["bids"], book_b["bids"])
+    if cap < 1:
+        return None
+    p = plan_pairs(book_a["asks"], book_b["asks"], fa, fb, budget, limit=CFG["full_limit"], cap=cap)
+    if p:
+        return dict(p, tier="88", cap=cap)
+    p = plan_pairs(book_a["asks"], book_b["asks"], fa, fb, min(budget, CFG["edge_usd"]), limit=CFG["max_combined"], cap=cap)
+    return dict(p, tier="90", cap=cap) if p else None
 
 
 def kalshi_event(asset, end_s):
@@ -233,9 +255,9 @@ def try_buy(st, key, mk, km, kb, fbook, fb_age, now):
         kb2 = k_book(km["ticker"]); fb2 = H["pf_book"](mk["pf_id"], mk["up_is_yes"])
     except Exception:
         return skip(st, "boeken ophalen mislukt")
-    plan = plan_pairs(kb2[kside]["asks"], fb2[pside]["asks"], km["fee"], mk["pf_fee"], budget)
+    plan = smart_plan(kb2[kside], fb2[pside], km["fee"], mk["pf_fee"], budget)
     if not plan:
-        return skip(st, "na verse boeken geen winstgevend paar meer")
+        return skip(st, "geen winstgevend paar dat ook weer te verkopen is")
     time.sleep(max(c["delay"], mk.get("delay") or 0))  # wachttijd predict.fun; vullen tegen de boeken van NA de wachttijd
     res = {}
     def g_k():
@@ -265,7 +287,7 @@ def try_buy(st, key, mk, km, kb, fbook, fb_age, now):
     exp_unit = plan["cost"] / plan["pairs"]
     r = dict(asset=mk["asset"], start=mk["start"], combo=combo, kside=kside, pside=pside, k_ticker=km["ticker"], pf_id=mk["pf_id"],
              up_is_yes=mk["up_is_yes"], k_fee=km["fee"], pf_fee=mk["pf_fee"], pairs=pairs, planned=plan["pairs"], cost=r4(cost),
-             raw=r4((ca / fa if fa else 0) + (cb / fb if fb else 0)) if pairs else r4(plan["raw"]), exp_unit=r4(exp_unit), t_buy=now,
+             raw=r4((ca / fa if fa else 0) + (cb / fb if fb else 0)) if pairs else r4(plan["raw"]), exp_unit=r4(exp_unit), tier=plan["tier"], cap=plan["cap"], t_buy=now,
              exec_cost=r4((cost / pairs - exp_unit)) if pairs else None, leg_cost=r4(leg), late=late, note=note,
              status="entered" if pairs else "settled", pnl=r4(-cost) if not pairs else None, t_done=now if not pairs else None)
     st["rounds"][key] = r
