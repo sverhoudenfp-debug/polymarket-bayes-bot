@@ -27,6 +27,8 @@ from datetime import datetime, timezone
 
 ROOT = os.environ.get("PF_ROOT", "/opt/mm/pf")
 OUT = os.environ.get("PF_OUT", "/opt/mm/www/pf.json")
+LIVE_OUT = os.path.join(os.path.dirname(OUT), "pf_live.json")
+LIVE, LIVE_SPAN = {}, 300  # goedkoopste paar per markt, laatste 5 minuten (voor de live grafiek)
 STATE = f"{ROOT}/state.json"
 KEY = os.environ.get("PREDICT_API_KEY", "").strip()
 START_BAL = float(os.environ.get("PF_START", "200"))
@@ -35,7 +37,7 @@ TFS = [15, 5]
 CFG = {
     15: dict(entry_after=15, entry_until=780, force_at=120),
     5: dict(entry_after=10, entry_until=240, force_at=60),
-    "max_combined": 0.97, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
+    "max_combined": 0.95, "min_net": 0.01, "safety": 0.005, "max_slip": 0.03, "max_usd": 30.0,
     "flip_min": 0.005, "flip_stop": 10, "min_delay": 0.15,
 }
 PF = "https://api.predict.fun/v1"
@@ -439,14 +441,21 @@ def main():
                 for key, mk in live:
                     r = st["rounds"].get(key)
                     need = (r is None or r["status"] == "entered")
-                    if not need:
-                        continue
                     if t0 - pf_last.get(key, (0, None))[0] >= gap or pf_last.get(key, (0, None))[1] is None:
                         try:
                             pf_last[key] = (time.time(), pf_book(mk["pf_id"], mk["up_is_yes"]))
                         except Exception:
                             continue
                     fbook = pf_last[key][1]
+                    try:  # live grafiek: goedkoopste paar (zonder kosten) van de twee combinaties
+                        ask = lambda bk: bk["asks"][0][0] if bk and bk.get("asks") else 9
+                        best = min(ask(pbs.get(mk["up"])) + ask(fbook["down"]), ask(pbs.get(mk["down"])) + ask(fbook["up"]))
+                        if best < 9:
+                            LIVE.setdefault(f"{mk['asset'].upper()} {mk['tf']}m", []).append([round(t0, 1), round(best, 4)])
+                    except Exception:
+                        pass
+                    if not need:
+                        continue
                     try:
                         if r is None:
                             try_buy(st, key, mk, pbs, fbook)
@@ -458,6 +467,15 @@ def main():
             if t0 - last_settle > 30:
                 settle(st, cache); last_settle = t0
             notes = st.pop("notes", {}); save_state(st); st["notes"] = notes
+            try:
+                for k_ in list(LIVE):
+                    LIVE[k_] = [p for p in LIVE[k_] if p[0] > t0 - LIVE_SPAN]
+                    if not LIVE[k_]:
+                        LIVE.pop(k_)
+                json.dump(dict(updated=time.time(), line=CFG["max_combined"], series=LIVE), open(LIVE_OUT + ".tmp", "w"))
+                os.replace(LIVE_OUT + ".tmp", LIVE_OUT)
+            except Exception:
+                pass
             if t0 - last_status > 20:
                 write_status(st, sorted({f"{mk['asset'].upper()} {mk['tf']}m" for _, mk in live})); last_status = t0
         except Exception:

@@ -1463,3 +1463,18 @@ body:has(.cx) { background: #05070d; }
 .sn-curve path { fill: none; stroke-width: 2; }
 .sn-curve .sn-up { stroke: #3ddc84; } .sn-curve .sn-down { stroke: #ff6b6b; }
 .sn-curve .sn-base { stroke: rgba(255,255,255,.18); stroke-dasharray: 4 4; }
+
+/* strategie 10+ live grafiek */
+.pf-live-h { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.pf-live-svg { width: 100%; height: auto; display: block; }
+.pf-grid { stroke: rgba(140,170,255,.08); }
+.pf-tick { fill: rgba(140,150,170,.9); font-size: 10px; }
+.pf-zone { fill: rgba(61,220,151,.08); }
+.pf-line { stroke: rgba(61,220,151,.7); stroke-dasharray: 4 4; }
+.pf-one { stroke: rgba(255,255,255,.15); }
+.pf-path { fill: none; stroke-width: 1.8; }
+.pf-tag { font-size: 10.5px; font-weight: 700; }
+.pf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pf-chip { border: 1px solid rgba(255,255,255,.12); border-left: 3px solid var(--c); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+.pf-chip em { font-style: normal; opacity: .7; margin-left: 4px; }
+.pf-chip.hit { border-color: rgba(61,220,151,.6); border-left-color: var(--c); background: rgba(61,220,151,.08); }

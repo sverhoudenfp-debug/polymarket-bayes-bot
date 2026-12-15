@@ -2,6 +2,7 @@
 // De server schrijft pf.json; deze pagina leest dat serverkant uit.
 import Link from "next/link";
 import AutoRefresh from "../AutoRefresh";
+import LiveScope from "./LiveScope";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Test · Strategie 10+ (Polymarket ↔ predict.fun)" };
@@ -81,10 +82,12 @@ export default async function Page() {
           De oude strategie 10 kocht Up op het ene en Down op het andere platform als het paar onder $1 kostte, en wachtte op de uitslag. Maar Polymarket en predict.fun
           rekenen af op een iets andere prijs en waren het in 10,5% van de rondes oneens, waardoor beide kanten verloren. Nieuw: de bot wacht niet op de uitslag, maar
           verkoopt het paar terug zodra dat na alle kosten minstens 0,5¢ per paar winst oplevert (elke ±2 s gecontroleerd tegen de echte biedingen). Lukt dat niet,
-          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen tot minuut 13 (15 min) of minuut 4 (5 min); max $30 per ronde; $200 nepgeld.
+          dan verkoopt hij op 2 minuten (15 min) of 1 minuut (5 min) voor het einde. Kopen alleen als het paar 95¢ of minder kost (zonder kosten), tot minuut 13 (15 min) of minuut 4 (5 min); max $30 per ronde; $200 nepgeld. De grens stond eerst op 97¢: in de geschiedenis gingen paren van 95–97¢ na de dubbele kosten vaker mis.
           In de opgeslagen prijzen van 8–9 december (552 rondes) lukte terugverkopen met winst bij 87–94% van de paren en was het resultaat bij alle munten positief,
           maar de marge is dun (±1¢ per paar).
         </p>
+
+        <LiveScope />
 
         {!d && (
           <section className="am-p"><h3>Nog geen gegevens</h3><p className="muted small">Het statusbestand van de server antwoordde niet. Is de bot net geïnstalleerd, wacht dan een minuut. Anders: draai het installatiescript opnieuw.</p></section>
