@@ -22,8 +22,10 @@ const HOW: Record<string, string> = {
   c: "Als B, plus: geen nieuwe aankopen in de laatste 6 minuten als de koers binnen 0,05% van de startprijs staat. Alle 7 dure verliezen van de oude strategie 4 waren precies zulke late instappen.",
   d: "Nieuw (14 dec): het prijsverschil tussen Kalshi en Polymarket schommelt rond een vast gemiddelde. Daarmee is vooraf te zien welk van de twee paren het risico op 'allebei verliezen' draagt; D koopt alleen het andere paar. In 7 dagen data (4.174 rondes) ging het op die veilige kant 5 keer mis, op de riskante kant 25 keer. Houdt altijd vast tot de uitslag: op de veilige kant levert 'oneens' vaker dubbele winst op dan dubbel verlies.",
   e: "Als D, maar koopt alleen als de richting duidelijk is (verwachte verschuiving minstens 0,005%). Minder trades; in de 7 dagen data ging het op die rondes 2 keer mis van de 1.431.",
+  f: "Nieuw idee (15 dec): koopt het paar onder $1 net als B, tot minuut 10. Wacht dan niet op de uitslag, maar verkoopt het paar terug zodra dat na alle kosten minstens 0,5c per paar winst oplevert (elke ±2 s gecontroleerd, met verse orderboeken). Dan maakt het niet uit of de platforms het oneens worden. Lukt terugverkopen niet op tijd, dan in de laatste 2 minuten de slimme regel van B.",
+  g: "Als F, maar koopt alleen tot minuut 6, zodat er meer tijd is om met winst terug te verkopen. F en G naast elkaar laten zien wat het beste laatste moment om te kopen is."
 };
-const ACC: Record<string, string> = { a: "#7aa2ff", b: "#3ddc84", c: "#ffb454", d: "#c58cff", e: "#ff7ab6" };
+const ACC: Record<string, string> = { a: "#7aa2ff", b: "#3ddc84", c: "#ffb454", d: "#c58cff", e: "#ff7ab6", f: "#5ad1e6", g: "#e6d35a" };
 
 const usd = (x: number, sign = false) => `${sign ? (x > 0 ? "+" : x < 0 ? "−" : "") : x < 0 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
 const cls = (x: number | null) => (x === null ? "" : x > 0 ? "pos" : x < 0 ? "neg" : "");
@@ -125,7 +127,7 @@ export default async function Page() {
           Zelfde methode als strategie 6, maar met Polymarket internationaal: koop UP aan de ene kant en NEE aan de andere als het paar na alle kosten minder dan $1 kost.
           Polymarket rekent af op Chainlink, Kalshi op CF Benchmarks; eindigt de koers vlak bij de startprijs, dan kunnen ze het oneens zijn. In de oude strategie 4 kostte
           dat 7 keer bijna de hele inzet. Nieuw: staat de koers 60 seconden voor het einde nog binnen 0,03% van de startprijs, dan verkoopt de bot het paar tegen de echte
-          biedingen. Vijf versies met elk een ander veiligheidsplan draaien naast elkaar. Per versie $200 nepgeld, max $30 per ronde, echte orderboeken en kosten,
+          biedingen. Zeven versies met elk een ander veiligheidsplan draaien naast elkaar. Per versie $200 nepgeld, max $30 per ronde, echte orderboeken en kosten,
           uitslag rechtstreeks van beide platforms. Tip: beweeg over een trade voor de uitleg waarom hij verkocht of vasthield.
         </p>
 

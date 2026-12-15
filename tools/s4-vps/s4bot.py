@@ -25,6 +25,10 @@ Kans op 'oneens' per afstand van de eindprijs tot de startprijs komt uit de anal
                   draagt; D koopt alleen het andere paar en houdt vast tot de uitslag (analyse 4.174 rondes, 7 dagen:
                   dubbel verlies op de veilige kant 5x, op de riskante kant 25x).
   E  als D, maar alleen als de verwachte verandering minstens 0,005% is (duidelijke richting).
+  F  idee 15 dec: koopt als B, maar tot minuut 10, en verkoopt het paar terug zodra dat na alle kosten >= 0,5c per paar
+                  winst geeft (elke ±2 s gecontroleerd, met verse orderboeken vlak voor verkopen). Dan maakt de uitslag niet uit.
+                  Lukt dat niet vóór de laatste 2 minuten: de slimme verkoopregel van B.
+  G  als F, maar kopen alleen tot minuut 6 (meer tijd om terug te verkopen). F naast G laat zien wat de beste laatste instap is.
 
 Afstand tot de startprijs wordt gemeten met Binance (openbaar): startprijs = gemiddelde van de minuut voor de start.
 Uitslag: rechtstreeks van Polymarket en Kalshi. Geen sleutels, geen wallet, geen echte orders.
@@ -50,6 +54,11 @@ VERSIONS = {
     # en houden vast tot de uitslag (op die kant is 'oneens' vaker dubbele winst dan dubbel verlies, dus vooraf verkopen kost alleen geld).
     "d": dict(name="D — alleen de veilige kant (richting bronverschil), vasthouden", exit="none", post_check=True, late_filter=False, direction=True, min_pred=0.0),
     "e": dict(name="E — als D, maar alleen bij een duidelijke richting", exit="none", post_check=True, late_filter=False, direction=True, min_pred=0.005),
+    # F/G (15 dec, idee Silvijn): niet wachten op de uitslag maar het paar terugverkopen zodra dat (na alle kosten) winst
+    # geeft. Dan speelt het verschil in prijsbron geen rol meer. Lukt terugverkopen niet op tijd: dan de slimme regel van B.
+    # F mag kopen tot minuut 10, G alleen tot minuut 6 (meer tijd om terug te verkopen); zo meten we de beste laatste instap.
+    "f": dict(name="F — terugverkopen met winst, kopen tot minuut 10", exit="flip", post_check=True, late_filter=False, entry_until=300),
+    "g": dict(name="G — terugverkopen met winst, kopen tot minuut 6", exit="flip", post_check=True, late_filter=False, entry_until=540),
 }
 # kans dat de platforms het oneens zijn, naar afstand (%) van de eindprijs tot de startprijs (analyse 4.135 rondes)
 MISMATCH_RATE = [(0.005, 0.26), (0.01, 0.22), (0.02, 0.063), (0.03, 0.041), (0.05, 0.004)]  # daarboven: 0
@@ -57,7 +66,8 @@ CFG = dict(max_combined=0.97, min_net=0.01, min_roi=0.01, safety=0.005, max_usd=
            entry_after=15, stop_before=120, max_slip=0.03, rehedge_cap=1.01,
            exit_at=60, exit_dist_pct=0.03,            # versie A: op T-60 s binnen 0,03% -> verkopen
            watch_from=120, watch_until=15, exit_margin=0.10,  # versies B/C: bewaken T-120..T-15; verkopen als risico > kosten + 10c
-           late_s=360, late_dist_pct=0.05)            # versie C: geen instap in laatste 6 min binnen 0,05%
+           late_s=360, late_dist_pct=0.05,            # versie C: geen instap in laatste 6 min binnen 0,05%
+           flip_min=0.005, flip_until=10)             # versies F/G: terugverkopen als het >= 0,5c per paar winst geeft (tot 10 s voor het einde)            # versie C: geen instap in laatste 6 min binnen 0,05%
 K = "https://api.elections.kalshi.com/trade-api/v2"
 CLOB = "https://clob.polymarket.com"
 GAMMA = "https://gamma-api.polymarket.com"
@@ -426,7 +436,7 @@ def post_check(levels_bought, avg, fresh_bids, legs_levels):
 
 def try_buy(vid, vs, mkt, a, start, mk, r, pbs, kbs, spot):
     cfgv = VERSIONS[vid]; now = time.time(); end = start + WIN
-    if not (now - start >= CFG["entry_after"] and now <= end - CFG["stop_before"] and len(r["fills"]) < CFG["max_fills"] and r["status"] in ("watching", "entered")):
+    if not (now - start >= CFG["entry_after"] and now <= end - cfgv.get("entry_until", CFG["stop_before"]) and len(r["fills"]) < CFG["max_fills"] and r["status"] in ("watching", "entered")):
         return
     S, T = mkt.get("pm_open"), mk["k_target"]
     if not S or not T:
@@ -600,6 +610,23 @@ def try_exit(vid, a, start, mk, mkt, r, spot, pbs, kbs):
     if r["status"] != "entered" or VERSIONS[vid]["exit"] == "none":
         return
     S = mkt.get("bin_strike")
+    if VERSIONS[vid]["exit"] == "flip" and left > CFG["flip_until"]:  # versies F/G: terugverkopen zodra het winst geeft
+        if mk["up"] in pbs and mk["down"] in pbs and mk["k_ticker"] in kbs:
+            pairs = sum(f["pairs"] for f in r["fills"]); cost = round_cost(r)
+            ev = exit_value(r, mk, {t: pbs[t] for t in (mk["up"], mk["down"])}, kbs[mk["k_ticker"]])
+            gain = ev["net"] - cost
+            r["best_flip"] = r4(max(r.get("best_flip", -9), gain))
+            if gain >= CFG["flip_min"] * pairs and ev["sold_pm"] >= sum(f["pm_sh"] for f in r["fills"]) - 1e-9 \
+                    and ev["sold_k"] >= sum(f["k_sh"] for f in r["fills"]) - 1e-9:
+                try:  # controle met verse orderboeken vlak voor het verkopen
+                    fb = pm_books([mk["up"], mk["down"]]); fk = k_book(mk["k_ticker"])
+                    ev2 = exit_value(r, mk, fb, fk)
+                except Exception:
+                    ev2 = None
+                if ev2 and ev2["net"] - cost >= CFG["flip_min"] * pairs:
+                    do_exit(vid, a, start, mk, r, f"terugverkocht met winst op T-{int(left)}s: ${ev2['net']:.2f} voor een paar dat ${cost:.2f} kostte",
+                            dict(flip=True, gain=r4(ev2["net"] - cost)))
+                    return
     if VERSIONS[vid]["exit"] == "t60":  # versie A: één controle op T-60 s
         if r.get("exit_checked") or left > CFG["exit_at"] or left < 5:
             return
@@ -611,7 +638,7 @@ def try_exit(vid, a, start, mk, mkt, r, spot, pbs, kbs):
             r["exit_note"] = f"op T-{int(left)}s {dist:.4f}% van de startprijs — veilig, vastgehouden"; return
         do_exit(vid, a, start, mk, r, f"op T-{int(left)}s nog maar {dist:.4f}% van de startprijs", dict(dist=r4(dist)))
         return
-    # versies B/C: (1) bewaken van T-120 tot T-15, (2) slim verkopen
+    # versies B/C (en F/G als terugverkopen niet lukte): (1) bewaken van T-120 tot T-15, (2) slim verkopen
     if left > CFG["watch_from"] or left < CFG["watch_until"]:
         return
     p, d = p_mismatch(a, mkt, spot, left)
