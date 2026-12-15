@@ -75,5 +75,5 @@ echo
 echo "KLAAR. Strategie 10+ papiertest:"
 printf '  %-8s %s\n' "mm-pf" "$(systemctl is-active mm-pf)"
 tail -n 4 $ROOT/pfbot.log | sed 's/^/  /'
-if grep -q "predict.fun 401\|HTTP Error 401" $ROOT/pfbot.log; then echo "  LET OP: predict.fun weigert de sleutel (401). Draai het script opnieuw na: rm $ROOT/pf.env"; fi
+if tac $ROOT/pfbot.log | sed '/papiertest gestart/q' | grep -q "predict.fun 401\|HTTP Error 401"; then echo "  LET OP: predict.fun weigert de sleutel (401). Draai het script opnieuw na: rm $ROOT/pf.env"; fi
 free -m | awk 'NR==2{printf "  geheugen in gebruik: %d van %d MB\n", $3, $2}'
