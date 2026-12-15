@@ -128,6 +128,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
         <div className="cx-top-r">
           <span className={`cx-live ${live ? "on" : ""}`}><i />{live ? "Live" : "Gepauzeerd"}</span>
           <span className="cx-clock">{clock}</span>
+          <Link href="/master" className="cx-btn">Master</Link>
           <Link href="/predictfun" className="cx-btn">Strategie 10+</Link>
           <Link href="/polytutor" className="cx-btn">Polytutor</Link>
           <Link href="/sniper" className="cx-btn">Sniper</Link>

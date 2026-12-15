@@ -23,6 +23,12 @@ Kosten: Polymarket uit de markt zelf (rate x p x (1-p)); predict.fun feeRateBps/
 Geen wallet, geen orders: alleen openbare Polymarket-gegevens en de predict.fun-API (alleen-lezen sleutel, door de eigenaar zelf ingevuld).
 """
 import json, math, os, threading, time, traceback, urllib.error, urllib.parse, urllib.request
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import kpmod  # Master Strategie: module Kalshi <-> predict.fun + prijsverzamelaar
+except Exception:
+    kpmod = None
 from datetime import datetime, timezone
 
 ROOT = os.environ.get("PF_ROOT", "/opt/mm/pf")
@@ -248,6 +254,8 @@ def held_books(mk, pbs, fbook):
 # ------------------------------------------------------------------------------------------- kopen
 def try_buy(st, key, mk, pbs, fbook):
     now = time.time(); c = CFG[mk["tf"]]
+    if kpmod and kpmod.stopped():  # noodstop van de Master Strategie
+        return
     if key in st["rounds"] or not (mk["start"] + c["entry_after"] <= now <= mk["start"] + c["entry_until"]):
         return
     late = now - mk["start"] > CFG["late_frac"] * mk["tf"] * 60  # na het eerste kwart: halve inzet (minder tijd om terug te verkopen)
@@ -418,6 +426,12 @@ def main():
     MK, no_series, pf_last, cache = {}, {}, {}, {}
     last_status = last_settle = 0
     log("Strategie 10+ papiertest gestart (Polymarket <-> predict.fun, terugverkopen met winst)")
+    if kpmod:
+        try:
+            kpmod.init(http=http, pf_book=pf_book, log=log, parse_pf_round=parse_pf_round, pf_get=pf_get)
+        except Exception:
+            log("Master-module niet gestart", traceback.format_exc()[-300:])
+            globals()["kpmod"] = None
     while True:
         t0 = time.time()
         try:
@@ -473,6 +487,11 @@ def main():
                             try_sell(st, key, r, mk2, pbs, fbook)
                     except Exception:
                         log(f"fout bij {key}", traceback.format_exc()[-400:])
+                if kpmod:
+                    try:
+                        kpmod.step(t0, MK, pf_last, pbs)
+                    except Exception:
+                        log("Master-module fout", traceback.format_exc()[-400:])
             if t0 - last_settle > 30:
                 settle(st, cache); last_settle = t0
             notes = st.pop("notes", {}); save_state(st); st["notes"] = notes

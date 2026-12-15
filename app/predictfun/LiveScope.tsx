@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 
 type Live = { updated: number; line: number; series: Record<string, [number, number][]> };
-const COL: Record<string, string> = { BTC: "#f7931a", ETH: "#8c8cff", BNB: "#f3ba2f", SOL: "#3ddc97", XRP: "#d7dde8", DOGE: "#c2a633", HYPE: "#5ad1e6" };
+const COL: Record<string, string> = {
+  "BTC K↔pf": "#f7931a", "ETH K↔pf": "#8c8cff", BTC: "#f7931a", ETH: "#8c8cff", BNB: "#f3ba2f", SOL: "#3ddc97", XRP: "#d7dde8", DOGE: "#c2a633", HYPE: "#5ad1e6" };
 const SPAN = 120;
 const c1 = (v: number) => `${(v * 100).toFixed(1).replace(".", ",")}¢`;
 
-export default function LiveScope() {
+export default function LiveScope({ src = "/api/pflive", title = "Live: goedkoopste paar per markt", what = "Polymarket + predict.fun opgeteld (zonder kosten)", legend = "Doorgetrokken lijn = 5 min, gestreept = 15 min." }: { src?: string; title?: string; what?: string; legend?: string }) {
   const [d, setD] = useState<Live | null>(null);
   const [err, setErr] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -16,7 +17,7 @@ export default function LiveScope() {
     const get = async () => {
       if (document.hidden) return;
       try {
-        const r = await fetch("/api/pflive", { cache: "no-store" });
+        const r = await fetch(src, { cache: "no-store" });
         if (!r.ok) throw new Error();
         const j = (await r.json()) as Live;
         if (on) { setD(j); setErr(false); }
@@ -25,7 +26,7 @@ export default function LiveScope() {
     get();
     const a = setInterval(get, 2000), b = setInterval(() => setNow(Date.now() / 1000), 1000);
     return () => { on = false; clearInterval(a); clearInterval(b); };
-  }, []);
+  }, [src]);
 
   const W = 760, H = 230, PL = 8, PR = 92, PT = 12, PB = 22;
   const line = d?.line ?? 0.95;
@@ -39,15 +40,15 @@ export default function LiveScope() {
 
   const tags = pts.filter((s) => s.p.length).map((s) => {
     const v = s.p[s.p.length - 1][1];
-    return { n: s.n, v, y: y(v), c: COL[s.n.split(" ")[0]] ?? "#fff" };
+    return { n: s.n, v, y: y(v), c: COL[s.n] ?? COL[s.n.split(" ")[0]] ?? "#fff" };
   }).sort((a, b) => a.y - b.y);
   for (let i = 1; i < tags.length; i++) tags[i].y = Math.max(tags[i].y, tags[i - 1].y + 13);
 
   return (
     <section className="am-p pf-live">
       <div className="pf-live-h">
-        <b>Live: goedkoopste paar per markt</b>
-        <span className="muted small">Polymarket + predict.fun opgeteld (zonder kosten) · laatste 2 minuten · onder de groene lijn ({c1(line)}) mag de bot kopen</span>
+        <b>{title}</b>
+        <span className="muted small">{what} · laatste 2 minuten · onder de groene lijn ({c1(line)}) mag de bot kopen</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="pf-live-svg" role="img" aria-label="Live prijzen van het goedkoopste paar per markt">
         {[0, 30, 60, 90, 120].map((k) => (
@@ -62,7 +63,7 @@ export default function LiveScope() {
         <text x={PL + 4} y={y(1) - 4} className="pf-tick">$1</text>
         {pts.map((s) => {
           if (!s.p.length) return null;
-          const c = COL[s.n.split(" ")[0]] ?? "#fff", dash = s.n.endsWith("15m") ? "5 3" : undefined;
+          const c = COL[s.n] ?? COL[s.n.split(" ")[0]] ?? "#fff", dash = s.n.endsWith("15m") ? "5 3" : undefined;
           let dd = "";
           s.p.forEach((q, i) => { dd += i ? `H${x(q[0]).toFixed(1)}V${y(q[1]).toFixed(1)}` : `M${Math.max(PL, x(q[0])).toFixed(1)},${y(q[1]).toFixed(1)}`; });
           dd += `H${x(now).toFixed(1)}`;
@@ -80,7 +81,7 @@ export default function LiveScope() {
           </span>
         ))}
       </div>
-      <p className="muted small" style={{ margin: "6px 0 0" }}>Doorgetrokken lijn = 5 min, gestreept = 15 min. {stale ? "Let op: de server heeft al even geen nieuwe prijzen gestuurd." : "Ververst elke 2 seconden."}</p>
+      <p className="muted small" style={{ margin: "6px 0 0" }}>{legend} {stale ? "Let op: de server heeft al even geen nieuwe prijzen gestuurd." : "Ververst elke 2 seconden."}</p>
     </section>
   );
 }

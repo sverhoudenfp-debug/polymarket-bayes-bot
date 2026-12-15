@@ -17,8 +17,12 @@ id mm >/dev/null 2>&1 || useradd -m -s /bin/bash mm
 echo "== 1/4 bot ophalen"
 mkdir -p $ROOT /opt/mm/www
 curl -fsSL $RAW/pfbot.py -o $ROOT/pfbot.py
-python3 -c "import ast; ast.parse(open('$ROOT/pfbot.py').read())"
-grep -q "ALTIJD papier" $ROOT/pfbot.py || { echo "STOP: onverwacht bestand"; exit 1; }
+curl -fsSL $RAW/kpmod.py -o $ROOT/kpmod.py
+for f in pfbot.py kpmod.py; do
+  python3 -c "import ast; ast.parse(open('$ROOT/$f').read())"
+  grep -q "ALTIJD papier" $ROOT/$f || { echo "STOP: onverwacht bestand $f"; exit 1; }
+done
+mkdir -p $ROOT/master/data
 
 echo "== 2/4 predict.fun API-sleutel"
 if [ -s $ROOT/pf.env ] && grep -q '^PREDICT_API_KEY=.\+' $ROOT/pf.env; then
@@ -33,7 +37,7 @@ else
   unset PFKEY
 fi
 chown root:mm $ROOT/pf.env; chmod 640 $ROOT/pf.env
-chown mm:mm $ROOT $ROOT/pfbot.py; chown mm:mm /opt/mm/www
+chown mm:mm $ROOT $ROOT/pfbot.py $ROOT/kpmod.py; chown -R mm:mm $ROOT/master; chown mm:mm /opt/mm/www
 
 echo "== 3/4 dienst (start vanzelf opnieuw, ook na een herstart)"
 cat > /etc/systemd/system/mm-pf.service <<EOF
@@ -52,7 +56,7 @@ StandardOutput=append:$ROOT/pfbot.log
 StandardError=append:$ROOT/pfbot.log
 Restart=always
 RestartSec=15
-MemoryMax=100M
+MemoryMax=130M
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -72,7 +76,7 @@ systemctl restart mm-pf
 echo "== 4/4 controle (±40 s)"
 sleep 40
 echo
-echo "KLAAR. Strategie 10+ papiertest:"
+echo "KLAAR. Strategie 10+ en Master-module (Kalshi <-> predict.fun) papiertest:"
 printf '  %-8s %s\n' "mm-pf" "$(systemctl is-active mm-pf)"
 tail -n 4 $ROOT/pfbot.log | sed 's/^/  /'
 if tac $ROOT/pfbot.log | sed '/papiertest gestart/q' | grep -q "predict.fun 401\|HTTP Error 401"; then echo "  LET OP: predict.fun weigert de sleutel (401). Draai het script opnieuw na: rm $ROOT/pf.env"; fi
