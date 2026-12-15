@@ -63,12 +63,12 @@ def one(job):
     if not km:
         return None
     km = km[0]; tk = km["ticker"]
-    ph = (get(f"{C}/prices-history?market={up}&startTs={s}&endTs={s + 900}&fidelity=1") or {}).get("history") or []
+    ph = (get(f"https://data-api.polymarket.com/v2/prices-history?token_id={up}&start={s}&end={s + 900}&bucket_seconds=60") or {}).get("data") or []
     kc = (get(f"{K}/series/KX{a.upper()}15M/markets/{tk}/candlesticks?start_ts={s}&end_ts={s + 900}&period_interval=1") or {}).get("candlesticks") or []
     if not ph or not kc:
         return None
     return dict(a=a, s=s, pm_rate=fs.get("rate"), pm_up_won=pm_up_won, k_res=km.get("result"),
-                pm=[[int(x["t"]), float(x["p"])] for x in ph],
+                pm=[[int(x["timestamp"]), float(x["price"])] for x in ph if x.get("resolution_seconds") == 60],
                 k=[[int(c.get("end_period_ts") or 0), ohlc(c, "yes_bid"), ohlc(c, "yes_ask")] for c in kc])
 
 
