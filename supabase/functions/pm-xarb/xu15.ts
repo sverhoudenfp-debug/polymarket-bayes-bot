@@ -540,13 +540,16 @@ async function cashFree(db: SupabaseClient, s: S): Promise<{ free: number; balan
 
 /**
  * Meegroeiende inzet: max per munt per ronde = een vast percentage van het huidige saldo (afgewikkelde winst/verlies meegeteld),
- * zodat de inzet meegroeit als het saldo groeit (en krimpt als het daalt). Standaard 20% (grote kans 40%), geen plafond.
+ * zodat de inzet meegroeit als het saldo groeit (en krimpt als het daalt). Standaard 20% (grote kans 40%), plafond $400 per munt per ronde.
  * Uit (xu15_stake_compound = false) → de vaste bedragen uit de instellingen.
  */
 export function stakeCfg(c: XuCfg, s: S, balance: number): XuCfg {
   if (s.xu15_stake_compound === false || !Number.isFinite(balance)) return c;
   const pct = Number(s.xu15_stake_pct ?? 0.2), bigPct = Number(s.xu15_big_stake_pct ?? 0.4);
   const cent = (x: number) => Math.floor(x * 100) / 100;
-  const maxUsd = Math.max(5, cent(balance * pct));
-  return { ...c, maxUsd, bigMaxUsd: Math.max(maxUsd, cent(balance * bigPct)) };
+  // Plafond (keuze eigenaar 16 dec): nooit meer dan $400 per munt per ronde, ook niet bij een grote kans.
+  // Grotere bedragen nemen hele prijsniveaus leeg; dan is de papieruitkomst in het echt niet meer haalbaar.
+  const cap = Number(s.xu15_stake_cap ?? 400);
+  const maxUsd = Math.min(cap, Math.max(5, cent(balance * pct)));
+  return { ...c, maxUsd, bigMaxUsd: Math.min(cap, Math.max(maxUsd, cent(balance * bigPct))) };
 }
