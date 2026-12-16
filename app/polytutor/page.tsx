@@ -2,6 +2,7 @@
 // plus een snelheidstest) en de HFT-bot (6 munten). De server schrijft polytutor.json; deze pagina leest dat serverkant.
 import Link from "next/link";
 import AutoRefresh from "../AutoRefresh";
+import { PnlChart } from "../Hero";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Test · Polytutor-bots" };
@@ -18,7 +19,7 @@ type HRow = { t: number; asset: string; tf: string; slug: string; side: string; 
 type Hft = {
   error?: string; name: string; start: number; balance: number; pnl: number; trades: number; wins: number; losses: number; open: number;
   staked: number; fees: number; reasons: Record<string, number>; by_asset: Record<string, { n: number; pnl: number }>;
-  recent: HRow[]; open_rows: HRow[]; curve: [number, number][]; live: { t?: number; sources?: string };
+  recent: HRow[]; open_rows: HRow[]; curve: [number, number, number?, string?][]; live: { t?: number; sources?: string };
 };
 type D = { updated: number; bs5: { error?: string; versions: BsV[]; ladder: Ladder[] }; hft: Hft };
 
@@ -180,7 +181,11 @@ export default async function Page() {
                 )}
               </div>
             </div>
-            <Curve pts={h.curve} start={h.start} />
+            <PnlChart
+              accent="#3ddc84"
+              start={h.start}
+              pts={h.curve.map((c) => ({ t: c[0] * 1000, v: c[1] - h.start, d: c[2], label: c[3] }))}
+            />
             {Object.keys(h.by_asset).length > 0 && (
               <p className="am-foot">
                 Per markt: {Object.entries(h.by_asset).map(([k, v]) => `${k} ${usd(v.pnl, true)} (${v.n})`).join(" · ")}

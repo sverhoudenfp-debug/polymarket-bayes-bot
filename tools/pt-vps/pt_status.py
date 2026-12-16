@@ -120,9 +120,10 @@ def hft():
     done = {r["id"] for r in closed}
     start = float(st.get("start_capital") or 200.0)
     cum, curve = start, []
-    for r in closed:
-        cum += r.get("pnl") or 0.0
-        curve.append([r["t"], round(cum, 4)])
+    for r in closed:  # [tijd, saldo, winst/verlies van deze trade, markt] voor de saldografiek op het dashboard
+        p = r.get("pnl") or 0.0
+        cum += p
+        curve.append([r["t"], round(cum, 4), round(p, 4), f'{r.get("asset", "")} {r.get("tf", "")}'.strip()])
     reasons = defaultdict(int)
     for r in closed:
         reasons[r.get("reason") or "?"] += 1
@@ -143,7 +144,7 @@ def hft():
         "staked": round(sum(r.get("cost") or 0 for r in closed), 2),
         "fees": round(sum(r.get("fee") or 0 for r in closed), 2),
         "reasons": dict(reasons), "by_asset": dict(sorted(by_asset.items())),
-        "recent": recent, "open_rows": open_rows[::-1], "curve": curve[-400:],
+        "recent": recent, "open_rows": open_rows[::-1], "curve": curve[-20000:],
         "live": {"t": st.get("t"), "sources": st.get("sources"), "offsets": st.get("offsets")},
     }
 
