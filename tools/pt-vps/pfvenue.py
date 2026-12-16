@@ -337,7 +337,11 @@ class PfUpDownFeed(UpDownFeed):
 
     def sources_label(self) -> str:
         ex_ok, ex_total, _ = self._hub.sources_ok()
-        return f"{ex_ok}/{ex_total} exch + predict.fun startprijs"
+        n = len(self._active)
+        s = f"{ex_ok}/{ex_total} exch + predict.fun startprijs | {n} markten"
+        if not n and self.last_error:
+            s += f" | {self.last_error[:120]}"
+        return s
 
     # ── snapshot: zelfde als Bot 2, alleen het kansmodel volgt de predict.fun-uitbetaling ──
     async def snapshot(self) -> List[Market]:
