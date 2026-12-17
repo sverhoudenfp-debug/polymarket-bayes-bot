@@ -8,6 +8,7 @@ import XcBoard, { type XcCfg, type XcStats, type XRound } from "./XcBoard";
 import Agent from "./Agent";
 import { type A, bestOf, useLive } from "./useLive";
 import FreshBox from "./FreshBox";
+import Bot3View, { B3_ACCENT, type B3, useBot3 } from "./Bot3";
 import { COIN_INFO as COIN, PF_BUFFER_DEFAULT, PROFS, type Prof } from "./strategies";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -56,19 +57,42 @@ function useNow(ms: number) {
 
 // ---------------------------------------------------------------- pagina
 
-/** Bovenste laag: strategie 6 (hoofdstrategie). Strategie 10 is op 9 dec verwijderd (keuze eigenaar). */
-export default function Command({ data }: { data: Record<"6", SData> }) {
+/** Bovenste laag: strategie 6 (hoofdstrategie) en, als apart venster, Bot 3 (HFT op predict.fun, papiertest).
+ *  Strategie 10 is op 9 dec verwijderd (keuze eigenaar). */
+type Sel = "6" | "b3";
+export default function Command({ data, bot3 }: { data: Record<"6", SData>; bot3: B3 | null }) {
+  const [sel, setSel] = useState<Sel>("6");
+  const b3 = useBot3(bot3);
+  useEffect(() => {
+    try { if (location.hash === "#bot3" || localStorage.getItem("cx-sel") === "b3") setSel("b3"); } catch { /* geen opslag: standaard 6 */ }
+  }, []);
+  const pick = (k: Sel) => {
+    setSel(k);
+    try { localStorage.setItem("cx-sel", k); } catch { /* geen opslag */ }
+    window.scrollTo({ top: 0, behavior: reduced() ? "auto" : "smooth" });
+  };
   return (
-    <main className="cx cx-s6">
+    <main className={`cx ${sel === "6" ? "cx-s6" : "cx-b3"}`}>
       <div className="cx-bg" aria-hidden />
-      <StratCard stats={data["6"].stats} />
-      <View prof={PROFS["6"]} {...data["6"]} />
+      <StratCard stats={data["6"].stats} sel={sel} onPick={pick} b3={b3.bot} />
+      {sel === "6" ? <View prof={PROFS["6"]} {...data["6"]} /> : <Bot3View {...b3} nav={<NavLinks />} />}
     </main>
   );
 }
 
-/** Kaart met saldo en resultaat van strategie 6 (ververst elke 10 s). */
-function StratCard({ stats }: { stats: XcStats | null }) {
+function NavLinks() {
+  return (
+    <>
+      <Link href="/polytutor" className="cx-btn">Polytutor</Link>
+      <Link href="/sniper" className="cx-btn">Sniper</Link>
+      <Link href="/strategie4" className="cx-btn">Strategie 4+</Link>
+      <Link href="/instellingen" className="cx-btn">Instellingen</Link>
+    </>
+  );
+}
+
+/** Wisselkaarten: strategie 6 en Bot 3, elk met saldo en resultaat (ververst elke 10 s). */
+function StratCard({ stats, sel, onPick, b3 }: { stats: XcStats | null; sel: Sel; onPick: (k: Sel) => void; b3: B3 | null }) {
   const [x0, setX] = useState<XcStats | null>(stats);
   useEffect(() => {
     const load = async () => { const a = await get<XcStats[]>("pm_xu15_stats?select=*"); if (a?.[0]) setX(a[0]); };
@@ -76,13 +100,19 @@ function StratCard({ stats }: { stats: XcStats | null }) {
     return () => clearInterval(t);
   }, []);
   const P = PROFS["6"], x = x0 ?? ({} as XcStats), bank = N(x.bankroll ?? 100), bal = N(x.balance ?? bank), pnl = bal - bank;
+  const b3ok = b3 && !b3.error;
   return (
-    <div className="cx-sw">
-      <div className="cx-sw-b on" style={{ "--a": P.accent } as CSSProperties}>
+    <div className="cx-sw" role="tablist" aria-label="Kies een strategie">
+      <button type="button" role="tab" aria-selected={sel === "6"} className={`cx-sw-b ${sel === "6" ? "on" : ""}`} style={{ "--a": P.accent } as CSSProperties} onClick={() => onPick("6")}>
         <i className="cx-sw-n">6</i>
         <span className="cx-sw-t"><b>Hoofdstrategie · {P.pm} ⇄ {P.k}</b><em>15 min · zelfde prijsbron</em></span>
         <span className="cx-sw-v"><b>{usd(bal)}</b><em className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl, true)}</em></span>
-      </div>
+      </button>
+      <button type="button" role="tab" aria-selected={sel === "b3"} className={`cx-sw-b ${sel === "b3" ? "on" : ""}`} style={{ "--a": B3_ACCENT } as CSSProperties} onClick={() => onPick("b3")}>
+        <i className="cx-sw-n">B3</i>
+        <span className="cx-sw-t"><b>Bot 3 · HFT op predict.fun</b><em>BTC, ETH, BNB · 5 en 15 min · papiertest</em></span>
+        <span className="cx-sw-v"><b>{b3ok ? usd(b3!.balance) : "–"}</b><em className={b3ok && b3!.pnl < 0 ? "neg" : "pos"}>{b3ok ? usd(b3!.pnl, true) : "laden…"}</em></span>
+      </button>
     </div>
   );
 }
@@ -128,10 +158,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
         <div className="cx-top-r">
           <span className={`cx-live ${live ? "on" : ""}`}><i />{live ? "Live" : "Gepauzeerd"}</span>
           <span className="cx-clock">{clock}</span>
-          <Link href="/polytutor" className="cx-btn">Polytutor</Link>
-          <Link href="/sniper" className="cx-btn">Sniper</Link>
-          <Link href="/strategie4" className="cx-btn">Strategie 4+</Link>
-          <Link href="/instellingen" className="cx-btn">Instellingen</Link>
+          <NavLinks />
         </div>
       </header>
       <Nav ready={!!now} />
