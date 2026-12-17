@@ -8,6 +8,7 @@
 set -euo pipefail
 RAW=https://raw.githubusercontent.com/sverhoudenfp-debug/polymarket-bayes-bot/main/tools/pt-vps
 ROOT=/opt/mm/pt
+HFT_COMMIT=58c16a869fb063acbb6ba853a247575783d97012
 [ "$(id -u)" -eq 0 ] || { echo "Start dit als root."; exit 1; }
 
 echo "== 1/3 code bijwerken (alleen de opruiming)"
@@ -19,6 +20,7 @@ sudo -u mm -H bash -c "
   if [ -d $ROOT/hftpf ]; then
     mkdir -p hftpf-src
     for f in patch_hft.py patch_hft_pf.py pfvenue.py; do curl -fsSL $RAW/\$f -o hftpf-src/\$f; done
+    (cd $ROOT/hftpf && git checkout -q -f $HFT_COMMIT && git clean -fdq -e out -e .env -e logs)
     python3 hftpf-src/patch_hft.py $ROOT/hftpf
     python3 hftpf-src/patch_hft_pf.py $ROOT/hftpf hftpf-src/pfvenue.py
   fi
