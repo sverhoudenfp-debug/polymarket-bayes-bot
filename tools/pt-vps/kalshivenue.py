@@ -122,7 +122,13 @@ class KalshiUpDownFeed(UpDownFeed):
 
     async def _fee_mult(self, ser: str) -> Optional[float]:
         if ser not in self._mult:
-            j = await self._k(f"/series/{ser}")
+            try:
+                j = await self._k(f"/series/{ser}")
+            except Exception as ex:
+                if getattr(ex, "status", None) == 404:      # reeks bestaat niet (bv. ETH 5 min): niet steeds opnieuw vragen
+                    self._mult[ser] = None
+                    return None
+                raise
             s = (j or {}).get("series") or {}
             ok = str(s.get("fee_type", "")).startswith("quadratic")
             self._mult[ser] = float(s.get("fee_multiplier") or 1) if ok else None
@@ -157,6 +163,13 @@ class KalshiUpDownFeed(UpDownFeed):
 
     # ── vervangt de Polymarket-marktlaag van Bot 2 ─────────────────────────
     async def _current_windows(self, now: float) -> List[Window]:
+        if now - getattr(self, "_xs_at", 0.0) >= 60:       # handelt Kalshi nu? (bv. wekelijks onderhoud)
+            self._xs_at = now
+            try:
+                j = await self._k("/exchange/status")
+                self.trading_active = bool((j or {}).get("trading_active", True))
+            except Exception:
+                pass
         jobs = []
         for asset in self.assets:
             for tf in self.tfs:
@@ -213,7 +226,9 @@ class KalshiUpDownFeed(UpDownFeed):
         ex_ok, ex_total, _ = self._hub.sources_ok()
         n = len(self._active)
         s = f"{ex_ok}/{ex_total} exch + Kalshi startprijs | {n} markten"
-        if not n and self.last_error:
+        if not getattr(self, "trading_active", True):
+            s += " | Kalshi handelt nu niet (onderhoud/pauze)"
+        elif not n and self.last_error:
             s += f" | {self.last_error[:120]}"
         return s
 
