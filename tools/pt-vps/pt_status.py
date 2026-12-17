@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maakt elke minuut /opt/mm/www/polytutor.json voor de dashboardpagina /polytutor.
 
-Bot 2 (polymarket-black-scholes-hft-bot, Polymarket) en Bot 3 (dezelfde strategie op predict.fun):
+Bot 2 (polymarket-black-scholes-hft-bot, Polymarket), Bot 3 (dezelfde strategie op predict.fun) en Bot 4 (op Kalshi):
 saldo en trades uit status.json en trades.jsonl. Bot 1 is gestopt (16 dec) en staat niet meer op de pagina.
 """
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 
 HFT = Path(os.environ.get("HFT_OUT", "/opt/mm/pt/hft/out"))
 HFTPF = Path(os.environ.get("HFTPF_OUT", "/opt/mm/pt/hftpf/out"))
+HFTK = Path(os.environ.get("HFTK_OUT", "/opt/mm/pt/hftk/out"))
 OUT = Path(os.environ.get("PT_OUT", "/opt/mm/www/polytutor.json"))
 
 def read(path: Path):
@@ -71,7 +72,8 @@ def hft(HFT=HFT, name="HFT-bot (6 munten, 5 en 15 min)"):
 def main():
     while True:
         doc = {"updated": time.time()}
-        for k, fn in (("hft", hft), ("hftpf", lambda: hft(HFTPF, "HFT-bot op predict.fun (3 munten, 5 en 15 min)"))):
+        for k, fn in (("hft", hft), ("hftpf", lambda: hft(HFTPF, "HFT-bot op predict.fun (3 munten, 5 en 15 min)")),
+                      ("hftk", lambda: hft(HFTK, "HFT-bot op Kalshi (6 munten, 15 min)"))):
             try:
                 doc[k] = fn()
             except Exception as ex:   # een fout in de ene bot mag de andere niet blokkeren

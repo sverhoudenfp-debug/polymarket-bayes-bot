@@ -1,4 +1,4 @@
-// Polytutor-papiertests op de eigen server: de HFT-bot op Polymarket (Bot 2) en dezelfde strategie op predict.fun (Bot 3).
+// Polytutor-papiertests op de eigen server: de HFT-bot op Polymarket (Bot 2) en dezelfde strategie op predict.fun (Bot 3) en Kalshi (Bot 4).
 // Bot 1 (BTC 5 min Black-Scholes) is gestopt. De server schrijft polytutor.json; deze pagina leest dat serverkant.
 import Link from "next/link";
 import AutoRefresh from "../AutoRefresh";
@@ -15,7 +15,7 @@ type Hft = {
   staked: number; fees: number; reasons: Record<string, number>; by_asset: Record<string, { n: number; pnl: number }>;
   recent: HRow[]; open_rows: HRow[]; curve: [number, number, number?, string?][]; live: { t?: number; sources?: string };
 };
-type D = { updated: number; hft: Hft; hftpf?: Hft };
+type D = { updated: number; hft: Hft; hftpf?: Hft; hftk?: Hft };
 
 const REASON: Record<string, string> = {
   SETTLED_WIN: "uitslag: gewonnen", SETTLED_LOSS: "uitslag: verloren", LOCK_PROFIT: "vroeg verkocht (+30%)",
@@ -98,6 +98,7 @@ export default async function Page() {
   } catch { data = null; }
   const h = data?.hft;
   const pf = data?.hftpf;
+  const k = data?.hftk;
 
   return (
     <>
@@ -105,7 +106,7 @@ export default async function Page() {
       <header className="w-top">
         <div className="w-brand">
           <span className="w-logo" style={{ background: "#c58cff", color: "#0b0d12" }}>PT</span>
-          <div><div className="w-title">Test · Polytutor-bots</div><div className="w-sub">De HFT-bot van Polytutor AI Labs op Polymarket en op predict.fun · draait 24/7 op de eigen server · alleen nep-geld</div></div>
+          <div><div className="w-title">Test · Polytutor-bots</div><div className="w-sub">De HFT-bot van Polytutor AI Labs op Polymarket, predict.fun en Kalshi · draait 24/7 op de eigen server · alleen nep-geld</div></div>
         </div>
         <div className="w-right">
           <span className="w-pill paper">PAPER · TEST</span>
@@ -141,11 +142,23 @@ export default async function Page() {
         {pf && !pf.error && pf.trades === 0 && pf.live?.sources && <p className="muted small">Status: {pf.live.sources}</p>}
         <HftSection h={pf} accent="#7aa2ff" empty="Nog geen afgeronde trades. De bot handelt pas nadat hij zijn prijs één keer heeft afgesteld op een predict.fun-startprijs." />
 
+        <h2 style={{ margin: "18px 0 0" }}>Bot 4 · zelfde HFT-strategie op Kalshi (BTC, ETH, SOL, XRP, DOGE, BNB · 15 min)</h2>
+        <p className="muted small" style={{ margin: 0 }}>
+          Precies dezelfde regels én hetzelfde kansmodel als Bot 2, maar op Kalshi. Kalshi rekent net als dat model af op het gemiddelde van
+          de laatste 60 seconden (CF Benchmarks), vergeleken met het gemiddelde van de 60 seconden voor de start. Verschillen: Kalshi heeft
+          alleen rondes van 15 minuten (5 minuten alleen bij BTC, als die open zijn); de startprijs, kosten en uitslag komen van Kalshi; de
+          orderboeken worden elke 0,25 s opgehaald in plaats van live doorgestuurd. Start: $200 nepgeld.
+        </p>
+        {!k && data && <p className="muted small">Bot 4 wordt nog geïnstalleerd op de server.</p>}
+        {k && !k.error && k.trades === 0 && k.live?.sources && <p className="muted small">Status: {k.live.sources}</p>}
+        <HftSection h={k} accent="#ffb454" empty="Nog geen afgeronde trades. De bot handelt pas nadat hij zijn prijs één keer heeft afgesteld op een Kalshi-startprijs." />
+
         <section className="am-p">
           <h3>Hoe realistisch is dit?</h3>
           <ul className="muted small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Bot 2: Polymarket heeft de Chainlink-prijsstroom verhuisd naar een versie met inlog. De bot gebruikt nu het midden van 6 beurzen, afgesteld op Polymarkets eigen startprijs, die wel exact is. Dat kan iets afwijken van Chainlink; de uitslag komt wel van Polymarket.</li>
             <li>Kosten bij Bot 2 zoals Polymarket ze nu rekent: 0,05 voor BTC 5/15 min, 0,01 voor de andere munten (aandelen × tarief × prijs × (1 − prijs)).</li>
+            <li>Bot 4: kosten zoals Kalshi ze rekent: contracten × 0,07 × prijs × (1 − prijs). Kalshi rondt dat per order af naar boven op hele centen; dat doet de test niet, dus bij kleine orders zijn de echte kosten iets hoger.</li>
             <li>Bot 3: predict.fun rekent af met Chainlink (USDT) op het eind- tegenover het startmoment. De bot gebruikt hetzelfde midden van 6 beurzen, afgesteld op predict.fun&apos;s eigen startprijs. Kosten zoals predict.fun ze rekent: aandelen × tarief × de kleinste van prijs en (1 − prijs), tarief per markt van predict.fun.</li>
             <li>Alleen nep-geld: er staan geen sleutels of wallet op de server, en echt handelen is in de code uitgezet.</li>
           </ul>

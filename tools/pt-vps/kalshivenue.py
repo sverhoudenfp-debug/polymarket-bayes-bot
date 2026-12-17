@@ -102,6 +102,7 @@ class KalshiUpDownFeed(UpDownFeed):
         self._poly = KalshiBooks(on_message=self._mark) if self._poly is not None else None
         self._mult: Dict[str, Optional[float]] = {}     # reeks -> fee_multiplier (None = geen kwadratisch tarief)
         self._loaded: Dict[str, float] = {}             # reeks -> laatste opvraging
+        self._empty: Dict[str, float] = {}              # reeks -> tijd waarop er geen open markten waren
         self._ticker: Dict[str, Tuple[str, str]] = {}   # slug -> (ticker, asset)
         if self._poly is not None:
             self._poly.fetch = self._fetch_books
@@ -134,7 +135,9 @@ class KalshiUpDownFeed(UpDownFeed):
         if mult is None:
             return
         j = await self._k(f"/markets?series_ticker={ser}&status=open&limit=5")
-        for m in (j or {}).get("markets") or []:
+        ms = (j or {}).get("markets") or []
+        self._empty[ser] = time.time() if (j is not None and not ms) else 0.0
+        for m in ms:
             start, end = _ts(m.get("open_time")), _ts(m.get("close_time"))
             if start is None or end is None or end - start != TF_SECONDS.get(tf):
                 continue
@@ -162,7 +165,8 @@ class KalshiUpDownFeed(UpDownFeed):
                     continue                             # reeks bestaat niet bij Kalshi: elk uur opnieuw proberen
                 cur = [w for w in self._windows.values() if w and w.asset == asset and w.tf == tf and w.start_ts <= now < w.end_ts]
                 need = not cur or any(self._refs.get(w.slug, (0, ""))[1] != "chainlink" for w in cur)
-                if need and now - self._loaded.get(ser, 0) >= (3.0 if cur else 2.0):
+                gap = 3.0 if cur else (60.0 if now - self._empty.get(ser, 0) < 60 else 2.0)
+                if need and now - self._loaded.get(ser, 0) >= gap:
                     jobs.append(self._load_series(asset, tf))
         if jobs:
             res = await asyncio.gather(*jobs, return_exceptions=True)
