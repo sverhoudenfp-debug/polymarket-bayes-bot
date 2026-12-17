@@ -120,18 +120,20 @@ export default async function Page() {
           <section className="am-p"><h3>Server niet bereikbaar</h3><p className="muted small">Het statusbestand van de server antwoordde niet. Probeer het over een minuut opnieuw; de bots draaien daar gewoon door.</p></section>
         )}
 
-        <h2 style={{ margin: "18px 0 0" }}>Bot 2 · HFT-bot (BTC, ETH, SOL, XRP, DOGE, BNB · 5 en 15 min)</h2>
+        <h2 style={{ margin: "18px 0 0" }}>Bot 4 · zelfde HFT-strategie op Kalshi (BTC, ETH, SOL, XRP, DOGE, BNB · 15 min)</h2>
         <p className="muted small" style={{ margin: 0 }}>
-          Rekent per ronde de kans uit dat de munt eindigt boven de startprijs, op basis van 6 beurzen. Koopt alleen als die kans minstens
-          8% hoger is dan prijs + kosten (na een veiligheidsmarge van 2%). Elke aankoop duurt 150 ms, net als bij Polymarket zelf, en gaat
-          alleen door als de prijs intussen niet meer dan 1¢ is opgelopen. Verkoopt eerder bij +30% winst of als het boek beter betaalt dan
-          het model. Inzet: maximaal 5% van het saldo per trade. Start: $200 nepgeld.
+          Precies dezelfde regels én hetzelfde kansmodel als Bot 2 (Polymarket, nu gestopt; eindstand onderaan), maar op Kalshi. Kalshi rekent net als dat model af op het gemiddelde van
+          de laatste 60 seconden (CF Benchmarks), vergeleken met het gemiddelde van de 60 seconden voor de start. Verschillen: Kalshi heeft
+          alleen rondes van 15 minuten (5 minuten alleen bij BTC, als die open zijn); de startprijs, kosten en uitslag komen van Kalshi; de
+          orderboeken worden elke 0,25 s opgehaald in plaats van live doorgestuurd. Start: $200 nepgeld.
         </p>
-        <HftSection h={h} accent="#3ddc84" empty="Nog geen afgeronde trades." />
+        {!k && data && <p className="muted small">Bot 4 wordt nog geïnstalleerd op de server.</p>}
+        {k && !k.error && k.trades === 0 && k.live?.sources && <p className="muted small">Status: {k.live.sources}</p>}
+        <HftSection h={k} accent="#ffb454" empty="Nog geen afgeronde trades. De bot handelt pas nadat hij zijn prijs één keer heeft afgesteld op een Kalshi-startprijs." />
 
         <h2 style={{ margin: "18px 0 0" }}>Bot 3 · zelfde HFT-strategie op predict.fun (BTC, ETH, BNB · 5 en 15 min)</h2>
         <p className="muted small" style={{ margin: 0 }}>
-          Precies dezelfde regels als Bot 2 (8% voordeel na 2% veiligheidsmarge, 1¢ prijsgrens, +30% vroeg verkopen, verkopen als het boek
+          Precies dezelfde regels als Bot 2 en 4 (8% voordeel na 2% veiligheidsmarge, 1¢ prijsgrens, +30% vroeg verkopen, verkopen als het boek
           beter betaalt dan het model, zelfde inzet), maar op predict.fun. Verschillen: predict.fun heeft alleen BTC, ETH en BNB; het rekent
           af op de prijs op het eindmoment in plaats van het gemiddelde van de laatste minuut, dus de kansberekening volgt dat; kosten en
           startprijs komen van predict.fun zelf; een aankoop duurt 150 ms of de wachttijd van predict.fun als die langer is. Start: $200 nepgeld.
@@ -140,16 +142,15 @@ export default async function Page() {
         {pf && !pf.error && pf.trades === 0 && pf.live?.sources && <p className="muted small">Status: {pf.live.sources}</p>}
         <HftSection h={pf} accent="#7aa2ff" empty="Nog geen afgeronde trades. De bot handelt pas nadat hij zijn prijs één keer heeft afgesteld op een predict.fun-startprijs." />
 
-        <h2 style={{ margin: "18px 0 0" }}>Bot 4 · zelfde HFT-strategie op Kalshi (BTC, ETH, SOL, XRP, DOGE, BNB · 15 min)</h2>
+        <h2 style={{ margin: "18px 0 0" }}>Bot 2 · HFT-bot op Polymarket · gestopt op 17 dec (eindstand)</h2>
         <p className="muted small" style={{ margin: 0 }}>
-          Precies dezelfde regels én hetzelfde kansmodel als Bot 2, maar op Kalshi. Kalshi rekent net als dat model af op het gemiddelde van
-          de laatste 60 seconden (CF Benchmarks), vergeleken met het gemiddelde van de 60 seconden voor de start. Verschillen: Kalshi heeft
-          alleen rondes van 15 minuten (5 minuten alleen bij BTC, als die open zijn); de startprijs, kosten en uitslag komen van Kalshi; de
-          orderboeken worden elke 0,25 s opgehaald in plaats van live doorgestuurd. Start: $200 nepgeld.
+          Gestopt op 17 december om plaats te maken voor Bot 4 (zelfde strategie op Kalshi). Dit is de eindstand; de bot handelt niet meer.
+          Rekent per ronde de kans uit dat de munt eindigt boven de startprijs, op basis van 6 beurzen. Koopt alleen als die kans minstens
+          8% hoger is dan prijs + kosten (na een veiligheidsmarge van 2%). Elke aankoop duurt 150 ms, net als bij Polymarket zelf, en gaat
+          alleen door als de prijs intussen niet meer dan 1¢ is opgelopen. Verkoopt eerder bij +30% winst of als het boek beter betaalt dan
+          het model. Inzet: maximaal 5% van het saldo per trade. Start: $200 nepgeld.
         </p>
-        {!k && data && <p className="muted small">Bot 4 wordt nog geïnstalleerd op de server.</p>}
-        {k && !k.error && k.trades === 0 && k.live?.sources && <p className="muted small">Status: {k.live.sources}</p>}
-        <HftSection h={k} accent="#ffb454" empty="Nog geen afgeronde trades. De bot handelt pas nadat hij zijn prijs één keer heeft afgesteld op een Kalshi-startprijs." />
+        <HftSection h={h} accent="#3ddc84" empty="Nog geen afgeronde trades." />
 
         <section className="am-p">
           <h3>Hoe realistisch is dit?</h3>
