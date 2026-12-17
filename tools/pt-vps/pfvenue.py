@@ -313,6 +313,9 @@ class PfUpDownFeed(UpDownFeed):
             await asyncio.gather(*jobs, return_exceptions=True)
         for s in [s for s, w in self._windows.items() if w and w.end_ts < now - 3600]:
             self._windows.pop(s, None)
+        self._prune_old(now)
+        for s in [s for s in self._meta if s not in self._windows and s not in self._refs]:
+            self._meta.pop(s, None)
         return [w for w in self._windows.values() if w is not None and w.start_ts <= now < w.end_ts]
 
     async def _fetch_refs(self, now: float):

@@ -175,6 +175,12 @@ class KalshiUpDownFeed(UpDownFeed):
                     self.last_error = f"Kalshi: {r!r}"[:160]
         for s in [s for s, w in self._windows.items() if w and w.end_ts < now - 3600]:
             self._windows.pop(s, None)
+        if now - getattr(self, "_kpruned", 0.0) >= 60:     # geheugen: administratie van oude rondes vergeten
+            self._kpruned = now
+            for s in [s for s in self._ticker if s not in self._windows]:
+                self._ticker.pop(s, None)
+                self._refs.pop(s, None)
+        self._prune_old(now)
         return [w for w in self._windows.values() if w is not None and w.start_ts <= now < w.end_ts]
 
     async def _fetch_books(self, tickers: List[str]):

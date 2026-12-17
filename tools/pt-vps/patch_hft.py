@@ -10,6 +10,8 @@ Wat er verandert (de strategie zelf blijft hetzelfde):
  3. Kosten: het tarief komt uit de markt zelf (feeSchedule): nu 0,05 voor BTC 5/15 min en 0,01 voor de rest.
     De bot rekende overal met het oude tarief 0,07.
  4. Server-modus: minder schermtekenen en logboek, en elke trade gaat naar een bestand voor het dashboard.
+ 5. Geheugen (17 dec): vergeet rondes die al uren voorbij zijn en oude afgesloten posities. Dat is alleen
+    administratie: open posities, de regels en het kansmodel blijven precies gelijk.
 
 Gebruik: python3 patch_hft.py <map van de bot>
 """
@@ -204,4 +206,45 @@ sub("bot/price_feed.py", "            arr = np.array(closes)\n", "            im
 sub("bot/executor.py",
     "            return await self._live_execute(opp, size_usdc)\n",
     "            raise RuntimeError(\"papiertest: live handelen is uitgeschakeld\")\n")
+# ── 5. geheugen: oude administratie opruimen (niet de strategie) ─────────────
+sub("bot/updown.py",
+    "        res = await asyncio.gather(*tasks)\n"
+    "        return [w for w in res if w is not None and w.start_ts <= now < w.end_ts]\n",
+    "        res = await asyncio.gather(*tasks)\n"
+    "        self._prune_old(now)\n"
+    "        return [w for w in res if w is not None and w.start_ts <= now < w.end_ts]\n")
+sub("bot/updown.py",
+    "    async def _refresh_spot_rest(self):\n",
+    "    def _prune_old(self, now: float, keep_s: float = 3 * 3600):\n"
+    "        \"\"\"Geheugen: vergeet rondes die al uren voorbij zijn (alleen administratie, niet de strategie).\"\"\"\n"
+    "        if now - getattr(self, \"_pruned_at\", 0.0) < 60:\n"
+    "            return\n"
+    "        self._pruned_at = now\n"
+    "\n"
+    "        def old(slug) -> bool:\n"
+    "            try:\n"
+    "                ts = int(str(slug).rsplit(\"-\", 1)[1])\n"
+    "            except (ValueError, IndexError):\n"
+    "                return False\n"
+    "            return 1_000_000_000 < ts < now - keep_s      # alleen echte starttijden\n"
+    "\n"
+    "        for d in (self._windows, self._neg_until, self._refs, self._ref_try, self._last_poll):\n"
+    "            for k in [k for k in d if old(k)]:\n"
+    "                d.pop(k, None)\n"
+    "        for k in [k for k, v in self._rest_books.items() if now - v.get(\"ts\", now) > keep_s]:\n"
+    "            self._rest_books.pop(k, None)\n"
+    "\n"
+    "    async def _refresh_spot_rest(self):\n")
+sub("bot/position_manager.py",
+    "    def open_positions(self) -> List[Position]:\n"
+    "        return [p for p in self.positions if p.status == \"open\"]\n",
+    "    def open_positions(self) -> List[Position]:\n"
+    "        if len(self.positions) > 200:     # geheugen: oude afgesloten posities vergeten (open blijven altijd)\n"
+    "            done = [p for p in self.positions if p.status != \"open\"]\n"
+    "            keep = {id(p) for p in done[-50:]}\n"
+    "            self.positions = [p for p in self.positions if p.status == \"open\" or id(p) in keep]\n"
+    "            if len(self.last_reason) > 500:\n"
+    "                self.last_reason = dict(list(self.last_reason.items())[-200:])\n"
+    "        return [p for p in self.positions if p.status == \"open\"]\n")
+
 print("HFT-bot aangepast")
