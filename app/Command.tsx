@@ -9,6 +9,7 @@ import Agent from "./Agent";
 import { type A, bestOf, useLive } from "./useLive";
 import FreshBox from "./FreshBox";
 import Bot3View, { B3_ACCENT, type B3, useBot3 } from "./Bot3";
+import { Analysis, type Tr } from "./Stats";
 import { COIN_INFO as COIN, PF_BUFFER_DEFAULT, PROFS, type Prof } from "./strategies";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -141,6 +142,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
   const s = stats ?? ({} as XcStats);
   const bank = N(s.bankroll ?? 100), bal = N(s.balance ?? bank), pnl = N(s.pnl);
   const pts = useMemo(() => { let c = 0; return settled.filter((r) => r.settled_at).map((r) => ({ t: Date.parse(r.settled_at!), v: (c += N(r.pnl)), d: N(r.pnl), label: `${COIN[r.asset]?.n ?? r.asset}${r.tf ? ` ${r.tf}m` : ""} · ronde ${new Date(r.start_ts).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}` })); }, [settled]);
+  const trades = useMemo<Tr[]>(() => settled.filter((r) => r.settled_at).map((r) => ({ t: Date.parse(r.settled_at!), pnl: N(r.pnl), label: `${COIN[r.asset]?.n ?? r.asset}${r.tf ? ` ${r.tf}m` : ""}`, stake: N(r.invested) })), [settled]);
   const stake = cfg.stake ? { mx: Math.max(5, Math.floor(bal * cfg.stake.pct * 100) / 100), big: Math.max(5, Math.floor(bal * cfg.stake.bigPct * 100) / 100) } : null;
   const live = cfg.enabled;
   const clock = now ? new Date(now).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
@@ -197,6 +199,8 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
 
       {now ? <Insights settled={settled} now={now} prof={P} /> : <div id="inzichten" className="cx-ph" style={{ minHeight: 420 }} />}
 
+      {now ? <Analysis id="analyse" trades={trades} start={bank} now={now} unit="rondes" /> : <div id="analyse" className="cx-ph" style={{ minHeight: 600 }} />}
+
       <Feed prof={P} />
 
       <section id="diepte" className="cx-deep cx-in" style={{ "--i": 6 } as CSSProperties}>
@@ -207,7 +211,7 @@ function View({ prof, stats: s0, cfg: cfg15, cfg5, initialRounds, initialSettled
   );
 }
 
-const NAV: [string, string][] = [["saldo", "Saldo"], ["live", "Live"], ["cijfers", "Cijfers"], ["inzichten", "Inzichten"], ["trades", "Trades"], ["diepte", "Details"]];
+const NAV: [string, string][] = [["saldo", "Saldo"], ["live", "Live"], ["cijfers", "Cijfers"], ["inzichten", "Inzichten"], ["analyse", "Analyse"], ["trades", "Trades"], ["diepte", "Details"]];
 
 /** Vaste menubalk: springt naar een onderdeel en licht op welk onderdeel je nu bekijkt. */
 function Nav({ ready }: { ready: boolean }) {

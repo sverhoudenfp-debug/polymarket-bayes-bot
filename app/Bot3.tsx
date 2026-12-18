@@ -4,6 +4,9 @@
 import Link from "next/link";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { PnlChart } from "./Hero";
+import { Analysis, SectionNav, type Tr } from "./Stats";
+
+const NAV_B3: [string, string][] = [["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
 
 export type B3Row = {
   t: number; id?: string; asset: string; tf: string; slug?: string; side: string; entry: number; exit?: number;
@@ -90,6 +93,7 @@ export default function Bot3View({ bot, at, err, nav }: { bot: B3 | null; at: nu
   const live = fresh !== null && fresh < 90;
   const clock = now ? new Date(now).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
   const pts = useMemo(() => (b?.curve ?? []).map(([t, bal, d, label]) => ({ t: t * 1000, v: bal - (b?.start ?? 200), d: d ?? 0, label: label ?? "" })), [b]);
+  const trades = useMemo<Tr[]>(() => (b?.curve ?? []).map(([t, , d, label]) => ({ t: t * 1000, pnl: d ?? 0, label: label ?? "" })), [b]);
 
   return (
     <>
@@ -107,6 +111,7 @@ export default function Bot3View({ bot, at, err, nav }: { bot: B3 | null; at: nu
           {nav}
         </div>
       </header>
+      {b && !b.error ? <SectionNav items={NAV_B3} ready={!!now} /> : null}
 
       {!b ? (
         <section className="cx-hero cx-in"><div><span className="cx-k">Bot 3</span><p className="b3-muted">{err ? `Geen gegevens: ${err}. Probeert het elke 10 seconden opnieuw.` : "Gegevens laden…"}</p></div></section>
@@ -119,6 +124,7 @@ export default function Bot3View({ bot, at, err, nav }: { bot: B3 | null; at: nu
           <Pipeline />
           {now ? <Kpis b={b} now={now} /> : <div className="cx-ph" style={{ minHeight: 120 }} />}
           {now ? <Insights b={b} now={now} /> : <div className="cx-ph" style={{ minHeight: 420 }} />}
+          {now ? <Analysis id="b3-analyse" trades={trades} start={b.start} now={now} /> : <div className="cx-ph" style={{ minHeight: 600 }} />}
           <Feed b={b} />
           <p className="b3-foot">
             Papiertest: geen echte orders. Gegevens van de eigen server{at ? `, bijgewerkt ${new Date(at * 1000).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}.
