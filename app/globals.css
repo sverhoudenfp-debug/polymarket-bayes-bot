@@ -1610,3 +1610,72 @@ body:has(.cx) { background: #05070d; }
 @media (prefers-reduced-motion: reduce) {
   .b3-mark-p, .b3-ring-fg, .b3-pod, .b3-open, .b3-open i, .b3-blink, .b3-pipe li, .b3-flow em, .b3-mbar i, .b3-seg, .b3-track i, .b3-ph.ok i { animation: none !important; }
 }
+
+/* ---------------------------------------------------------------- saldografiek v2: vloeiend, gloed, glinstering (strategie 6, Bot 3, Polytutor) */
+.hp2 .hp-range { position: relative; }
+.hp2 .hp-range button { position: relative; z-index: 1; transition: color .3s; }
+.hp2 .hp-range button.on, .cx .hp2 .hp-range button.on { background: transparent; box-shadow: none; color: #fff; }
+.hp-pill { position: absolute; top: 3px; left: 3px; height: calc(100% - 6px); border-radius: 7px; pointer-events: none;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--hp-acc, #7aa2ff) 42%, transparent), rgba(67,229,255,.2));
+  box-shadow: 0 0 18px -5px var(--hp-acc, #7aa2ff), inset 0 0 0 1px rgba(255,255,255,.1);
+  transition: transform .5s cubic-bezier(.2,.85,.2,1), width .5s cubic-bezier(.2,.85,.2,1); }
+.hp2 svg { overflow: visible; }
+.hp2 .hp-grid { stroke: rgba(140,170,255,.07); stroke-dasharray: 2 6; }
+.hp2 .hp-zero { stroke-dasharray: 4 5; animation: hp-march 1.6s linear infinite; }
+@keyframes hp-march { to { stroke-dashoffset: -18; } }
+.hp2 .hp-line, .hp2 .hp-glow, .hp2 .hp-area { transition: d .9s cubic-bezier(.3,.7,.2,1); }
+.hp2 .hp-line { animation: hp-draw 1.6s cubic-bezier(.45,.05,.2,1) both; }
+.hp2 .hp-glow { animation: hp-fade 2s ease .6s both; }
+.hp2 .hp-area { animation: hp-rise 1.4s cubic-bezier(.2,.7,.2,1) .2s both; transform-box: fill-box; transform-origin: bottom; }
+@keyframes hp-rise { from { opacity: 0; transform: scaleY(.6); } }
+.hp-sheen { animation: hp-sheen 7s cubic-bezier(.45,0,.2,1) 1.6s infinite; }
+@keyframes hp-sheen { 0% { transform: translateX(0); } 55%, 100% { transform: translateX(var(--sw)); } }
+.hp2 .hp-dot { opacity: 0; animation: hp-pop .5s cubic-bezier(.2,.9,.3,1.5) both; animation-delay: calc(.5s + var(--k, 0) * 1.1s); transform-box: fill-box; transform-origin: center; }
+@keyframes hp-pop { from { opacity: 0; transform: scale(0); } to { opacity: .9; transform: none; } }
+.hp2 .hp-pulse { animation: hp-pulse 2.4s ease-out infinite; }
+.hp2 .hp-pulse2 { animation-delay: 1.2s; }
+.hp-head-dot { filter: drop-shadow(0 0 6px currentColor); }
+.hp-tag { transition: transform .9s cubic-bezier(.2,.8,.2,1); filter: drop-shadow(0 4px 12px rgba(0,0,0,.5)); }
+.hp-hover { pointer-events: none; }
+.hp2 .hp-cross { stroke: rgba(255,255,255,.4); stroke-dasharray: 3 3; }
+.hp2 .hp-cross-h { stroke: rgba(255,255,255,.18); }
+.hp-ring { transform-box: fill-box; transform-origin: center; animation: hp-breathe 1.4s ease-in-out infinite; }
+@keyframes hp-breathe { 50% { transform: scale(1.35); opacity: .1; } }
+.hp2 .hp-tip { transform: translate(-50%, 0); transition: left .12s ease-out, top .12s ease-out; backdrop-filter: blur(10px); z-index: 2; }
+.hp-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.hp-stats div { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(140,170,255,.1); background: rgba(255,255,255,.025);
+  animation: hp-fade .8s ease both; transition: border-color .3s, transform .3s; }
+.hp-stats div:nth-child(2) { animation-delay: .1s; } .hp-stats div:nth-child(3) { animation-delay: .2s; } .hp-stats div:nth-child(4) { animation-delay: .3s; }
+.hp-stats div:hover { border-color: color-mix(in srgb, var(--hp-acc, #7aa2ff) 50%, transparent); transform: translateY(-1px); }
+.hp-stats span { font: 600 10px var(--disp, inherit); letter-spacing: .12em; text-transform: uppercase; color: #7d8aa0; }
+.hp-stats b { font: 700 15px var(--disp, inherit); font-variant-numeric: tabular-nums; color: #e8eef7; }
+.hp-stats b.pos { color: #3ddc97; }
+@media (max-width: 560px) { .hp-stats { grid-template-columns: 1fr 1fr; } }
+
+/* ---------------------------------------------------------------- commandocentrum: meer beweging (strategie 6 en Bot 3) */
+.cx-bal { background-size: 220% 100%; animation: cx-shine 6s ease-in-out infinite; }
+.cx.cx-b3 .cx-bal { background-image: linear-gradient(100deg, #fff 25%, #c9d8ff 45%, #bff6ff 55%, #fff 75%); }
+.cx.cx-s6 .cx-bal { background-image: linear-gradient(100deg, #fff 25%, #ffd3e6 45%, #bff6ff 55%, #fff 75%); }
+@keyframes cx-shine { 0%, 100% { background-position: 0% 0; } 50% { background-position: 100% 0; } }
+.cx-hero { isolation: isolate; }
+.cx-hero::after { content: ""; position: absolute; z-index: -1; width: 520px; height: 520px; right: -140px; top: -220px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, color-mix(in srgb, var(--m) 18%, transparent), transparent 65%); animation: cx-orb 14s ease-in-out infinite alternate; }
+@keyframes cx-orb { to { transform: translate(-160px, 120px) scale(1.15); } }
+.cx-kpi, .cx-card, .b3-pod, .cx-pod { transition: transform .35s cubic-bezier(.2,.8,.2,1), border-color .35s, box-shadow .35s; }
+.cx-kpi:hover, .cx-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--m) 40%, transparent); box-shadow: 0 18px 40px -22px var(--m); }
+.cx-kpi::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .4s;
+  background: linear-gradient(115deg, transparent 35%, color-mix(in srgb, var(--m) 16%, transparent) 50%, transparent 65%) 200% 0 / 250% 100% no-repeat; }
+.cx-kpi:hover::before { opacity: 1; animation: cx-kpi-sweep 1.1s ease forwards; }
+@keyframes cx-kpi-sweep { to { background-position: -50% 0; } }
+/* onderdelen schuiven binnen als ze in beeld komen (alleen in browsers die dat ondersteunen; anders zoals voorheen bij het laden) */
+@supports (animation-timeline: view()) {
+  .cx-ins > .cx-card, .cx-feed li, .b3-mrow, .cx-deep {
+    animation: cx-rise linear both; animation-timeline: view(); animation-range: entry 0% entry 60%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hp2 .hp-zero, .hp2 .hp-line, .hp2 .hp-glow, .hp2 .hp-area, .hp-sheen, .hp2 .hp-dot, .hp2 .hp-pulse, .hp-ring, .hp-stats div,
+  .cx-bal, .cx-hero::after, .cx-kpi:hover::before, .cx-ins > .cx-card, .cx-feed li, .b3-mrow, .cx-deep { animation: none !important; }
+  .hp2 .hp-dot { opacity: .9; }
+  .hp2 .hp-line, .hp2 .hp-glow, .hp2 .hp-area, .hp-tag, .hp-pill { transition: none; }
+}
