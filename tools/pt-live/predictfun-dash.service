@@ -1,0 +1,23 @@
+[Unit]
+Description=Stuurt cijfers van Bot 3 live naar het dashboard (alleen lezen)
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/opt/predictfun-live/bot3-work
+EnvironmentFile=/etc/predictfun-dash.env
+LoadCredential=dash_write:/opt/predictfun-live/bot3-work/.secrets/dash_write
+ExecStart=/usr/bin/python3 -I /opt/predictfun-live/bot3-work/dash_push.py
+Restart=always
+RestartSec=20
+Nice=10
+MemoryMax=150M
+CPUQuota=20%
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+# De sleutels van de portemonnee zijn voor dit programma onzichtbaar.
+InaccessiblePaths=/opt/predictfun-live/bot3-work/.secrets /opt/predictfun-live/bot3-work/.env /opt/predictfun-live/backups
+[Install]
+WantedBy=multi-user.target

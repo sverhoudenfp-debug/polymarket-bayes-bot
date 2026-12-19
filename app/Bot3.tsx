@@ -59,7 +59,7 @@ export function useBot3(initial: B3 | null) {
   return { bot, at, err };
 }
 
-function useNow(ms: number) {
+export function useNow(ms: number) {
   const [now, setNow] = useState(0);
   useEffect(() => { setNow(Date.now()); const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
   return now;
@@ -136,7 +136,7 @@ export default function Bot3View({ bot, at, err, nav }: { bot: B3 | null; at: nu
   );
 }
 
-function B3Mark() {
+export function B3Mark() {
   return (
     <svg className="cx-mark b3-mark" viewBox="0 0 40 40" aria-hidden>
       <defs><linearGradient id="b3m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#7aa2ff" /><stop offset="1" stopColor="#43e5ff" /></linearGradient></defs>
@@ -148,13 +148,13 @@ function B3Mark() {
 
 // ---------------------------------------------------------------- saldo
 
-function Hero({ b, pts, now }: { b: B3; pts: { t: number; v: number; d: number; label: string }[]; now: number }) {
+export function Hero({ b, pts, now, label = "Testsaldo" }: { b: B3; pts: { t: number; v: number; d: number; label: string }[]; now: number; label?: string }) {
   const wr = b.wins + b.losses ? b.wins / (b.wins + b.losses) : 0;
   const pct = b.start ? (b.pnl / b.start) * 100 : 0;
   return (
     <section id="b3-saldo" className="cx-hero b3-hero cx-in" style={{ "--i": 0 } as CSSProperties}>
       <div className="cx-hero-l">
-        <span className="cx-k">Testsaldo</span>
+        <span className="cx-k">{label}</span>
         <div className="cx-bal"><Count v={b.balance} fmt={(x) => usd(x)} ms={1400} /></div>
         <div className={`cx-delta ${b.pnl >= 0 ? "pos" : "neg"}`}>
           <Count v={b.pnl} fmt={(x) => usd(x, true)} ms={1400} />
@@ -200,7 +200,7 @@ function phase(e: number, W: number) {
   return { t: "wacht op uitslag", c: "", k: 3 };
 }
 
-function Live({ b, now, fresh }: { b: B3; now: number; fresh: number | null }) {
+export function Live({ b, now, fresh }: { b: B3; now: number; fresh: number | null }) {
   const s = now / 1000;
   const src = b.live?.sources ?? "";
   const exch = src.match(/(\d+)\/(\d+) exch/);
@@ -322,7 +322,7 @@ function stats(b: B3, now: number) {
   return { today, todayN, pf: loss ? gain / loss : gain ? Infinity : 0, dd, streak, best };
 }
 
-function Kpis({ b, now }: { b: B3; now: number }) {
+export function Kpis({ b, now }: { b: B3; now: number }) {
   const s = stats(b, now);
   const wr = b.wins + b.losses ? (b.wins / (b.wins + b.losses)) * 100 : 0;
   const roi = b.staked ? (b.pnl / b.staked) * 100 : 0;
@@ -352,7 +352,7 @@ function Kpis({ b, now }: { b: B3; now: number }) {
 
 // ---------------------------------------------------------------- inzichten
 
-function Insights({ b, now }: { b: B3; now: number }) {
+export function Insights({ b, now }: { b: B3; now: number }) {
   const markets = Object.entries(b.by_asset).map(([k, v]) => ({ k, a: k.split(" ")[0], tf: k.split(" ")[1] ?? "", ...v }))
     .sort((x, y) => y.pnl - x.pnl);
   const maxM = Math.max(0.01, ...markets.map((m) => Math.abs(m.pnl)));
@@ -473,7 +473,7 @@ function Donut({ reasons, total }: { reasons: Record<string, number>; total: num
 
 // ---------------------------------------------------------------- trades
 
-function Feed({ b }: { b: B3 }) {
+export function Feed({ b }: { b: B3 }) {
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const key = (r: B3Row) => r.id ?? `${r.t}-${r.asset}-${r.tf}`;

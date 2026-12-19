@@ -1769,3 +1769,23 @@ body:has(.cx) { background: #05070d; }
   .st-tile, .st-hb i, .st-cal-c, .st-wd-bar i, .st-mx-c, .st-mx-wr i, .st-area, .st-mark { animation: none !important; opacity: 1; }
   .st-line { animation: none !important; }
 }
+
+/* ---- Bot 3 live (/live) */
+.lv-real { color: var(--warn); font-weight: 600; }
+.b3-feed li.cx-muted { display: block; }
+.lv-gate { align-self: start; width: 100%; max-width: 440px; margin: 12vh auto 0; padding: 32px; display: grid; gap: 14px; justify-items: start; }
+.lv-gate h1 { margin: 0; font: 700 26px var(--disp); color: #fff; } .lv-gate p { margin: 0; color: #a3afc2; line-height: 1.5; } .lv-gate p.neg { color: var(--neg); }
+.lv-gate form { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 8px; } .lv-gate label { grid-column: 1 / -1; font-size: 13px; color: #a3afc2; }
+.lv-gate input { min-width: 0; background: rgba(0,0,0,.25); border: 1px solid var(--cx-line-2); border-radius: 10px; color: #fff; padding: 10px 12px; font: 16px var(--mono); }
+.lv-gate input:focus-visible { outline: 2px solid var(--m); outline-offset: 1px; } .lv-gate a { color: var(--m); font-size: 13px; }
+button.cx-btn { cursor: pointer; background: none; font-family: inherit; } button.cx-btn:disabled { opacity: .45; cursor: default; }
+.lv-status { --s: #8a97ab; padding: 20px 24px; display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.5fr); gap: 24px; align-items: center; scroll-margin-top: 80px; }
+.lv-status.ok { --s: var(--pos); } .lv-status.warn { --s: var(--warn); } .lv-status.bad { --s: var(--neg); }
+.lv-status.warn, .lv-status.bad { border-color: color-mix(in srgb, var(--s) 45%, transparent); }
+.lv-say { display: flex; gap: 14px; } .lv-say > i { flex: none; width: 11px; height: 11px; margin-top: 6px; border-radius: 50%; background: var(--s); }
+.lv-status.ok .lv-say > i { box-shadow: 0 0 0 5px rgba(61,220,151,.14); }
+.lv-say b { font: 600 18px/1.3 var(--disp); color: #fff; } .lv-say p { margin: 4px 0 0; color: #a3afc2; font-size: 14px; line-height: 1.5; }
+.lv-wal { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.lv-wal dt { font-size: 12.5px; color: #8a97ab; } .lv-wal dd { margin: 4px 0 2px; font: 700 20px/1.2 var(--disp); color: #fff; font-variant-numeric: tabular-nums; }
+.lv-wal em { font-style: normal; font-size: 12px; color: #7d8aa0; } .lv-wal .neg { color: var(--neg); }
+@media (max-width: 900px) { .lv-status { grid-template-columns: 1fr; padding: 18px; } .lv-wal { grid-template-columns: repeat(2, minmax(0, 1fr)); } .lv-gate { margin-top: 5vh; padding: 24px; } }
