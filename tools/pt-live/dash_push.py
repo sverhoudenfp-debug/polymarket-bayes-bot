@@ -18,6 +18,7 @@ ROOT = Path(os.environ.get("DASH_ROOT", Path(__file__).resolve().parent))
 OUT = Path(os.environ.get("HFT_OUT", ROOT / "live_out"))
 DB = ROOT / ".state" / "live_trades.sqlite3"
 STOP = ROOT / ".state" / "STOP"
+LAB = Path(os.environ.get("LAB_FILE", ROOT.parent / "lab" / "out" / "lab.json"))
 EVERY = 10
 CURVE_MAX = 5000
 USDT = "0x55d398326f99059fF775485246999027B3197955"     # USDT op BNB Smart Chain
@@ -136,7 +137,7 @@ def main():
         if _post(f"{url}/rest/v1/rpc/pf_live_put", {"p_code": code, "p_kind": kind, "p_doc": doc}, {"apikey": key}) is not True:
             raise RuntimeError("opslag weigert de code")
 
-    sent_rev, full_at, wal, wal_at, last_err = None, 0.0, {}, 0.0, ""
+    sent_rev, full_at, wal, wal_at, last_err, lab_t = None, 0.0, {}, 0.0, "", 0.0
     while True:
         t0 = time.time()
         try:
@@ -157,6 +158,9 @@ def main():
                         "usdt": st.get("wallet_usdt") if fresh else wal.get("usdt"), "bnb": st.get("wallet_bnb") if fresh else wal.get("bnb"),
                         "blocked": st.get("blocked") if on else "", "alert": st.get("alert") if on else "", "in_flight": st.get("in_flight") if on else 0,
                         "sources": st.get("sources") if on else "", "offsets": st.get("offsets") if on else {}, "open_rows": open_rows})
+            if LAB.exists() and (lm := LAB.stat().st_mtime) != lab_t and t0 - lab_t > 25:
+                put("lab", json.loads(LAB.read_text()))
+                lab_t = lm
             last_err = ""
         except Exception as ex:
             msg = f"{type(ex).__name__}: {ex}"[:200]
