@@ -89,20 +89,43 @@ def test_strategie1_zet_beide_kanten_met_voordeel_en_stopt_bij_sprong(acct):
     now = time.time(); made = []
     mk = N.Maker(); s = N.QuoteStrategy(acct, mk, None, lambda c: (made.append((c.cr_frame.f_locals["side"], c.cr_frame.f_locals["price"])), c.close()))
     b = N.Book([(.47, 50)], [(.53, 50)])
-    s.step(mkt(now), b, .50, 0, now); assert made == [("bid", .48), ("ask", .52)]
-    made.clear(); s.step(mkt(now), N.Book([(.49, 50)], [(.50, 50)]), .495, 0, now); assert made == [("bid", .48), ("ask", .51)]
+    s.step(mkt(now), b, .50, 0, now); assert made == [("bid", .47), ("ask", .53)]
+    made.clear(); s.step(mkt(now), N.Book([(.49, 50)], [(.50, 50)]), .495, 0, now); assert not made
     made.clear(); s.step(mkt(now), b, .50, .06, now); s.step(mkt(now, gone=240), b, .50, 0, now); s.step(mkt(now), b, None, 0, now); assert not made
-    acct.fill("1", {"end": 0}, "yes", 10, -4.8, "x"); made.clear(); s.step(mkt(now), b, .50, 0, now); assert made == [("ask", .52)]
+    acct.fill("1", {"end": 0}, "yes", 10, -4.8, "x"); made.clear(); s.step(mkt(now), b, .50, 0, now); assert not made       # net gevuld: 10 s rust
+    s.step(mkt(now), b, .50, 0, now + 11); assert made == [("ask", .52)]
 
 
 def test_strategie2_koopt_alleen_echt_voordeel(acct):
     now = time.time(); went = []
     s = N.CompassStrategy(acct, None, lambda c: c.close()); s._go = lambda mk, m, side, lim, **k: went.append((side, round(lim, 3), k))
+    def run(b, f, p, gone=100, secs=3.1):
+        went.clear(); s.since.clear(); s.step(mkt(now, gone=gone), b, f, p, now); assert not went      # nooit op een flits
+        s.step(mkt(now, gone=gone), b, f, p, now + secs); return list(went)
     b = N.Book([(.39, 50)], [(.40, 50)])
-    s.step(mkt(now), b, .42, .45, now); s.step(mkt(now), b, .45, .42, now); assert not went             # na kosten te weinig
-    s.step(mkt(now), b, .45, .44, now); assert went[0][0] == "yes" and went[0][1] <= .41
-    went.clear(); s.step(mkt(now), N.Book([(.60, 50)], [(.61, 50)]), .55, .55, now); assert went[0][0] == "no"
-    went.clear(); s.step(mkt(now, gone=240), b, .50, .50, now); assert not went
+    assert not run(b, .43, .46) and not run(b, .46, .43) and not run(b, .46, .45, secs=2)
+    assert run(b, .46, .45)[0][0] == "yes" and went[0][1] <= .42
+    assert run(N.Book([(.60, 50)], [(.61, 50)]), .54, .54)[0][0] == "no" and not run(b, .50, .50, gone=240)
+    acct.fill("1", {"end": 0}, "yes", 10, -4, "x")
+    assert not run(b, .375, .375) and run(b, .35, .35)[0][2] == {"shares": 10}                         # verkopen pas bij echt verschil
+
+
+def test_startprijs_zelf_berekend_tot_de_echte_er_is(tmp_path, monkeypatch):
+    monkeypatch.setattr(N, "OUT", tmp_path)
+    class Base: pass
+    f = N.polymarket_feed(Base)(); w = NS(slug="btc-updown-5m-1000", asset="BTC", start_ts=1000)
+    f._refs = {}; f._hub = NS(cl_offset_n={"BTC": 0}, cl_offset={"BTC": .001}, raw_twap=lambda a, x, y: 100.0 if (x, y) == (940, 1000) else None)
+    assert f._ref(w) is None
+    f._hub.cl_offset_n["BTC"] = 1; assert f._ref(w) == (pytest.approx(100.1), "berekend")
+    f._hub.cl_offset["BTC"] = .5; assert f._ref(w)[0] == pytest.approx(100.1)                          # verandert niet halverwege
+    f._refs[w.slug] = (100.0, "chainlink"); assert f._ref(w) == (100.0, "chainlink") == f._ref(w)
+    assert len(open(tmp_path / "startprijs.jsonl").readlines()) == 1
+
+
+def test_andere_startprijs_is_opnieuw_afstellen():
+    f = N.Fair()
+    for i in range(100): r = f.update("s", .5, .5, .49, .51, 1000 + i * .1, "berekend")
+    assert r and f.update("s", .5, .4, .49, .51, 1010.1, "chainlink") is None
 
 
 def test_strategie3_kiest_en_koppelt_goed(acct):

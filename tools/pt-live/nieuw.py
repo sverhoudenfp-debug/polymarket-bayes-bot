@@ -240,13 +240,13 @@ class Fair:
 
     def __init__(self): self.s = {}
 
-    def update(self, slug, p_pred, p_poly, poly_bid, poly_ask, now):
+    def update(self, slug, p_pred, p_poly, poly_bid, poly_ask, now, kind=""):
         if None in (p_pred, p_poly, poly_bid, poly_ask) or not 0 < poly_bid < poly_ask < 1 or poly_ask - poly_bid > 0.06:
             return None
         z = lambda p: ND.inv_cdf(min(0.985, max(0.015, p)))
         off, s = z((poly_bid + poly_ask) / 2) - z(p_poly), self.s.get(slug)
-        if s is None or now - s["t"] > 10:
-            s = self.s[slug] = {"off": off, "t": now, "since": now, "hist": deque(maxlen=400)}
+        if s is None or now - s["t"] > 10 or s["kind"] != kind:     # andere bron van de startprijs: opnieuw afstellen
+            s = self.s[slug] = {"off": off, "t": now, "since": now, "kind": kind, "hist": deque(maxlen=400)}
         a = 1 - math.exp(-(now - s["t"]) / self.TAU); s["off"] += a * (off - s["off"]); s["t"] = now
         f = ND.cdf(z(p_pred) + s["off"]); s["hist"].append((now, f))
         if now - s["since"] < 8 or abs(s["off"]) > 1.2:
@@ -261,6 +261,30 @@ class Fair:
         for k in [k for k, v in self.s.items() if now - v["t"] > 1200]: self.s.pop(k)
 
 
+def polymarket_feed(base):
+    """Polymarket geeft de startprijs van een ronde pas na 1 tot 5 minuten door (gemeten 20 dec 2026). Tot dan rekenen we hem
+    zelf uit: ons eigen gemiddelde over de laatste 60 s voor de start, maal de vaste afwijking uit eerdere rondes."""
+    class Feed(base):
+        est, checked = {}, set()
+
+        def _ref(self, w):
+            hit, hub = self._refs.get(w.slug), self._hub
+            if hub.cl_offset_n.get(w.asset, 0) == 0: return None
+            if w.slug not in self.est:
+                raw = hub.raw_twap(w.asset, w.start_ts - 60, w.start_ts)
+                late = hit and hit[1] == "chainlink"                  # dan zit deze ronde zelf al in de afwijking
+                self.est[w.slug] = raw * (1 + hub.cl_offset[w.asset]) if raw and not late else None
+                for k in [k for k in self.est if int(k.rsplit("-", 1)[1]) < w.start_ts - 7200]: self.est.pop(k); self.checked.discard(k)
+            e = self.est[w.slug]
+            if hit and hit[1] == "chainlink":
+                if e and w.slug not in self.checked:
+                    self.checked.add(w.slug)
+                    with open(OUT / "startprijs.jsonl", "a") as fh: fh.write(json.dumps([round(time.time() - w.start_ts), w.slug, round(e / hit[0] - 1, 7)]) + "\n")
+                return hit
+            return (e, "berekend") if e else None
+    return Feed
+
+
 class Bucket:
     """Zoveel verzoeken mag een echte bot ook: plaatsen en weghalen tellen mee."""
     def __init__(self, per_min, burst): self.r, self.b, self.v, self.t = per_min / 60, burst, float(burst), time.time()
@@ -272,10 +296,11 @@ class Bucket:
 
 # ── strategie 1 ────────────────────────────────────────────────────────────
 class QuoteStrategy:
-    EDGE, EDGE_PAIR, SHARES, MAX_BUY = 0.015, 0.005, 10.0, 30.0
+    EDGE, EDGE_PAIR, SHARES, MAX_BUY, REST = 0.025, 0.015, 10.0, 30.0, 10.0
 
     def __init__(self, acct, maker, get_book, spawn):
         self.a, self.mk, self.get_book, self.spawn, self.bucket = acct, maker, get_book, spawn, Bucket(120, 12)
+        self.seen = {}
 
     def want(self, b, f, yes, no):
         """(bied-prijs JA of None, vraag-prijs JA of None). Wie al aan één kant zit, zoekt vooral de andere kant."""
@@ -291,7 +316,10 @@ class QuoteStrategy:
     def step(self, m, b, f, jump, now):
         mk, left, gone = str(m.id), m.start_ts + m.window_s - now, now - m.start_ts
         ours = self.mk.active(self.a, mk)
-        good = (b is not None and b.ok and f is not None and 0.12 < f < 0.88 and jump < 0.05 and abs(f - b.mid) < 0.08
+        paid = self.a.pos.get(mk, {}).get("paid", 0.0)
+        if self.seen.get(mk, (0.0, 0))[0] != paid: self.seen[mk] = (paid, now)      # net gevuld: even wachten, de koers loopt dan vaak door
+        rest = paid > 0 and now - self.seen[mk][1] < self.REST
+        good = (not rest and b is not None and b.ok and f is not None and 0.12 < f < 0.88 and jump < 0.05 and abs(f - b.mid) < 0.08
                 and gone > 20 and left > (75 if m.window_s <= 300 else 150))
         if not good:
             for o in ours: self.mk.cancel(o)
@@ -320,24 +348,31 @@ class QuoteStrategy:
 
 # ── strategie 2 ────────────────────────────────────────────────────────────
 class CompassStrategy:
-    EDGE, USD, PER_ROUND = 0.02, 5.0, 10.0
+    EDGE, EXIT, HOLD, USD, PER_ROUND = 0.03, 0.02, 3.0, 5.0, 10.0
 
     def __init__(self, acct, get_book, spawn):
         self.a, self.get_book, self.spawn, self.busy, self.wait = acct, get_book, spawn, set(), {}
+        self.since = {}
+
+    def steady(self, key, yes, now):
+        """Pas handelen als het voordeel HOLD seconden achter elkaar blijft staan; een flits is meestal ruis."""
+        if not yes: self.since.pop(key, None); return False
+        return now - self.since.setdefault(key, now) >= self.HOLD
 
     def step(self, m, b, f, poly_mid, now):
         mk, left, gone = str(m.id), m.start_ts + m.window_s - now, now - m.start_ts
         if b is None or not b.ok or f is None or poly_mid is None or mk in self.busy or self.wait.get(mk, 0) > now or left < 8:
+            self.since.pop((mk, "yes"), None); self.since.pop((mk, "no"), None)
             return
         for side, px, sz, bidpx, fs, ps in (("yes", b.ask, b.asks[0][1], b.bid, f, poly_mid), ("no", 1 - b.bid, b.bids[0][1], 1 - b.ask, 1 - f, 1 - poly_mid)):
             have = self.a.held(mk, side)
             if have > 0.01:
-                if bidpx - fee(bidpx) >= fs + 0.005:                  # nu meer waard dan wachten op de uitslag
+                if self.steady((mk, side), bidpx - fee(bidpx) >= fs + self.EXIT, now):      # nu meer waard dan wachten op de uitslag
                     return self._go(mk, m, side, bidpx - 0.005, shares=have)
                 continue
             worth = min(fs, ps)                                       # beide maten moeten het goedkoop vinden
-            if (left > 75 and gone > 12 and 0.05 < px < 0.95 and worth - px - fee(px) >= self.EDGE and fs - px < 0.15 and px * sz >= self.USD
-                    and self.a.pos.get(mk, {}).get("paid", 0) + self.USD <= self.PER_ROUND and self.a.cash > self.USD):
+            if self.steady((mk, side), left > 75 and gone > 12 and 0.05 < px < 0.95 and worth - px - fee(px) >= self.EDGE and fs - px < 0.15 and px * sz >= self.USD
+                    and self.a.pos.get(mk, {}).get("paid", 0) + self.USD <= self.PER_ROUND and self.a.cash > self.USD, now):
                 return self._go(mk, m, side, min(px + 0.01, worth - fee(px) - 0.01), usd=self.USD)
 
     def _go(self, mk, m, side, limit, **kw):
@@ -549,7 +584,7 @@ async def main():
     key = Key.create()                                                # weggooisleutel, alleen om uitslagen te lezen
     chain = Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
     pay, http = Payouts(chain.payout), Http(cfg.predict_api_key)
-    pf, pm, maker, fair = PfUpDownFeed(cfg), UpDownFeed(cfg), Maker(), Fair()
+    pf, pm, maker, fair = PfUpDownFeed(cfg), polymarket_feed(UpDownFeed)(cfg), Maker(), Fair()
     a1 = Account("1", "Zelf een prijs neerzetten", "Zet orders klaar op BTC, ETH en BNB en wacht tot iemand ze neemt. Betaalt geen kosten.", OUT)
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
@@ -626,7 +661,7 @@ async def main():
             for slug, m in A.items():
                 if not pf._poly.up_is_yes.get(str(m.id), True): continue
                 live[str(m.id)] = m; q = B.get(slug); b = ub(str(m.id))
-                f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now) if q and m.ref_kind == q.ref_kind == "chainlink" else None
+                f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now, q.ref_kind) if q and m.ref_kind == "chainlink" and q.ref_kind in ("chainlink", "berekend") else None
                 mid = (q.yes_bid + q.yes_price) / 2 if f is not None else None
                 try:
                     s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now)
