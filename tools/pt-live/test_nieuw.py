@@ -136,6 +136,17 @@ def test_strategie3_kiest_en_koppelt_goed(acct):
     assert N.same_outcome("Over 9.5", "Over") and N.same_outcome("Yes", "yes") and not N.same_outcome("Lakers", "Yes") and not N.same_outcome("No", "Norway")
 
 
+def test_strategie3_blijft_weg_bij_wedstrijden_die_bezig_zijn(acct):
+    s = N.SlowStrategy(acct, N.Maker(), None, None); k = s.kickoff; now = time.time()
+    assert k({"gameStartTime": "2026-12-20 11:30:00+00"}, "x") == 1797766200 and k({"events": [{"startTime": "2026-12-20T11:30:00Z"}]}, "x") == 1797766200
+    assert k({}, "cs2-a-b-2026-12-20") == 0 and k({}, "next-president") is None
+    s.u = {"a": {"kick": None}, "b": {"kick": 0}, "c": {"kick": now + 300}, "d": {"kick": now + 3600}}
+    assert [s.quiet(m, now) for m in "abcd"] == [True, False, False, True]
+    P = lambda b, a: N.Book([(b, 500)], [(a, 500)]); went = []; s._take = lambda mk, *x, **y: went.append(mk)
+    for m in s.u: s.u[m] |= {"end": now + 9e4, "vol": 900, "event": m, "title": m}; s.books[m], s.poly[m] = P(.38, .40), P(.43, .44); s.hist[m] = [(now, .435)] * 3
+    s.step(now); assert sorted(went) == ["a", "d"]
+
+
 def test_herstart_bewaart_alles(acct, tmp_path):
     acct.fill("m", {"end": 5, "title": "x"}, "yes", 10, -4, "k"); acct.fill("n", {"end": 5}, "no", 10, -4, "k"); acct.close("n", "uitslag", 0.0)
     b = N.Account("t", "t", "", tmp_path); assert b.cash == acct.cash == pytest.approx(202) and b.pos == acct.pos and len(b.rows) == 1

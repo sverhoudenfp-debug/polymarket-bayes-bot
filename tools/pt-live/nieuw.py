@@ -17,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 from collections import deque
@@ -401,6 +402,16 @@ class SlowStrategy:
         self.a, self.mk, self.http, self.spawn = acct, maker, http, spawn
         self.u, self.books, self.poly, self.hist, self.busy, self.stats = {}, {}, {}, {}, set(), {}
 
+    @staticmethod
+    def kickoff(g, event):
+        """Begintijd van de wedstrijd. None = geen wedstrijd. 0 = wel een wedstrijd (datum in de naam), begintijd onbekend."""
+        t = _ts(g.get("gameStartTime")) or next((_ts(e.get("startTime")) for e in g.get("events") or [] if e.get("startTime")), None)
+        return t or (0 if re.search(r"-20\d\d-\d\d-\d\d", str(event)) else None)
+
+    def quiet(self, mk, now):
+        """Tijdens een wedstrijd springt de koers in seconden; dat is geen langzame markt."""
+        k = self.u.get(mk, {}).get("kick"); return k is None or now < k - 600
+
     async def universe(self):
         """Alle open markten met een vaste Polymarket-koppeling, waarvan ook de uitkomsten dezelfde naam hebben."""
         found, cur = [], None
@@ -421,7 +432,7 @@ class SlowStrategy:
                     on = [o["name"] for o in sorted(x["outcomes"], key=lambda o: o["indexSet"])]
                     if not end or not now + 7200 < end < now + self.DAYS * 86400 or not (same_outcome(on[0], names[0]) and same_outcome(on[1], names[1])):
                         continue
-                    out[str(x["id"])] = {"tok": toks[0], "title": x["question"][:70], "event": x["categorySlug"], "end": end, "vol": float(g.get("volume24hr") or 0)}
+                    out[str(x["id"])] = {"tok": toks[0], "title": x["question"][:70], "event": x["categorySlug"], "end": end, "kick": self.kickoff(g, x["categorySlug"]), "vol": float(g.get("volume24hr") or 0)}
                 except (KeyError, ValueError, TypeError, AttributeError):
                     continue
             await asyncio.sleep(0.15)
@@ -486,7 +497,7 @@ class SlowStrategy:
             if v is None: self.mk.cancel(o)
             elif not o["sell"]:
                 e = f - o["price"] if o["side"] == "bid" else o["price"] - f
-                if e < self.EDGE_MAKE - 0.005 or v[2] > 0.02: self.mk.cancel(o)
+                if e < self.EDGE_MAKE - 0.005 or v[2] > 0.02 or not self.quiet(o["mk"], now): self.mk.cancel(o)
                 elif now - o["made"] > 1800: self.mk.cancel(o, bad=False)
             elif abs((up(f + self.EXIT) if o["side"] == "ask" else down(f - self.EXIT)) - o["price"]) > 0.0101: self.mk.cancel(o, bad=False)
         for mk, p in list(self.a.pos.items()):                        # verkopen wat we hebben
@@ -508,7 +519,7 @@ class SlowStrategy:
             e = (self.u.get(mk) or self.a.pos.get(mk, {})).get("event"); used[e] = used.get(e, 0) + 1
         opts = []
         for mk, x in self.u.items():
-            if mk in self.a.pos or mk in self.busy or x["end"] - now < 5400 or any(o["mk"] == mk for o in self.mk.orders if o["acct"] is self.a): continue
+            if mk in self.a.pos or mk in self.busy or x["end"] - now < 5400 or not self.quiet(mk, now) or any(o["mk"] == mk for o in self.mk.orders if o["acct"] is self.a): continue
             v = self.look(mk, now)
             if v is None or v[2] > 0.015 or v[3] < 3 or not 0.06 < v[1].mid < 0.94: continue
             e = self.entry(v[0], v[1])
