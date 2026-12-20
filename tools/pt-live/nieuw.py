@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Drie nieuwe strategieën voor predict.fun, met nepgeld. Dit programma kan geen echte orders plaatsen (geen sleutel, geen login).
+
+1 Prijs neerzetten : limietorders op BTC/ETH/BNB Up/Down, iets beter dan de eerlijke prijs. Maker: geen kosten.
+2 Polymarket-kompas: direct kopen als predict.fun na kosten duidelijk goedkoper is dan de eerlijke prijs.
+3 Langzame markten : sport, politiek e.d. die ook op Polymarket staan; goedkoper kopen dan daar, en weer verkopen.
+
+Eerlijke prijs (1 en 2): Polymarket rekent met een gemiddelde over 60 s, predict.fun met één moment. Daarom vergelijken we op
+Polymarket de marktprijs met ons model, en passen we díe afwijking toe op het model voor predict.fun.
+
+Nagebootst zoals echt (gemeten 19 dec 2026): order na ca. 0,28 s aan de beurt, orderboek 0,18 s oud. Een limietorder wordt alleen
+gevuld door echte transacties van predict.fun, en pas nadat alles wat er al op die prijs stond aan de beurt is geweest.
+Prijzen zijn overal die van de JA/Up-kant. Koop NEE voor q = verkooporder (ask) op 1-q.
+"""
+import asyncio
+import json
+import math
+import os
+import random
+import sys
+import time
+from collections import deque
+from pathlib import Path
+from statistics import NormalDist
+
+import aiohttp
+from loguru import logger
+
+from bot.models import Side
+
+API = "https://api.predict.fun/v1"
+GAMMA, CLOB = "https://gamma-api.polymarket.com", "https://clob.polymarket.com"
+OUT = Path(os.environ.get("NIEUW_OUT", "out"))
+START = 200.0
+MATCH_S, LAG_S, CANCEL_S = 0.28, 0.18, 0.30
+EPS = 1e-9
+ND = NormalDist()
+
+
+def fee(p): return 0.02 * min(p, 1 - p)
+def down(p): return math.floor(round(p * 100, 6)) / 100
+def up(p): return math.ceil(round(p * 100, 6)) / 100
+
+
+class Book:
+    """Orderboek in JA-prijzen: bids aflopend, asks oplopend."""
+    __slots__ = ("bids", "asks", "ts")
+
+    def __init__(self, bids, asks, ts=None):
+        self.bids = sorted(((float(p), float(s)) for p, s in bids if float(s) > 0), reverse=True)
+        self.asks = sorted((float(p), float(s)) for p, s in asks if float(s) > 0)
+        self.ts = ts or time.time()
+
+    @property
+    def ok(self): return bool(self.bids and self.asks and self.bids[0][0] < self.asks[0][0])
+    @property
+    def bid(self): return self.bids[0][0]
+    @property
+    def ask(self): return self.asks[0][0]
+    @property
+    def mid(self): return (self.bid + self.ask) / 2
+    def size(self, side, p): return sum(s for q, s in (self.bids if side == "bid" else self.asks) if abs(q - p) < 1e-6)
+
+
+class Account:
+    """Eigen potje van $200 per strategie. Een 'trade' is één ronde of markt, van eerste koop tot alles weg of uitbetaald is."""
+
+    def __init__(self, key, name, about, out: Path):
+        self.key, self.name, self.about = key, name, about
+        self.file, self.log = out / f"s{key}.json", out / f"s{key}.jsonl"
+        self.cash, self.pos, self.n = START, {}, {"orders": 0, "fills": 0, "misses": 0}
+        if self.file.exists():
+            d = json.loads(self.file.read_text()); self.cash, self.pos, self.n = d["cash"], d["pos"], d["n"]
+        self.rows = [json.loads(x) for x in open(self.log)] if self.log.exists() else []
+
+    def save(self):
+        t = self.file.with_suffix(".tmp"); t.write_text(json.dumps({"cash": self.cash, "pos": self.pos, "n": self.n})); t.replace(self.file)
+
+    def held(self, mk, side): return self.pos.get(mk, {}).get(side, 0.0)
+
+    def fill(self, mk, info, side, shares, cash, how):
+        """shares/cash: + is erbij, - is eraf. side: yes of no."""
+        p = self.pos.setdefault(mk, {"yes": 0.0, "no": 0.0, "flow": 0.0, "paid": 0.0, "t": time.time(), "how": [], **info})
+        p[side] = max(0.0, p[side] + shares)
+        p["flow"] += cash; self.cash += cash
+        if cash < 0:
+            p["paid"] -= cash
+        if len(p["how"]) < 12:
+            p["how"].append(how)
+        self.n["fills"] += 1
+        self.save()
+
+    def close(self, mk, reason, pay_yes=None):
+        p = self.pos.pop(mk)
+        if pay_yes is not None:
+            got = p["yes"] * pay_yes + p["no"] * (1 - pay_yes)
+            self.cash += got; p["flow"] += got
+        row = {"t": time.time(), "mk": mk, "title": p.get("title", mk), "pnl": round(p["flow"], 4), "paid": round(p["paid"], 4), "reason": reason,
+               "how": p["how"], "opened": p["t"], "pair": round(min(p["yes"], p["no"]), 2)}
+        self.rows.append(row)
+        with open(self.log, "a") as fh:
+            fh.write(json.dumps(row) + "\n")
+        self.save()
+
+    def value(self, book_of):
+        """Wat de open posities nu opbrengen bij direct verkopen, na kosten."""
+        v = 0.0
+        for mk, p in self.pos.items():
+            pair = min(p["yes"], p["no"]); v += pair
+            y, n, b = p["yes"] - pair, p["no"] - pair, book_of(mk)
+            if b and b.bids and y > EPS: v += y * (b.bid - fee(b.bid))
+            elif b and b.asks and n > EPS: v += n * (1 - b.ask - fee(1 - b.ask))
+            elif y + n > EPS: v += max(0.0, p["paid"] - pair) if not b else 0.0
+        return v
+
+    def summary(self, book_of):
+        pnl = [r["pnl"] for r in self.rows]; n, tot = len(pnl), sum(pnl)
+        sd = (sum((x - tot / n) ** 2 for x in pnl) / (n - 1)) ** 0.5 if n > 1 else 0.0
+        c, curve = 0.0, [0.0]
+        for x in pnl:
+            c += x; curve.append(round(c, 2))
+        step = max(1, len(curve) // 80)
+        opened = self.cash + self.value(book_of) - START - tot
+        return {"k": self.key, "name": self.name, "about": self.about, "n": n, "wins": sum(x > 0 for x in pnl), "pnl": round(tot, 2),
+                "staked": round(sum(r["paid"] for r in self.rows), 2), "open": len(self.pos), "open_pnl": round(opened, 2) if self.pos else 0.0,
+                **self.n, "margin": round(2 * sd * n ** 0.5, 2), "curve": curve[::step] + ([curve[-1]] if (len(curve) - 1) % step else []),
+                "last": [{q: r[q] for q in ("t", "title", "pnl", "paid", "reason")} for r in self.rows[-6:][::-1]]}
+
+
+class Maker:
+    """Limietorders met een eerlijke rij: eerst alles wat er al stond, dan wij; gevuld door echte transacties."""
+    SETTLE_MIN, SETTLE_MAX = 1.0, 3.0              # zoveel later verschijnt een transactie in de lijst
+
+    def __init__(self):
+        self.orders = []
+
+    async def place(self, acct, mk, info, side, price, shares, get_book, sell=False, speed=1.0):
+        """side 'bid': koop JA (of verkoop NEE); 'ask': koop NEE (of verkoop JA). price is de JA-prijs."""
+        o = {"acct": acct, "mk": mk, "info": info, "side": side, "price": price, "left": shares, "sell": sell,
+             "live": None, "end": None, "bad": False, "queue": 0.0, "dead": False, "made": time.time()}
+        self.orders.append(o); acct.n["orders"] += 1
+        await asyncio.sleep((MATCH_S + LAG_S) * speed)
+        b = await get_book(mk)
+        if b is None or (b.asks and side == "bid" and b.ask <= price + EPS) or (b.bids and side == "ask" and b.bid >= price - EPS):
+            o["dead"] = True; acct.n["misses"] += 1          # zou meteen kosten betalen: predict.fun weigert hem dan
+            return o
+        o["queue"], o["live"] = b.size(side, price), time.time() - LAG_S
+        return o
+
+    def cancel(self, o, bad=True):
+        """bad: we trekken terug omdat de prijs tegen ons in gaat. Dan tellen late transacties ruim mee (voorzichtig)."""
+        if o["end"] is None:
+            o["end"], o["bad"] = time.time() + CANCEL_S, bad
+
+    def active(self, acct, mk=None):
+        return [o for o in self.orders if o["acct"] is acct and not o["dead"] and o["end"] is None and (mk is None or o["mk"] == mk)]
+
+    def reserved(self, acct):
+        now = time.time()
+        return sum(o["left"] * (o["price"] if o["side"] == "bid" else 1 - o["price"]) for o in self.orders
+                   if o["acct"] is acct and not o["sell"] and not o["dead"] and (o["end"] is None or now < o["end"] + 4))
+
+    def on_trade(self, mk, side, price, amount, ex_ts):
+        for o in self.orders:
+            if o["mk"] != mk or o["side"] != side or o["dead"] or o["live"] is None or o["left"] <= EPS:
+                continue
+            first, last = ex_ts - self.SETTLE_MAX, ex_ts - self.SETTLE_MIN
+            if first < o["live"] or (o["end"] is not None and (first if o["bad"] else last) > o["end"]):
+                continue
+            through = price < o["price"] - 1e-6 if side == "bid" else price > o["price"] + 1e-6
+            if through:
+                n = o["left"]                                        # markt ging door onze prijs heen: alles gevuld
+            elif abs(price - o["price"]) < 1e-6:
+                used = min(o["queue"], amount); o["queue"] -= used
+                n = min(o["left"], amount - used)
+            else:
+                continue
+            if n > EPS:
+                self._fill(o, n)
+
+    def _fill(self, o, n):
+        yes = (o["side"] == "bid") != o["sell"]                      # koop JA of verkoop JA
+        what = "yes" if yes else "no"
+        px = o["price"] if yes else 1 - o["price"]
+        if o["sell"]:
+            n = min(n, o["acct"].held(o["mk"], what))
+            if n <= EPS:
+                o["dead"] = True; return
+        o["left"] -= n
+        sign = -1 if o["sell"] else 1
+        o["acct"].fill(o["mk"], o["info"], what, sign * n, -sign * n * px, f"{'verkoop' if o['sell'] else 'koop'} {what} {px:.2f} limiet")
+        if o["left"] <= 0.01:
+            o["dead"] = True
+
+    def sweep(self):
+        now = time.time()
+        self.orders = [o for o in self.orders if not (o["dead"] and now - o["made"] > 1) and not (o["end"] and now > o["end"] + 15)]
+
+
+async def take(acct, mk, info, side, limit, usd=None, shares=None, get_book=None, speed=1.0):
+    """Direct kopen (usd) of verkopen (shares) voor hoogstens/minstens `limit` (prijs van die kant). Alles of niets, met kosten."""
+    acct.n["orders"] += 1
+    await asyncio.sleep((MATCH_S + LAG_S + random.uniform(-0.02, 0.05)) * speed)
+    b = await get_book(mk)
+    if b is None:
+        acct.n["misses"] += 1; return False
+    sell = shares is not None
+    if side == "yes":
+        lv = b.bids if sell else b.asks
+    else:
+        lv = [(1 - p, s) for p, s in (b.asks if sell else b.bids)]
+    n = cash = 0.0
+    for p, s in lv:
+        if (p < limit - EPS) if sell else (p > limit + EPS):
+            break
+        q = min(s, shares - n) if sell else min(s, (usd - cash) / p)
+        if q <= EPS:
+            break
+        n += q * (1 if sell else 1 - fee(p) / p); cash += q * (p - fee(p) if sell else p)
+    if (n < shares * 0.999) if sell else (cash < usd * 0.999):
+        acct.n["misses"] += 1; return False
+    if sell:
+        n = min(n, acct.held(mk, side))
+    acct.fill(mk, info, side, -n if sell else n, cash if sell else -cash, f"{'verkoop' if sell else 'koop'} {side} {cash / n:.2f} direct")
+    return True
+
+
+def norm_trade(m):
+    """Transactie van predict.fun -> [(markt, kant van het boek, JA-prijs, aantal)] voor elke limietorder die gevuld werd."""
+    out, mk = [], str(m["market"]["id"])
+    for f in m.get("makers") or []:
+        p, yes, bid = int(f["price"]) / 1e18, int(f["outcome"]["indexSet"]) == 1, f["quoteType"] == "Bid"
+        out.append((mk, "bid" if bid == yes else "ask", round(p if yes else 1 - p, 4), int(f["amount"]) / 1e18))
+    return out
+
+
+class Fair:
+    """Eerlijke prijs van Up op predict.fun, met Polymarket als maat."""
+    TAU = 8.0
+
+    def __init__(self): self.s = {}
+
+    def update(self, slug, p_pred, p_poly, poly_bid, poly_ask, now):
+        if None in (p_pred, p_poly, poly_bid, poly_ask) or not 0 < poly_bid < poly_ask < 1 or poly_ask - poly_bid > 0.06:
+            return None
+        z = lambda p: ND.inv_cdf(min(0.985, max(0.015, p)))
+        off, s = z((poly_bid + poly_ask) / 2) - z(p_poly), self.s.get(slug)
+        if s is None or now - s["t"] > 10:
+            s = self.s[slug] = {"off": off, "t": now, "since": now, "hist": deque(maxlen=400)}
+        a = 1 - math.exp(-(now - s["t"]) / self.TAU); s["off"] += a * (off - s["off"]); s["t"] = now
+        f = ND.cdf(z(p_pred) + s["off"]); s["hist"].append((now, f))
+        if now - s["since"] < 8 or abs(s["off"]) > 1.2:
+            return None
+        return f
+
+    def jump(self, slug, now, secs=4.0):
+        h = [f for t, f in self.s[slug]["hist"] if now - t <= secs]
+        return max(h) - min(h) if h else 1.0
+
+    def prune(self, now):
+        for k in [k for k, v in self.s.items() if now - v["t"] > 1200]: self.s.pop(k)
+
+
+class Bucket:
+    """Zoveel verzoeken mag een echte bot ook: plaatsen en weghalen tellen mee."""
+    def __init__(self, per_min, burst): self.r, self.b, self.v, self.t = per_min / 60, burst, float(burst), time.time()
+    def take(self, n=1):
+        now = time.time(); self.v = min(self.b, self.v + (now - self.t) * self.r); self.t = now
+        if self.v < n: return False
+        self.v -= n; return True
+
+
+# ── strategie 1 ────────────────────────────────────────────────────────────
+class QuoteStrategy:
+    EDGE, EDGE_PAIR, SHARES, MAX_BUY = 0.015, 0.005, 10.0, 30.0
+
+    def __init__(self, acct, maker, get_book, spawn):
+        self.a, self.mk, self.get_book, self.spawn, self.bucket = acct, maker, get_book, spawn, Bucket(120, 12)
+
+    def want(self, b, f, yes, no):
+        """(bied-prijs JA of None, vraag-prijs JA of None). Wie al aan één kant zit, zoekt vooral de andere kant."""
+        net = yes - no
+        wide = b.ask - b.bid >= 0.0299
+        eb, ea = (self.EDGE_PAIR if net < -EPS else self.EDGE), (self.EDGE_PAIR if net > EPS else self.EDGE)
+        bid = min(down(f - eb), round(b.bid + (0.01 if wide else 0), 2))
+        ask = max(up(f + ea), round(b.ask - (0.01 if wide else 0), 2))
+        buy = net < self.SHARES - 0.5 and bid >= b.bid - 0.0101
+        sell = -net < self.SHARES - 0.5 and ask <= b.ask + 0.0101
+        return (bid if buy and 0 < bid < b.ask else None), (ask if sell and b.bid < ask < 1 else None)
+
+    def step(self, m, b, f, jump, now):
+        mk, left, gone = str(m.id), m.start_ts + m.window_s - now, now - m.start_ts
+        ours = self.mk.active(self.a, mk)
+        good = (b is not None and b.ok and f is not None and 0.12 < f < 0.88 and jump < 0.05 and abs(f - b.mid) < 0.08
+                and gone > 20 and left > (75 if m.window_s <= 300 else 150))
+        if not good:
+            for o in ours: self.mk.cancel(o)
+            return
+        yes, no = self.a.held(mk, "yes"), self.a.held(mk, "no")
+        bid, ask = self.want(b, f, yes, no)
+        full = self.a.pos.get(mk, {}).get("paid", 0.0) >= self.MAX_BUY * 0.9
+        for side, px in (("bid", bid), ("ask", ask)):
+            o = next((x for x in ours if x["side"] == side), None)
+            if full and (side == "bid") == (yes >= no):
+                px = None
+            if o:
+                worse = px is None or (px < o["price"] - EPS if side == "bid" else px > o["price"] + EPS)
+                better = px is not None and abs(px - o["price"]) > EPS and not worse and now - o["made"] > 3
+                if worse or better:
+                    self.bucket.take(); self.mk.cancel(o, bad=worse)
+                continue
+            if px is None or any(x["mk"] == mk and x["side"] == side and x["acct"] is self.a and not x["dead"] and now < (x["end"] or now + 1) + 0.2 for x in self.mk.orders):
+                continue
+            cost = self.SHARES * (px if side == "bid" else 1 - px)
+            if cost < 1 or cost > self.a.cash - self.mk.reserved(self.a) or not self.bucket.take():
+                continue
+            info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s}
+            self.spawn(self.mk.place(self.a, mk, info, side, px, self.SHARES, self.get_book))
+
+
+# ── strategie 2 ────────────────────────────────────────────────────────────
+class CompassStrategy:
+    EDGE, USD, PER_ROUND = 0.02, 5.0, 10.0
+
+    def __init__(self, acct, get_book, spawn):
+        self.a, self.get_book, self.spawn, self.busy, self.wait = acct, get_book, spawn, set(), {}
+
+    def step(self, m, b, f, poly_mid, now):
+        mk, left, gone = str(m.id), m.start_ts + m.window_s - now, now - m.start_ts
+        if b is None or not b.ok or f is None or poly_mid is None or mk in self.busy or self.wait.get(mk, 0) > now or left < 8:
+            return
+        for side, px, sz, bidpx, fs, ps in (("yes", b.ask, b.asks[0][1], b.bid, f, poly_mid), ("no", 1 - b.bid, b.bids[0][1], 1 - b.ask, 1 - f, 1 - poly_mid)):
+            have = self.a.held(mk, side)
+            if have > 0.01:
+                if bidpx - fee(bidpx) >= fs + 0.005:                  # nu meer waard dan wachten op de uitslag
+                    return self._go(mk, m, side, bidpx - 0.005, shares=have)
+                continue
+            worth = min(fs, ps)                                       # beide maten moeten het goedkoop vinden
+            if (left > 75 and gone > 12 and 0.05 < px < 0.95 and worth - px - fee(px) >= self.EDGE and fs - px < 0.15 and px * sz >= self.USD
+                    and self.a.pos.get(mk, {}).get("paid", 0) + self.USD <= self.PER_ROUND and self.a.cash > self.USD):
+                return self._go(mk, m, side, min(px + 0.01, worth - fee(px) - 0.01), usd=self.USD)
+
+    def _go(self, mk, m, side, limit, **kw):
+        self.busy.add(mk)
+        info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s}
+
+        async def run():
+            try:
+                ok = await take(self.a, mk, info, side, limit, get_book=self.get_book, **kw)
+                self.wait[mk] = time.time() + (2.5 if ok else 3.0)    # bevestiging op de blockchain
+            finally:
+                self.busy.discard(mk)
+        self.spawn(run())
+
+
+# ── strategie 3 ────────────────────────────────────────────────────────────
+def same_outcome(a, b):
+    a, b = a.strip().lower(), b.strip().lower()
+    return a == b or (len(b) > 2 and (a.startswith(b + " ") or b.startswith(a + " ")))
+
+
+class SlowStrategy:
+    EDGE_MAKE, EDGE_TAKE, EXIT, USD, MAX_ORDERS, MAX_POS, PER_EVENT, DAYS = 0.015, 0.02, 0.01, 8.0, 14, 16, 2, 30
+
+    def __init__(self, acct, maker, http, spawn):
+        self.a, self.mk, self.http, self.spawn = acct, maker, http, spawn
+        self.u, self.books, self.poly, self.hist, self.busy, self.stats = {}, {}, {}, {}, set(), {}
+
+    async def universe(self):
+        """Alle open markten met een vaste Polymarket-koppeling, waarvan ook de uitkomsten dezelfde naam hebben."""
+        found, cur = [], None
+        for _ in range(90):
+            r = await self.http.pred("/markets", first=100, status="OPEN", **({"after": cur} if cur else {}))
+            found += [x for x in r["data"] if len(x.get("polymarketConditionIds") or []) == 1 and "UP_DOWN" not in str(x.get("marketVariant"))
+                      and x["tradingStatus"] == "OPEN" and len(x["outcomes"]) == 2 and x["feeRateBps"] == 200]
+            cur = r.get("cursor")
+            if not cur or not r["data"]: break
+            await asyncio.sleep(0.8)
+        out, now = {}, time.time()
+        for i in range(0, len(found), 50):
+            part = {x["polymarketConditionIds"][0]: x for x in found[i:i + 50]}
+            for g in await self.http.get(GAMMA + "/markets", [("limit", "100")] + [("condition_ids", c) for c in part]):
+                x = part.get(g["conditionId"])
+                try:
+                    names, toks, end = json.loads(g["outcomes"]), json.loads(g["clobTokenIds"]), _ts(g.get("endDate"))
+                    on = [o["name"] for o in sorted(x["outcomes"], key=lambda o: o["indexSet"])]
+                    if not end or not now + 7200 < end < now + self.DAYS * 86400 or not (same_outcome(on[0], names[0]) and same_outcome(on[1], names[1])):
+                        continue
+                    out[str(x["id"])] = {"tok": toks[0], "title": x["question"][:70], "event": x["categorySlug"], "end": end, "vol": float(g.get("volume24hr") or 0)}
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    continue
+            await asyncio.sleep(0.15)
+        for mk in self.a.pos:
+            if mk in self.u and mk not in out: out[mk] = self.u[mk]
+        self.u = out
+        logger.warning(f"langzame markten: {len(found)} gekoppeld, {len(out)} bruikbaar")
+
+    async def refresh(self, ids):
+        ids = [i for i in ids if i in self.u]
+        for i in range(0, len(ids), 100):
+            for b in (await self.http.pred("/markets/orderbooks", ids=",".join(ids[i:i + 100])))["data"]:
+                self.books[str(b["marketId"])] = Book(b["bids"], b["asks"])
+            if len(ids) > 100: await asyncio.sleep(0.4)
+        toks = {self.u[i]["tok"]: i for i in ids}
+        lst = list(toks)
+        for i in range(0, len(lst), 250):
+            for b in await self.http.post(CLOB + "/books", [{"token_id": t} for t in lst[i:i + 250]]):
+                mk = toks.get(str(b.get("asset_id")))
+                if mk:
+                    p = Book([(x["price"], x["size"]) for x in b.get("bids", [])], [(x["price"], x["size"]) for x in b.get("asks", [])])
+                    self.poly[mk] = p
+                    if p.ok: self.hist.setdefault(mk, deque(maxlen=120)).append((p.ts, p.mid))
+
+    async def fresh(self, mk):
+        """Het orderboek op het moment dat de order aan de beurt is."""
+        try:
+            r = await self.http.pred(f"/markets/{mk}/orderbook"); d = r["data"]
+            self.books[mk] = Book(d["bids"], d["asks"])
+            return self.books[mk]
+        except Exception:
+            return None
+
+    def look(self, mk, now):
+        b, p = self.books.get(mk), self.poly.get(mk)
+        if not b or not p or not b.ok or not p.ok or now - b.ts > 90 or now - p.ts > 90 or p.ask - p.bid > 0.0301:
+            return None
+        h = [x for t, x in self.hist.get(mk, ()) if now - t < 420]
+        return b, p, (max(h) - min(h) if h else 1.0), len(h)
+
+    def entry(self, b, p):
+        """(soort, kant, prijs, voordeel). Direct kopen als het zó goedkoop is dat Polymarket er meer voor biedt; anders een limietorder."""
+        f = p.mid
+        best = max(((min(f, p.bid + 0.005) - b.ask - fee(b.ask), "yes", b.ask, b.asks[0][1]), (min(1 - f, 1 - p.ask + 0.005) - (1 - b.bid) - fee(1 - b.bid), "no", 1 - b.bid, b.bids[0][1])))
+        if best[0] >= self.EDGE_TAKE and best[2] * best[3] >= self.USD and 0.04 < best[2] < 0.96:
+            return "take", best[1], best[2], best[0]
+        wide = b.ask - b.bid >= 0.0299
+        bid, ask = round(b.bid + (0.01 if wide else 0), 2), round(b.ask - (0.01 if wide else 0), 2)
+        opts = [(f - bid, "bid", bid)] if bid < b.ask - EPS else []
+        if ask > b.bid + EPS: opts.append((ask - f, "ask", ask))
+        if not opts: return None
+        e, side, px = max(opts)
+        return ("make", side, px, e) if e >= self.EDGE_MAKE else None
+
+    def info(self, mk): x = self.u[mk]; return {"title": x["title"], "end": x["end"], "event": x["event"]}
+
+    def step(self, now):
+        mine = self.mk.active(self.a)
+        for o in mine:                                                # bestaande orders nalopen
+            v = self.look(o["mk"], now)
+            f = v[1].mid if v else None
+            if v is None: self.mk.cancel(o)
+            elif not o["sell"]:
+                e = f - o["price"] if o["side"] == "bid" else o["price"] - f
+                if e < self.EDGE_MAKE - 0.005 or v[2] > 0.02: self.mk.cancel(o)
+                elif now - o["made"] > 1800: self.mk.cancel(o, bad=False)
+            elif abs((up(f + self.EXIT) if o["side"] == "ask" else down(f - self.EXIT)) - o["price"]) > 0.0101: self.mk.cancel(o, bad=False)
+        for mk, p in list(self.a.pos.items()):                        # verkopen wat we hebben
+            v = self.look(mk, now)
+            if mk in self.busy or v is None: continue
+            b, q, _, _ = v
+            for side in ("yes", "no"):
+                n = p[side]
+                if n < 0.5: continue
+                got, worth = (b.bid, q.mid) if side == "yes" else (1 - b.ask, 1 - q.mid)
+                if got - fee(got) >= worth: self._take(mk, side, got - 0.005, shares=n); break
+                if not any(o["sell"] for o in self.mk.active(self.a, mk)):
+                    s, px = ("ask", max(up(q.mid + self.EXIT), round(b.bid + 0.01, 2))) if side == "yes" else ("bid", min(down(q.mid - self.EXIT), round(b.ask - 0.01, 2)))
+                    if 0 < px < 1: self.spawn(self.mk.place(self.a, mk, self.info(mk), s, px, n, self.fresh, sell=True))
+                break
+        buys = [o for o in self.mk.active(self.a) if not o["sell"]]
+        used = {}
+        for mk in {o["mk"] for o in buys} | set(self.a.pos):
+            e = (self.u.get(mk) or self.a.pos.get(mk, {})).get("event"); used[e] = used.get(e, 0) + 1
+        opts = []
+        for mk, x in self.u.items():
+            if mk in self.a.pos or mk in self.busy or x["end"] - now < 5400 or any(o["mk"] == mk for o in self.mk.orders if o["acct"] is self.a): continue
+            v = self.look(mk, now)
+            if v is None or v[2] > 0.015 or v[3] < 3 or not 0.06 < v[1].mid < 0.94: continue
+            e = self.entry(v[0], v[1])
+            if e and (e[0] == "take" or x["vol"] >= 500): opts.append((e[0] == "take", e[3] * math.log10(10 + x["vol"]), mk, e))
+        self.stats = {"bekeken": len(self.u), "kansen": len(opts)}
+        for _, _, mk, (kind, side, px, e) in sorted(opts, reverse=True):
+            ev = self.u[mk]["event"]
+            if used.get(ev, 0) >= self.PER_EVENT or len(self.a.pos) >= self.MAX_POS or self.a.cash - self.mk.reserved(self.a) < self.USD: continue
+            if kind == "take": self._take(mk, side, px + 0.001, usd=self.USD)
+            elif len(buys) < self.MAX_ORDERS:
+                buys.append(1); self.spawn(self.mk.place(self.a, mk, self.info(mk), side, px, self.USD / (px if side == "bid" else 1 - px), self.fresh))
+            else: continue
+            used[ev] = used.get(ev, 0) + 1
+
+    def _take(self, mk, side, limit, **kw):
+        self.busy.add(mk)
+        for o in self.mk.active(self.a, mk): self.mk.cancel(o, bad=False)
+
+        async def run():
+            try:
+                await take(self.a, mk, self.info(mk) if mk in self.u else {}, side, limit, get_book=self.fresh, **kw)
+                await asyncio.sleep(60 if self.a.n["misses"] else 5)
+            finally:
+                self.busy.discard(mk)
+        self.spawn(run())
+
+    async def results(self):
+        for mk, p in list(self.a.pos.items()):
+            if p["yes"] < 0.02 and p["no"] < 0.02 and not any(o["mk"] == mk and not o["sell"] for o in self.mk.orders):
+                self.a.close(mk, "verkocht"); continue
+            if time.time() < p["end"] - 3600 and time.time() - p.get("chk", 0) < 3600 or time.time() - p.get("chk", 0) < 240: continue
+            p["chk"] = time.time()
+            d = (await self.http.pred(f"/markets/{mk}"))["data"]
+            st = {o["indexSet"]: str(o.get("status") or "").upper() for o in d["outcomes"]}
+            if "WON" in st.values(): self.a.close(mk, "uitslag", 1.0 if st.get(1) == "WON" else 0.0)
+            elif str(d.get("status")).upper() == "RESOLVED" and d.get("resolution"): 
+                i = (d["resolution"] or {}).get("indexSet"); self.a.close(mk, "uitslag", 1.0 if i == 1 else 0.0 if i == 2 else 0.5)
+
+
+def _ts(s):
+    from datetime import datetime
+    return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() if s else None
+
+
+class Http:
+    def __init__(self, key): self.key, self.s, self.calls = key, None, deque(maxlen=400)
+    async def _do(self, method, url, **kw):
+        if self.s is None: self.s = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers={"user-agent": "Mozilla/5.0"})
+        for i in range(3):
+            async with self.s.request(method, url, **kw) as r:
+                if r.status == 429: await asyncio.sleep(5 * (i + 1)); continue
+                r.raise_for_status(); return await r.json()
+        raise RuntimeError("429")
+    async def pred(self, path, **q):
+        self.calls.append(time.time())
+        return await self._do("GET", API + path, params={k: str(v) for k, v in q.items()}, headers={"x-api-key": self.key})
+    async def get(self, url, params): return await self._do("GET", url, params=params)
+    async def post(self, url, body): return await self._do("POST", url, json=body)
+
+
+async def main():
+    from config import Config
+    from eth_account import Account as Key
+    from predict_sdk import ChainId, OrderBuilder
+    from bot.pf_live import Chain
+    from bot.pfvenue import PfUpDownFeed
+    from bot.updown import UpDownFeed
+    from lab import Payouts
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    logger.remove(); logger.add(str(OUT / "nieuw.log"), level="WARNING", rotation="5 MB", retention=2)
+    cfg = Config(bot_mode="paper", fast_journal=False)
+    key = Key.create()                                                # weggooisleutel, alleen om uitslagen te lezen
+    chain = Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
+    pay, http = Payouts(chain.payout), Http(cfg.predict_api_key)
+    pf, pm, maker, fair = PfUpDownFeed(cfg), UpDownFeed(cfg), Maker(), Fair()
+    a1 = Account("1", "Zelf een prijs neerzetten", "Zet orders klaar op BTC, ETH en BNB en wacht tot iemand ze neemt. Betaalt geen kosten.", OUT)
+    a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
+    a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
+    tasks, live, polymid = set(), {}, {}
+
+    def spawn(c):
+        t = asyncio.create_task(c); tasks.add(t)
+        def end(t):
+            tasks.discard(t)
+            if not t.cancelled() and t.exception(): logger.error(f"{type(t.exception()).__name__}: {t.exception()}")
+        t.add_done_callback(end)
+
+    def ub(mk):
+        m = live.get(mk); o = pf.orderbook(m, Side.YES) if m else None
+        return Book(o["bids"], o["asks"], o["ts"]) if o and time.time() < m.start_ts + m.window_s else None
+    async def ubook(mk): return ub(mk)
+    s1, s2, s3 = QuoteStrategy(a1, maker, ubook, spawn), CompassStrategy(a2, ubook, spawn), SlowStrategy(a3, maker, http, spawn)
+
+    async def forever(fn, every):
+        while True:
+            try: await fn()
+            except asyncio.CancelledError: raise
+            except Exception as ex: logger.warning(f"{fn.__name__}: {type(ex).__name__}: {str(ex)[:120]}")
+            await asyncio.sleep(every)
+
+    seen, since = {}, [int(time.time() * 1000) - 5000]
+    async def trades():
+        cur, top = None, since[0]
+        for _ in range(5):
+            r = await http.pred("/orders/matches", first=150, executedAfter=since[0] - 6000, **({"after": cur} if cur else {}))
+            for m in r["data"]:
+                k = (m["transactionHash"], m["taker"]["hash"], m["amountFilled"], m["priceExecuted"])
+                if k in seen: continue
+                ex = _ts(m["executedAt"]); seen[k] = ex; top = max(top, int(ex * 1000))
+                for t in norm_trade(m): maker.on_trade(*t, ex)
+            cur = r.get("cursor")
+            if not cur or len(r["data"]) < 150: break
+        since[0] = top
+        for k in [k for k, t in seen.items() if t < time.time() - 120]: seen.pop(k)
+        maker.sweep()
+
+    async def settle():
+        for a in (a1, a2):
+            for mk, p in list(a.pos.items()):
+                if time.time() > p["end"] + 12:
+                    hit = await pay(p["cond"])
+                    if hit: a.close(mk, "uitslag", hit[0] / hit[2])
+        await s3.results()
+        for mk in [k for k, m in live.items() if time.time() > m.start_ts + m.window_s + 900]: live.pop(mk)
+        fair.prune(time.time())
+
+    async def slow_all(): await s3.refresh(list(s3.u)); s3.step(time.time())
+    async def slow_mine():
+        ids = {o["mk"] for o in maker.orders if o["acct"] is a3} | set(a3.pos)
+        if ids: await s3.refresh(sorted(ids)); s3.step(time.time())
+    async def universe(): await s3.universe()
+
+    started = OUT / "started"
+    if not started.exists(): started.write_text(str(time.time()))
+    probe = {}
+    async def report():
+        bk = lambda mk: ub(mk) or s3.books.get(mk)
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3)],
+               "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
+        t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
+
+    await pf.snapshot(); await pm.snapshot()
+    for fn, ev in ((trades, 4), (settle, 3), (universe, 3600), (slow_all, 60), (slow_mine, 10), (report, 15)): spawn(forever(fn, ev))
+    try:
+        while True:
+            await pf.wait_update(0.25); t0 = time.monotonic(); now = time.time()
+            A = {m.slug.removeprefix("pf-"): m for m in await pf.snapshot()}
+            B = {m.slug: m for m in await pm.snapshot()}
+            for slug, m in A.items():
+                if not pf._poly.up_is_yes.get(str(m.id), True): continue
+                live[str(m.id)] = m; q = B.get(slug); b = ub(str(m.id))
+                f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now) if q and m.ref_kind == q.ref_kind == "chainlink" else None
+                mid = (q.yes_bid + q.yes_price) / 2 if f is not None else None
+                try:
+                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now)
+                except Exception as ex: logger.exception(f"stap: {ex}")
+                if f is not None and b and b.ok and now - probe.get(slug, 0) > 10:
+                    probe[slug] = now
+                    with open(OUT / "meting.jsonl", "a") as fh:
+                        fh.write(json.dumps([round(now, 1), slug, m.condition_id, round(m.start_ts + m.window_s - now), round(f, 4), b.bid, b.ask, q.yes_bid, q.yes_price, round(m.p_model_yes, 4), round(q.p_model_yes, 4)]) + "\n")
+            if len(probe) > 400: probe.clear()
+            await asyncio.sleep(max(0.0, 0.06 - (time.monotonic() - t0)))
+    finally:
+        for t in list(tasks): t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for a in (a1, a2, a3): a.save()
+        await pf.close(); await pm.close()
+        if http.s: await http.s.close()
+
+
+if __name__ == "__main__":
+    try: asyncio.run(main())
+    except KeyboardInterrupt: sys.exit(0)

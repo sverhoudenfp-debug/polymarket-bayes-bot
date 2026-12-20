@@ -1,0 +1,124 @@
+import asyncio
+import time
+from types import SimpleNamespace as NS
+
+import pytest
+
+import nieuw as N
+
+
+def go(c): return asyncio.run(asyncio.wait_for(c, 10))
+
+
+@pytest.fixture
+def acct(tmp_path): return N.Account("t", "t", "", tmp_path)
+
+
+def getter(box):
+    async def g(mk): return box[0]
+    return g
+
+
+def test_direct_kopen_en_verkopen_met_kosten(acct):
+    box = [N.Book([(.49, 100)], [(.50, 4), (.51, 100)])]
+    assert go(N.take(acct, "m", {}, "yes", .51, usd=5, get_book=getter(box), speed=0))
+    assert acct.cash == pytest.approx(195) and acct.held("m", "yes") == pytest.approx(4 * .98 + 3 / .51 * (1 - .0098 / .51))
+    n = acct.held("m", "yes")
+    assert go(N.take(acct, "m", {}, "yes", .48, shares=n, get_book=getter(box), speed=0))
+    assert acct.cash == pytest.approx(195 + n * (.49 - .0098)) and acct.held("m", "yes") < 1e-9
+    assert not go(N.take(acct, "m", {}, "yes", .50, usd=5, get_book=getter(box), speed=0)) and acct.n["misses"] == 1     # te weinig voor die prijs
+    assert go(N.take(acct, "m", {}, "no", .51, usd=5, get_book=getter(box), speed=0))                                     # NEE = 1 - bod op JA
+    assert acct.held("m", "no") == pytest.approx(5 / .51 * (1 - .0098 / .51))
+
+
+def order(mk, acct, side="bid", price=.48, n=10, box=None, sell=False):
+    return go(mk.place(acct, "m", {"end": 0}, side, price, n, getter(box or [N.Book([(.48, 50)], [(.50, 50)])]), sell=sell, speed=0))
+
+
+def test_rij_gaat_voor_en_pas_daarna_wij(acct):
+    mk = N.Maker(); o = order(mk, acct); t = time.time() + 4
+    mk.on_trade("m", "bid", .48, 30, t); assert acct.held("m", "yes") == 0 and o["queue"] == 20
+    mk.on_trade("m", "bid", .48, 24, t); assert acct.held("m", "yes") == pytest.approx(4)
+    mk.on_trade("m", "ask", .50, 99, t); mk.on_trade("m", "bid", .49, 99, t); assert acct.held("m", "yes") == pytest.approx(4)
+    mk.on_trade("m", "bid", .47, 1, t); assert acct.held("m", "yes") == pytest.approx(10)                                # erdoorheen: alles
+    assert acct.cash == pytest.approx(200 - 4.8)
+
+
+def test_ask_is_nee_kopen_en_paar_is_altijd_een_dollar(acct):
+    mk = N.Maker(); t = time.time() + 4
+    order(mk, acct); order(mk, acct, "ask", .50)
+    mk.on_trade("m", "bid", .40, 1, t); mk.on_trade("m", "ask", .60, 1, t)
+    assert acct.held("m", "yes") == acct.held("m", "no") == 10 and acct.cash == pytest.approx(200 - 4.8 - 5)
+    acct.close("m", "uitslag", 0.0); assert acct.rows[0]["pnl"] == pytest.approx(.2) and acct.cash == pytest.approx(200.2)
+
+
+def test_weghalen_te_laat_telt_nog_mee_maar_niet_eeuwig(acct):
+    mk = N.Maker(); o = order(mk, acct); mk.cancel(o, bad=True); e = o["end"]
+    mk.on_trade("m", "bid", .40, 1, e + 3.5); assert acct.held("m", "yes") == 0
+    mk.on_trade("m", "bid", .40, 1, o["live"] + 2.9); assert acct.held("m", "yes") == 0                                   # kan van voor onze order zijn
+    o["live"] -= 5; mk.on_trade("m", "bid", .40, 1, e + 2.5); assert acct.held("m", "yes") == 10
+
+
+def test_order_die_meteen_kosten_zou_betalen_wordt_geweigerd(acct):
+    o = order(N.Maker(), acct, price=.50); assert o["dead"] and acct.n["misses"] == 1
+
+
+def test_verkopen_via_limiet_nooit_meer_dan_we_hebben(acct):
+    acct.fill("m", {"end": 0}, "yes", 6, -3, "x"); mk = N.Maker(); o = order(mk, acct, "ask", .55, 10, sell=True)
+    mk.on_trade("m", "ask", .60, 99, time.time() + 4); assert acct.held("m", "yes") == 0 and acct.cash == pytest.approx(200 - 3 + 6 * .55)
+
+
+def test_transactie_lezen():
+    f = lambda q, i, p, n: {"quoteType": q, "outcome": {"indexSet": i}, "price": str(int(p * 1e18)), "amount": str(int(n * 1e18))}
+    r = N.norm_trade({"market": {"id": 7}, "makers": [f("Bid", 2, .91, 5), f("Bid", 1, .17, 3), f("Ask", 1, .2, 1), f("Ask", 2, .8, 2)]})
+    assert r == [("7", "ask", .09, 5), ("7", "bid", .17, 3), ("7", "ask", .2, 1), ("7", "bid", .2, 2)]
+
+
+def test_eerlijke_prijs_volgt_polymarket_niet_ons_model():
+    f = N.Fair(); t = 1000.0
+    for i in range(400): r = f.update("s", .50, .40, .24, .26, t + i * .1)       # model 40%, markt 25%: model is te hoog
+    assert r == pytest.approx(N.ND.cdf(N.ND.inv_cdf(.5) + N.ND.inv_cdf(.25) - N.ND.inv_cdf(.4)), abs=.005)
+    assert f.update("s", .60, .50, .24, .26, t + 40) > r + .05                   # koers springt: wij schuiven meteen mee
+    assert f.update("s", .6, .5, .2, .4, t + 41) is None and N.Fair().update("n", .5, .5, .49, .51, 1) is None
+
+
+def mkt(now, w=300, gone=100): return NS(id="1", asset="BTC", window_s=w, start_ts=now - gone, condition_id="c", slug="s")
+
+
+def test_strategie1_zet_beide_kanten_met_voordeel_en_stopt_bij_sprong(acct):
+    now = time.time(); made = []
+    mk = N.Maker(); s = N.QuoteStrategy(acct, mk, None, lambda c: (made.append((c.cr_frame.f_locals["side"], c.cr_frame.f_locals["price"])), c.close()))
+    b = N.Book([(.47, 50)], [(.53, 50)])
+    s.step(mkt(now), b, .50, 0, now); assert made == [("bid", .48), ("ask", .52)]
+    made.clear(); s.step(mkt(now), N.Book([(.49, 50)], [(.50, 50)]), .495, 0, now); assert made == [("bid", .48), ("ask", .51)]
+    made.clear(); s.step(mkt(now), b, .50, .06, now); s.step(mkt(now, gone=240), b, .50, 0, now); s.step(mkt(now), b, None, 0, now); assert not made
+    acct.fill("1", {"end": 0}, "yes", 10, -4.8, "x"); made.clear(); s.step(mkt(now), b, .50, 0, now); assert made == [("ask", .52)]
+
+
+def test_strategie2_koopt_alleen_echt_voordeel(acct):
+    now = time.time(); went = []
+    s = N.CompassStrategy(acct, None, lambda c: c.close()); s._go = lambda mk, m, side, lim, **k: went.append((side, round(lim, 3), k))
+    b = N.Book([(.39, 50)], [(.40, 50)])
+    s.step(mkt(now), b, .42, .45, now); s.step(mkt(now), b, .45, .42, now); assert not went             # na kosten te weinig
+    s.step(mkt(now), b, .45, .44, now); assert went[0][0] == "yes" and went[0][1] <= .41
+    went.clear(); s.step(mkt(now), N.Book([(.60, 50)], [(.61, 50)]), .55, .55, now); assert went[0][0] == "no"
+    went.clear(); s.step(mkt(now, gone=240), b, .50, .50, now); assert not went
+
+
+def test_strategie3_kiest_en_koppelt_goed(acct):
+    s = N.SlowStrategy(acct, N.Maker(), None, None); P = lambda b, a: N.Book([(b, 500)], [(a, 500)])
+    assert s.entry(P(.38, .40), P(.43, .44))[:2] == ("take", "yes") and s.entry(P(.50, .52), P(.45, .46))[:2] == ("take", "no")
+    k = s.entry(P(.40, .46), P(.43, .44)); assert k[0] == "make" and k[1:3] == ("bid", .41)
+    assert s.entry(P(.43, .44), P(.43, .44)) is None
+    assert N.same_outcome("Over 9.5", "Over") and N.same_outcome("Yes", "yes") and not N.same_outcome("Lakers", "Yes") and not N.same_outcome("No", "Norway")
+
+
+def test_herstart_bewaart_alles(acct, tmp_path):
+    acct.fill("m", {"end": 5, "title": "x"}, "yes", 10, -4, "k"); acct.fill("n", {"end": 5}, "no", 10, -4, "k"); acct.close("n", "uitslag", 0.0)
+    b = N.Account("t", "t", "", tmp_path); assert b.cash == acct.cash == pytest.approx(202) and b.pos == acct.pos and len(b.rows) == 1
+    v = b.summary(lambda mk: N.Book([(.5, 9)], [(.6, 9)])); assert v["pnl"] == 6 and v["open_pnl"] == pytest.approx(10 * .49 - 4, abs=.01)
+
+
+def test_kan_niet_echt_handelen():
+    src = open(N.__file__).read()
+    for w in ("submit_order", "/auth", "build_live_executor", ".secrets", "PredictAuth", "jwt"): assert w not in src

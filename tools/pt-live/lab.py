@@ -187,6 +187,7 @@ class Variant:
         self.stats = BotStats(current_capital=self.cfg.initial_capital)
         self.pending, self.fail_until, self.bg = {}, {}, set()
         self.tries = self.misses = 0
+        self.why = {}                                  # waarom een koop niet doorging
 
     async def _nothing(self): pass
 
@@ -250,6 +251,7 @@ class Variant:
                 self.rec("open", r.position)
             else:
                 self.misses += 1
+                w = str(r.error)[:70]; self.why[w] = self.why.get(w, 0) + 1
                 self.traded.discard(opp.market.id)
                 self.fail_until[opp.market.id] = time.time() + FAIL_COOLDOWN_S
         finally:
@@ -300,7 +302,7 @@ class Variant:
         step = max(1, len(curve) // 60)
         return {"k": self.key, "name": self.name, "n": n, "wins": sum(x > 0 for x in pnl), "pnl": round(tot, 2),
                 "staked": round(sum(r["cost"] for r in rows), 2), "open": len(self.pm.open_positions()), "tries": self.tries, "misses": self.misses,
-                "margin": round(2 * sd * n ** 0.5, 2), "curve": curve[::step] + ([curve[-1]] if (len(curve) - 1) % step else [])}
+                "why": self.why, "margin": round(2 * sd * n ** 0.5, 2), "curve": curve[::step] + ([curve[-1]] if (len(curve) - 1) % step else [])}
 
     async def close(self):
         for t in list(self.bg) + list(self.x._tasks):

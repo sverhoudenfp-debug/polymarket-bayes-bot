@@ -5,12 +5,12 @@ import Link from "next/link";
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type B3, B3Mark, type B3Row, Feed, Hero, Insights, Kpis, Live, useNow } from "../Bot3";
 import { Analysis, SectionNav, type Tr } from "../Stats";
-import Lab, { type LabDoc } from "./Lab";
+import Nieuw, { type LabDoc } from "./Nieuw";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const STORE = "bot3-live-code";
-const NAV: [string, string][] = [["lv-status", "Status"], ["lv-lab", "Versies"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
+const NAV: [string, string][] = [["lv-status", "Status"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
 
 type Now = {
   t: number; rev: string; running: boolean; stop: boolean; bot_t?: number | null; started?: number | null; usdt?: number | null; bnb?: number | null;
@@ -135,7 +135,7 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
         </section>
       )}
 
-      {lab ? <Lab d={lab} now={now} /> : null}
+      {lab ? <Nieuw d={lab} now={now} /> : null}
 
       {b && started ? (
         <>

@@ -1,0 +1,25 @@
+[Unit]
+Description=Drie nieuwe strategieen testen met nepgeld
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/opt/predictfun-live/nieuw
+Environment=NIEUW_OUT=/opt/predictfun-live/nieuw/out
+ExecStart=/opt/predictfun-live/bot3-work/.venv/bin/python nieuw.py
+StandardOutput=null
+StandardError=journal
+Restart=always
+RestartSec=15
+KillSignal=SIGINT
+TimeoutStopSec=30
+Nice=10
+MemoryMax=600M
+CPUQuota=70%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/predictfun-live/nieuw
+InaccessiblePaths=/opt/predictfun-live/bot3-work/.secrets /opt/predictfun-live/bot3-work/.env /opt/predictfun-live/bot3-work/.state
+[Install]
+WantedBy=multi-user.target
