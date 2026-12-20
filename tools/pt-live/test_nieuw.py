@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from types import SimpleNamespace as NS
 
@@ -145,6 +146,57 @@ def test_strategie3_blijft_weg_bij_wedstrijden_die_bezig_zijn(acct):
     P = lambda b, a: N.Book([(b, 500)], [(a, 500)]); went = []; s._take = lambda mk, *x, **y: went.append(mk)
     for m in s.u: s.u[m] |= {"end": now + 9e4, "vol": 900, "event": m, "title": m}; s.books[m], s.poly[m] = P(.38, .40), P(.43, .44); s.hist[m] = [(now, .435)] * 3
     s.step(now); assert sorted(went) == ["a", "d"]
+
+
+class PairKit:
+    def __init__(self, acct, book, up=(.50, 99), dn=(.45, 99)):
+        self.now = time.time(); self.book = book; self.jobs = []
+        self.q = NS(yes_price=up[0], yes_ask_size=up[1], no_price=dn[0], no_ask_size=dn[1], ref_kind="chainlink", ref_price=100.05)
+        self.m = NS(id="7", asset="BTC", window_s=300, start_ts=self.now - 100, condition_id="c", ref_kind="chainlink", ref_price=100.0)
+        async def gb(mk): return self.book
+        self.s = N.PairStrategy(acct, None, gb, lambda slug: self.q, self.jobs.append); self.s.base["BTC"] = (0.0, self.now)
+        self.s.POLY_S, self.s.RETRY_S = .01, .05
+    def go(self):
+        self.s.step("r", self.m, self.q, self.book, self.now); j, self.jobs[:] = list(self.jobs), []
+        for c in j: asyncio.run(c)
+        return len(j)
+
+
+def settle_pair(k, y, z):
+    async def pay(c): return (y, 1 - y, 1)
+    async def get(u, p): return [{"markets": [{"closed": True, "outcomePrices": json.dumps([str(z), str(1 - z)])}]}]
+    k.s.http = NS(get=get)
+    for p in k.s.a.pos.values(): p["end"] = 0
+    asyncio.run(k.s.results(pay)); return k.s.a.rows[-1]
+
+
+def test_strategie4_koopt_paar_alleen_met_gunstige_startprijs(acct):
+    b = N.Book([(.48, 99)], [(.50, 99)]); k = PairKit(acct, b)
+    k.q.ref_price = 99.95; assert k.go() == 0                         # lat ligt verkeerd om: Up 0,50 + Down 0,45 lijkt gratis geld, maar is het niet
+    k.q.ref_price = 100.005; assert k.go() == 0                       # te klein verschil
+    k.q.ref_price = 100.05; k.s.base["BTC"] = (0.0, k.now - 2000); assert k.go() == 0      # afwijking verouderd
+    k.s.base["BTC"] = (0.0, k.now); k.q.ref_kind = "berekend"; k.q.ref_price = 100.015; assert k.go() == 0
+    k.q.ref_kind, k.q.ref_price = "chainlink", 100.05; assert k.go() == 1
+    p = acct.pos["r"]; assert (p["yes"], p["no"], p["up"]) == (10, 10, True)
+    c = 10 * .5 / (1 - .01 / .5) + 10 * .45 / (1 - .05 * .45 * .55 / .45)
+    assert p["paid"] == pytest.approx(c) and acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash) == pytest.approx(200 - c)
+    r = settle_pair(k, 1, 1); assert r["reason"] == "uitslag" and r["pnl"] == pytest.approx(10 - c, abs=1e-3) and 0.2 < r["pnl"] < 0.3
+    assert acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash)
+
+
+def test_strategie4_andere_uitslag_en_andere_kant(acct):
+    k = PairKit(acct, N.Book([(.52, 99)], [(.54, 99)]), up=(.45, 99)); k.q.ref_price = 99.95
+    assert k.go() == 1 and acct.pos["r"]["up"] is False
+    r = settle_pair(k, 1, 0); assert r["reason"] == "beide verloren" and r["pnl"] == pytest.approx(-r["paid"], abs=1e-3)
+    k.s.wait.clear(); k.s.chk.clear(); assert k.go() == 1; r = settle_pair(k, 0, 1); assert r["reason"] == "beide gewonnen" and r["pnl"] == pytest.approx(20 - r["paid"], abs=1e-3)
+
+
+def test_strategie4_tweede_koop_mislukt_verkoopt_terug(acct):
+    k = PairKit(acct, N.Book([(.48, 99)], [(.50, 99)]))
+    k.s.step("r", k.m, k.q, k.book, k.now); k.q.no_price = .60; asyncio.run(k.jobs[0])
+    p = acct.pos["r"]; assert p["yes"] == p["no"] == 0 and -0.6 < p["flow"] < -0.2
+    k.s.wait.clear(); k.q.no_price = .45; k.jobs.clear(); assert k.go() == 0
+    assert settle_pair(k, 1, 1)["pnl"] < 0 and acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash)
 
 
 def test_herstart_bewaart_alles(acct, tmp_path):

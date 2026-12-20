@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Drie nieuwe strategieën voor predict.fun, met nepgeld. Dit programma kan geen echte orders plaatsen (geen sleutel, geen login).
+"""Vier nieuwe strategieën voor predict.fun, met nepgeld. Dit programma kan geen echte orders plaatsen (geen sleutel, geen login).
 
 1 Prijs neerzetten : limietorders op BTC/ETH/BNB Up/Down, iets beter dan de eerlijke prijs. Maker: geen kosten.
 2 Polymarket-kompas: direct kopen als predict.fun na kosten duidelijk goedkoper is dan de eerlijke prijs.
 3 Langzame markten : sport, politiek e.d. die ook op Polymarket staan; goedkoper kopen dan daar, en weer verkopen.
+4 Twee platforms   : Up op het ene en Down op het andere platform, samen onder $1, en alleen als de startprijzen gunstig verschillen.
 
 Eerlijke prijs (1 en 2): Polymarket rekent met een gemiddelde over 60 s, predict.fun met één moment. Daarom vergelijken we op
 Polymarket de marktprijs met ons model, en passen we díe afwijking toe op het model voor predict.fun.
@@ -22,7 +23,7 @@ import sys
 import time
 from collections import deque
 from pathlib import Path
-from statistics import NormalDist
+from statistics import NormalDist, median
 
 import aiohttp
 from loguru import logger
@@ -91,13 +92,15 @@ class Account:
         self.n["fills"] += 1
         self.save()
 
-    def close(self, mk, reason, pay_yes=None):
+    def close(self, mk, reason, pay_yes=None, got=None):
         p = self.pos.pop(mk)
+        if got is not None: self.cash += got; p["flow"] += got
         if pay_yes is not None:
             got = p["yes"] * pay_yes + p["no"] * (1 - pay_yes)
             self.cash += got; p["flow"] += got
         row = {"t": time.time(), "mk": mk, "title": p.get("title", mk), "pnl": round(p["flow"], 4), "paid": round(p["paid"], 4), "reason": reason,
                "how": p["how"], "opened": p["t"], "pair": round(min(p["yes"], p["no"]), 2)}
+        if "x" in p: row["x"] = p["x"]
         self.rows.append(row)
         with open(self.log, "a") as fh:
             fh.write(json.dumps(row) + "\n")
@@ -559,6 +562,134 @@ class SlowStrategy:
                 i = (d["resolution"] or {}).get("indexSet"); self.a.close(mk, "uitslag", 1.0 if i == 1 else 0.0 if i == 2 else 0.5)
 
 
+# ── strategie 4 ────────────────────────────────────────────────────────────
+def fee_pm(p): return 0.05 * p * (1 - p)                              # Polymarket crypto, directe koop (feeSchedule 20 dec 2026)
+def per_share(p, f): return p / (1 - f(p) / p)                        # kosten gaan van de aandelen af: prijs per aandeel dat je overhoudt
+
+
+class PairStrategy:
+    """Up op het ene platform + Down op het andere. Eén van de twee betaalt $1 uit, BEHALVE als de platforms een andere uitslag geven.
+    Gemeten over 4.500 rondes: dat gebeurt bij 12,6% (5 min) en 6,6% (15 min). predict.fun rekent met één moment van BTC/USDT,
+    Polymarket met een gemiddelde over 60 s van BTC/USD. Welke kant op het misgaat hangt af van de startprijzen: ligt de lat voor
+    'onze' Up lager dan die voor 'onze' Down, dan verliezen zelden beide (1,4%) en winnen vaker beide. Daarom alleen dan kopen.
+    In de positie: yes = aandelen op predict.fun, no = aandelen op Polymarket."""
+    N, EDGE, MAX_EDGE, GAP, GAP_EST, MAX_PAIRS, PAUSE = 10.0, 0.02, 0.20, 1.0, 2.0, 2, 20.0
+    POLY_S, RETRY_S = 0.6, 10.0                                       # zo lang duurt de tweede koop; zo lang blijven we proberen
+
+    def __init__(self, acct, http, get_book, get_poly, spawn):
+        self.a, self.http, self.get_book, self.get_poly, self.spawn = acct, http, get_book, get_poly, spawn
+        self.base, self.busy, self.wait, self.chk = {}, set(), {}, {}
+        for k in ("pf", "pm"): acct.n.setdefault(k, START / 2)        # twee losse potjes, zoals in het echt
+        acct.n.setdefault("moves", 0)
+
+    async def learn(self):
+        """Vaste afwijking tussen de twee koersen (USD/USDT): mediaan van de startprijzen van de laatste 24 rondes."""
+        for a in ("btc", "eth", "bnb"):
+            mine = {}
+            for c in (await self.http.pred(f"/series/{a}-updown-5m/rounds", status="ENDED", first=36))["data"]:
+                for m in c["markets"]:
+                    v = (m.get("variantData") or {}).get("startPrice")
+                    if v: mine[m["categorySlug"]] = float(v)
+            rel, slugs = {}, list(mine)
+            for i in range(0, len(slugs), 18):
+                for e in await self.http.get(GAMMA + "/events", [("limit", "20")] + [("slug", x) for x in slugs[i:i + 18]]):
+                    v = (e.get("eventMetadata") or {}).get("priceToBeat")
+                    if v: rel[e["slug"]] = float(v) / mine[e["slug"]] - 1
+            last = [rel[k] for k in sorted(rel, key=lambda k: int(k.rsplit("-", 1)[1]))][-24:]
+            if len(last) >= 12: self.base[a.upper()] = (median(last), time.time())
+
+    def gap(self, m, q, now):
+        """Hoeveel de lat op Polymarket hoger ligt dan op predict.fun, in honderdsten van een procent. None = onbekend."""
+        b = self.base.get(m.asset)
+        if not b or now - b[1] > 1800 or m.ref_kind != "chainlink" or not m.ref_price or not q.ref_price: return None
+        g = (q.ref_price / m.ref_price - 1 - b[0]) * 1e4
+        return g if abs(g) < 30 and abs(g) >= (self.GAP if q.ref_kind == "chainlink" else self.GAP_EST) else None
+
+    @staticmethod
+    def cost(levels, n, limit=1.0):
+        """Wat n aandelen (na kosten) op predict.fun kosten; None als het er niet ligt."""
+        left = n; cash = 0.0
+        for p, s in levels:
+            if p > limit + EPS: break
+            net = s * (1 - fee(p) / p); x = min(net, left); cash += x * per_share(p, fee); left -= x
+            if left <= EPS: return cash
+        return None
+
+    def poly(self, slug, up):
+        q = self.get_poly(slug)
+        if q is None: return None
+        p, s = (q.yes_price, q.yes_ask_size) if up else (q.no_price, q.no_ask_size)
+        return per_share(p, fee_pm) if p and 0.02 < p < 0.98 and (s or 0) * (1 - fee_pm(p) / p) >= self.N else None
+
+    @staticmethod
+    def levels(b, up): return b.asks if up else [(1 - p, s) for p, s in b.bids]
+
+    def step(self, slug, m, q, b, now):
+        left = m.start_ts + m.window_s - now
+        if b is None or not b.ok or q is None or slug in self.busy or self.wait.get(slug, 0) > now or left < 60 or now - m.start_ts < 5: return
+        g = self.gap(m, q, now)
+        if g is None: return
+        up = g > 0                                                    # lat op Polymarket hoger: Up op predict.fun, Down op Polymarket
+        have = self.a.pos.get(slug)
+        if have and (have["up"] != up or have["pairs"] >= self.MAX_PAIRS): return
+        lv = self.levels(b, up); c1, c2 = self.cost(lv, self.N), self.poly(slug, not up)
+        if c1 is None or c2 is None or not 0.02 < lv[0][0] < 0.98: return
+        edge = 1 - c1 / self.N - c2
+        if not self.EDGE <= edge <= self.MAX_EDGE or self.a.n["pf"] < c1 + 1 or self.a.n["pm"] < c2 * self.N + 1: return
+        self.busy.add(slug); self.spawn(self.buy(slug, m, up, edge, g, c2))
+
+    async def buy(self, slug, m, up, edge, g, c2):
+        a, mk, word = self.a, str(m.id), ("Up", "Down") if up else ("Down", "Up")
+        try:
+            a.n["orders"] += 1
+            await asyncio.sleep(MATCH_S + LAG_S + random.uniform(-0.02, 0.05))
+            b = await self.get_book(mk)
+            c1 = self.cost(self.levels(b, up), self.N) if b and b.ok else None
+            if c1 is None or 1 - c1 / self.N - c2 < self.EDGE / 2:                       # limiet: anders gaat de order niet door
+                a.n["misses"] += 1; a.save(); return
+            info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "pairs": 0,
+                    "x": {"gap": round(g, 2), "edge": round(edge, 4), "left": round(m.start_ts + m.window_s - time.time())}}
+            a.n["pf"] -= c1; a.fill(slug, info, "yes", self.N, -c1, f"predict {word[0]} {c1 / self.N:.3f}")
+            t0 = time.time()
+            while time.time() - t0 < self.RETRY_S:                                       # tweede been: zolang het samen niet boven $1 komt
+                await asyncio.sleep(self.POLY_S)
+                p = self.poly(slug, not up)
+                if p is not None and c1 / self.N + p <= 1.0 and a.n["pm"] >= p * self.N:
+                    a.n["pm"] -= p * self.N; a.pos[slug]["pairs"] += 1
+                    a.fill(slug, {}, "no", self.N, -p * self.N, f"polymarket {word[1]} {p:.3f}"); return
+            a.n["misses"] += 1
+            b = await self.get_book(mk)                                                  # mislukt: eerste been meteen terugverkopen
+            lv, n, cash = ([(1 - p, s) for p, s in b.asks] if not up else b.bids) if b else [], self.N, 0.0
+            for p, s in lv:
+                x = min(s, n); cash += x * (p - fee(p)); n -= x
+                if n <= EPS: break
+            if cash: a.n["pf"] += cash; a.fill(slug, {}, "yes", -(self.N - n), cash, f"tweede koop mislukt, terug {cash / (self.N - n):.3f}")
+            a.pos[slug]["pairs"] = self.MAX_PAIRS                                        # deze ronde niet nog eens
+        finally:
+            self.wait[slug] = time.time() + self.PAUSE; self.busy.discard(slug)
+
+    async def results(self, pay):
+        now = time.time()
+        for slug, p in list(self.a.pos.items()):
+            if now < p["end"] + 12 or now - self.chk.get(slug, 0) < 6 or slug in self.busy: continue
+            self.chk[slug] = now; hit = await pay(p["cond"])
+            if not hit: continue
+            e = await self.http.get(GAMMA + "/events", [("slug", slug)])
+            mk = e[0]["markets"][0] if e else {}
+            o = json.loads(mk["outcomePrices"]) if mk.get("closed") and mk.get("outcomePrices") else None
+            if not o or float(o[0]) not in (0.0, 0.5, 1.0): continue
+            y, z = hit[0] / hit[2], float(o[0])
+            g1, g2 = p["yes"] * (y if p["up"] else 1 - y), p["no"] * (1 - z if p["up"] else z)
+            self.a.n["pf"] += g1; self.a.n["pm"] += g2; p["x"]["uit"] = [y, z]
+            same = min(p["yes"], p["no"]) < EPS or y == z
+            self.a.close(slug, "uitslag" if same else "beide gewonnen" if g1 + g2 > 1 else "beide verloren", got=g1 + g2)
+        n = self.a.n
+        if not self.a.pos and not self.busy and min(n["pf"], n["pm"]) < 25 <= self.a.cash / 2:    # geld weer gelijk verdelen over de platforms
+            n["pf"] = n["pm"] = self.a.cash / 2; n["moves"] += 1; self.a.save()
+        for d in (self.wait, self.chk):
+            for k in [k for k, t in d.items() if now - t > 3600]: d.pop(k)
+
+
 def _ts(s):
     from datetime import datetime
     return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() if s else None
@@ -599,6 +730,8 @@ async def main():
     a1 = Account("1", "Zelf een prijs neerzetten", "Zet orders klaar op BTC, ETH en BNB en wacht tot iemand ze neemt. Betaalt geen kosten.", OUT)
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
+    a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
+    poly_now = {}
     tasks, live, polymid = set(), {}, {}
 
     def spawn(c):
@@ -613,6 +746,7 @@ async def main():
         return Book(o["bids"], o["asks"], o["ts"]) if o and time.time() < m.start_ts + m.window_s else None
     async def ubook(mk): return ub(mk)
     s1, s2, s3 = QuoteStrategy(a1, maker, ubook, spawn), CompassStrategy(a2, ubook, spawn), SlowStrategy(a3, maker, http, spawn)
+    s4 = PairStrategy(a4, http, ubook, lambda slug: poly_now.get(slug), spawn)
 
     async def forever(fn, every):
         while True:
@@ -643,6 +777,7 @@ async def main():
                 if time.time() > p["end"] + 12:
                     hit = await pay(p["cond"])
                     if hit: a.close(mk, "uitslag", hit[0] / hit[2])
+        await s4.results(pay)
         await s3.results()
         for mk in [k for k, m in live.items() if time.time() > m.start_ts + m.window_s + 900]: live.pop(mk)
         fair.prune(time.time())
@@ -652,30 +787,32 @@ async def main():
         ids = {o["mk"] for o in maker.orders if o["acct"] is a3} | set(a3.pos)
         if ids: await s3.refresh(sorted(ids)); s3.step(time.time())
     async def universe(): await s3.universe()
+    async def learn(): await s4.learn()
 
     started = OUT / "started"
     if not started.exists(): started.write_text(str(time.time()))
     probe = {}
     async def report():
         bk = lambda mk: ub(mk) or s3.books.get(mk)
-        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3)],
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4)],
                "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
         t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
 
     await pf.snapshot(); await pm.snapshot()
-    for fn, ev in ((trades, 4), (settle, 3), (universe, 3600), (slow_all, 60), (slow_mine, 10), (report, 15)): spawn(forever(fn, ev))
+    for fn, ev in ((trades, 4), (settle, 3), (universe, 3600), (slow_all, 60), (learn, 300), (slow_mine, 10), (report, 15)): spawn(forever(fn, ev))
     try:
         while True:
             await pf.wait_update(0.25); t0 = time.monotonic(); now = time.time()
             A = {m.slug.removeprefix("pf-"): m for m in await pf.snapshot()}
             B = {m.slug: m for m in await pm.snapshot()}
+            poly_now.clear(); poly_now.update(B)
             for slug, m in A.items():
                 if not pf._poly.up_is_yes.get(str(m.id), True): continue
                 live[str(m.id)] = m; q = B.get(slug); b = ub(str(m.id))
                 f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now, q.ref_kind) if q and m.ref_kind == "chainlink" and q.ref_kind in ("chainlink", "berekend") else None
                 mid = (q.yes_bid + q.yes_price) / 2 if f is not None else None
                 try:
-                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now)
+                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s4.step(slug, m, q, b, now)
                 except Exception as ex: logger.exception(f"stap: {ex}")
                 if f is not None and b and b.ok and now - probe.get(slug, 0) > 10:
                     probe[slug] = now
@@ -686,7 +823,7 @@ async def main():
     finally:
         for t in list(tasks): t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for a in (a1, a2, a3): a.save()
+        for a in (a1, a2, a3, a4): a.save()
         await pf.close(); await pm.close()
         if http.s: await http.s.close()
 

@@ -1,5 +1,5 @@
 "use client";
-// De drie nieuwe strategieën met nepgeld (nieuw.py op de server).
+// De nieuwe strategieën met nepgeld (nieuw.py op de server).
 type Last = { t: number; title: string; pnl: number; paid: number; reason: string };
 export type StratRow = {
   k: string; name: string; about: string; n: number; wins: number; pnl: number; staked: number; open: number; open_pnl: number;
