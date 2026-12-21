@@ -703,7 +703,8 @@ class PairStrategy:
             same = min(p["yes"], p["no"]) < EPS or y == z
             self.a.close(slug, "uitslag" if same else "beide gewonnen" if g1 + g2 > 1 else "beide verloren", got=g1 + g2)
         n = self.a.n
-        if not self.a.pos and not self.busy and min(n["pf"], n["pm"]) < 25 <= self.a.cash / 2:    # geld weer gelijk verdelen over de platforms
+        # geld weer gelijk verdelen (in het echt: overmaken) zodra niets openstaat en één potje onder de $100-grens zit
+        if not self.a.pos and not self.busy and min(n["pf"], n["pm"]) < min(self.CAP, self.a.cash / 2) - 1:
             n["pf"] = n["pm"] = self.a.cash / 2; n["moves"] += 1; self.a.save()
         for d in (self.wait, self.chk):
             for k in [k for k, t in d.items() if now - t > 3600]: d.pop(k)

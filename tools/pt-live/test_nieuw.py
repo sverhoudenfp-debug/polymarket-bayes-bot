@@ -220,6 +220,13 @@ def test_strategie4_meer_paren_per_ronde_tot_100_per_platform(acct):
     r = settle_pair(k, 1, 1); assert r["pnl"] > 0 and k.s.open_usd() == (0, 0)
 
 
+def test_strategie4_potjes_weer_gelijk_als_niets_open(acct):
+    k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); acct.cash, acct.n["pf"], acct.n["pm"] = 268, 36, 232
+    async def pay(c): return None
+    asyncio.run(k.s.results(pay)); assert acct.n["pf"] == acct.n["pm"] == 134 and acct.n["moves"] == 1
+    acct.n["pf"], acct.n["pm"] = 100.5, 167.5; asyncio.run(k.s.results(pay)); assert acct.n["moves"] == 1     # allebei genoeg: niets doen
+
+
 def test_strategie4_reserveert_tijdens_kopen(acct):
     k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); k.s.CAP = 12
     k.s.step("r", k.m, k.q, k.book, k.now); k.s.step("s", k.m, k.q, k.book, k.now)
