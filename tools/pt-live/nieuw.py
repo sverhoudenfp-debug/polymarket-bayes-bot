@@ -578,13 +578,15 @@ class PairStrategy:
     Gemeten over 4.500 rondes: dat gebeurt bij 12,6% (5 min) en 6,6% (15 min). predict.fun rekent met één moment van BTC/USDT,
     Polymarket met een gemiddelde over 60 s van BTC/USD. Welke kant op het misgaat hangt af van de startprijzen: ligt de lat voor
     'onze' Up lager dan die voor 'onze' Down, dan verliezen zelden beide (1,4%) en winnen vaker beide. Daarom alleen dan kopen.
-    In de positie: yes = aandelen op predict.fun, no = aandelen op Polymarket."""
-    N, EDGE, MAX_EDGE, GAP, GAP_EST, MAX_PAIRS, PAUSE = 10.0, 0.02, 0.20, 1.0, 2.0, 2, 20.0
+    In de positie: yes = aandelen op predict.fun, no = aandelen op Polymarket.
+    22 dec 2026 (keuze eigenaar): 15 aandelen per kant, zoveel paren per ronde als er kansen zijn, maar per platform nooit meer
+    dan $100 tegelijk in open posities (alle rondes samen, ook als het potje door winst groter is)."""
+    N, EDGE, MAX_EDGE, GAP, GAP_EST, CAP, PAUSE = 15.0, 0.02, 0.20, 1.0, 2.0, 100.0, 20.0
     POLY_S, RETRY_S = 0.6, 10.0                                       # zo lang duurt de tweede koop; zo lang blijven we proberen
 
     def __init__(self, acct, http, get_book, get_poly, spawn):
         self.a, self.http, self.get_book, self.get_poly, self.spawn = acct, http, get_book, get_poly, spawn
-        self.base, self.busy, self.wait, self.chk = {}, set(), {}, {}
+        self.base, self.busy, self.wait, self.chk, self.res = {}, set(), {}, {}, {}
         for k in ("pf", "pm"): acct.n.setdefault(k, START / 2)        # twee losse potjes, zoals in het echt
         acct.n.setdefault("moves", 0)
 
@@ -627,6 +629,12 @@ class PairStrategy:
         p, s = (q.yes_price, q.yes_ask_size) if up else (q.no_price, q.no_ask_size)
         return per_share(p, fee_pm) if p and 0.02 < p < 0.98 and (s or 0) * (1 - fee_pm(p) / p) >= self.N else None
 
+    def open_usd(self):
+        """Wat er nu per platform vastzit: open posities plus koopopdrachten die nog onderweg zijn."""
+        pf = sum(p.get("pfc", p["paid"] / 2) for p in self.a.pos.values()) + sum(x[0] for x in self.res.values())
+        pm = sum(p.get("pmc", p["paid"] / 2) for p in self.a.pos.values()) + sum(x[1] for x in self.res.values())
+        return pf, pm
+
     @staticmethod
     def levels(b, up): return b.asks if up else [(1 - p, s) for p, s in b.bids]
 
@@ -637,12 +645,15 @@ class PairStrategy:
         if g is None: return
         up = g > 0                                                    # lat op Polymarket hoger: Up op predict.fun, Down op Polymarket
         have = self.a.pos.get(slug)
-        if have and (have["up"] != up or have["pairs"] >= self.MAX_PAIRS): return
+        if have and (have["up"] != up or have.get("stop")): return        # nooit beide kanten tegelijk; na een mislukte koop klaar
+
         lv = self.levels(b, up); c1, c2 = self.cost(lv, self.N), self.poly(slug, not up)
         if c1 is None or c2 is None or not 0.02 < lv[0][0] < 0.98: return
         edge = 1 - c1 / self.N - c2
         if not self.EDGE <= edge <= self.MAX_EDGE or self.a.n["pf"] < c1 + 1 or self.a.n["pm"] < c2 * self.N + 1: return
-        self.busy.add(slug); self.spawn(self.buy(slug, m, up, edge, g, c2))
+        pf, pm = self.open_usd()
+        if pf + c1 > self.CAP or pm + c2 * self.N > self.CAP: return
+        self.busy.add(slug); self.res[slug] = (c1, c2 * self.N); self.spawn(self.buy(slug, m, up, edge, g, c2))
 
     async def buy(self, slug, m, up, edge, g, c2):
         a, mk, word = self.a, str(m.id), ("Up", "Down") if up else ("Down", "Up")
@@ -653,15 +664,15 @@ class PairStrategy:
             c1 = self.cost(self.levels(b, up), self.N) if b and b.ok else None
             if c1 is None or 1 - c1 / self.N - c2 < self.EDGE / 2:                       # limiet: anders gaat de order niet door
                 a.n["misses"] += 1; a.save(); return
-            info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "pairs": 0,
+            info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "pairs": 0, "pfc": 0.0, "pmc": 0.0,
                     "x": {"gap": round(g, 2), "edge": round(edge, 4), "left": round(m.start_ts + m.window_s - time.time())}}
-            a.n["pf"] -= c1; a.fill(slug, info, "yes", self.N, -c1, f"predict {word[0]} {c1 / self.N:.3f}")
+            a.n["pf"] -= c1; a.fill(slug, info, "yes", self.N, -c1, f"predict {word[0]} {c1 / self.N:.3f}"); a.pos[slug]["pfc"] = a.pos[slug].get("pfc", 0.0) + c1
             t0 = time.time()
             while time.time() - t0 < self.RETRY_S:                                       # tweede been: zolang het samen niet boven $1 komt
                 await asyncio.sleep(self.POLY_S)
                 p = self.poly(slug, not up)
                 if p is not None and c1 / self.N + p <= 1.0 and a.n["pm"] >= p * self.N:
-                    a.n["pm"] -= p * self.N; a.pos[slug]["pairs"] += 1
+                    a.n["pm"] -= p * self.N; a.pos[slug]["pairs"] += 1; a.pos[slug]["pmc"] = a.pos[slug].get("pmc", 0.0) + p * self.N
                     a.fill(slug, {}, "no", self.N, -p * self.N, f"polymarket {word[1]} {p:.3f}"); return
             a.n["misses"] += 1
             b = await self.get_book(mk)                                                  # mislukt: eerste been meteen terugverkopen
@@ -669,10 +680,12 @@ class PairStrategy:
             for p, s in lv:
                 x = min(s, n); cash += x * (p - fee(p)); n -= x
                 if n <= EPS: break
-            if cash: a.n["pf"] += cash; a.fill(slug, {}, "yes", -(self.N - n), cash, f"tweede koop mislukt, terug {cash / (self.N - n):.3f}")
-            a.pos[slug]["pairs"] = self.MAX_PAIRS                                        # deze ronde niet nog eens
+            if cash:
+                a.n["pf"] += cash; a.pos[slug]["pfc"] = max(0.0, a.pos[slug].get("pfc", 0.0) - cash)
+                a.fill(slug, {}, "yes", -(self.N - n), cash, f"tweede koop mislukt, terug {cash / (self.N - n):.3f}")
+            a.pos[slug]["stop"] = True; a.save()                                         # deze ronde niet nog eens
         finally:
-            self.wait[slug] = time.time() + self.PAUSE; self.busy.discard(slug)
+            self.wait[slug] = time.time() + self.PAUSE; self.busy.discard(slug); self.res.pop(slug, None)
 
     async def results(self, pay):
         now = time.time()

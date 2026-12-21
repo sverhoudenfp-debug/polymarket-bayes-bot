@@ -188,10 +188,10 @@ def test_strategie4_koopt_paar_alleen_met_gunstige_startprijs(acct):
     k.q.ref_price = 100.05; k.s.base["BTC"] = (0.0, k.now - 2000); assert k.go() == 0      # afwijking verouderd
     k.s.base["BTC"] = (0.0, k.now); k.q.ref_kind = "berekend"; k.q.ref_price = 100.015; assert k.go() == 0
     k.q.ref_kind, k.q.ref_price = "chainlink", 100.05; assert k.go() == 1
-    p = acct.pos["r"]; assert (p["yes"], p["no"], p["up"]) == (10, 10, True)
-    c = 10 * .5 / (1 - .01 / .5) + 10 * .45 / (1 - .05 * .45 * .55 / .45)
+    p = acct.pos["r"]; n = k.s.N; assert n == 15 and (p["yes"], p["no"], p["up"]) == (n, n, True)
+    c = n * .5 / (1 - .01 / .5) + n * .45 / (1 - .05 * .45 * .55 / .45)
     assert p["paid"] == pytest.approx(c) and acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash) == pytest.approx(200 - c)
-    r = settle_pair(k, 1, 1); assert r["reason"] == "uitslag" and r["pnl"] == pytest.approx(10 - c, abs=1e-3) and 0.2 < r["pnl"] < 0.3
+    r = settle_pair(k, 1, 1); assert r["reason"] == "uitslag" and r["pnl"] == pytest.approx(n - c, abs=1e-3) and 0.3 < r["pnl"] < 0.45
     assert acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash)
 
 
@@ -199,15 +199,33 @@ def test_strategie4_andere_uitslag_en_andere_kant(acct):
     k = PairKit(acct, N.Book([(.52, 99)], [(.54, 99)]), up=(.45, 99)); k.q.ref_price = 99.95
     assert k.go() == 1 and acct.pos["r"]["up"] is False
     r = settle_pair(k, 1, 0); assert r["reason"] == "beide verloren" and r["pnl"] == pytest.approx(-r["paid"], abs=1e-3)
-    k.s.wait.clear(); k.s.chk.clear(); assert k.go() == 1; r = settle_pair(k, 0, 1); assert r["reason"] == "beide gewonnen" and r["pnl"] == pytest.approx(20 - r["paid"], abs=1e-3)
+    k.s.wait.clear(); k.s.chk.clear(); assert k.go() == 1; r = settle_pair(k, 0, 1); assert r["reason"] == "beide gewonnen" and r["pnl"] == pytest.approx(2 * k.s.N - r["paid"], abs=1e-3)
 
 
 def test_strategie4_tweede_koop_mislukt_verkoopt_terug(acct):
     k = PairKit(acct, N.Book([(.48, 99)], [(.50, 99)]))
     k.s.step("r", k.m, k.q, k.book, k.now); k.q.no_price = .60; asyncio.run(k.jobs[0])
-    p = acct.pos["r"]; assert p["yes"] == p["no"] == 0 and -0.6 < p["flow"] < -0.2
+    p = acct.pos["r"]; assert p["yes"] == p["no"] == 0 and -0.9 < p["flow"] < -0.3 and p["stop"]
     k.s.wait.clear(); k.q.no_price = .45; k.jobs.clear(); assert k.go() == 0
     assert settle_pair(k, 1, 1)["pnl"] < 0 and acct.n["pf"] + acct.n["pm"] == pytest.approx(acct.cash)
+
+
+def test_strategie4_meer_paren_per_ronde_tot_100_per_platform(acct):
+    k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); acct.cash, acct.n["pf"], acct.n["pm"] = 300, 150, 150     # potjes groter door winst
+    for i in range(30): k.s.wait.clear(); k.go()
+    p = acct.pos["r"]; pf, pm = k.s.open_usd(); one = pf / p["pairs"]
+    assert p["pairs"] == 13 and p["yes"] == p["no"] == 13 * 15 and pf == pytest.approx(p["pfc"]) and 100 - one < pf <= 100 and pm <= 100
+    k.s.wait.clear(); assert k.go() == 0                              # nog een paar zou boven $100 op predict.fun komen
+    k.s.N = 1.0; k.s.wait.clear(); assert k.go() == 1                 # een klein paar past nog wel
+    r = settle_pair(k, 1, 1); assert r["pnl"] > 0 and k.s.open_usd() == (0, 0)
+
+
+def test_strategie4_reserveert_tijdens_kopen(acct):
+    k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); k.s.CAP = 12
+    k.s.step("r", k.m, k.q, k.book, k.now); k.s.step("s", k.m, k.q, k.book, k.now)
+    assert len(k.jobs) == 1 and k.s.res                              # tweede ronde mag niet: het geld is al onderweg
+    for c in k.jobs: asyncio.run(c)
+    assert not k.s.res
 
 
 def test_herstart_bewaart_alles(acct, tmp_path):
