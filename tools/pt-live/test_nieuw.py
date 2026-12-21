@@ -129,6 +129,17 @@ def test_andere_startprijs_is_opnieuw_afstellen():
     assert r and f.update("s", .5, .4, .49, .51, 1010.1, "chainlink") is None
 
 
+def test_strategie5_koopt_alleen_de_dure_kant(acct):
+    now = time.time(); went = []
+    s = N.PriceyStrategy(acct, None, lambda c: c.close()); s._go = lambda mk, m, side, lim, **k: went.append((side, round(lim, 3)))
+    def run(b, f, p):
+        went.clear(); s.since.clear(); s.step(mkt(now), b, f, p, now); s.step(mkt(now), b, f, p, now + 3.1); return list(went)
+    assert not run(N.Book([(.39, 50)], [(.40, 50)]), .46, .45)                     # strategie 2 zou hier kopen
+    assert run(N.Book([(.85, 50)], [(.86, 50)]), .91, .91)[0][0] == "yes"
+    assert run(N.Book([(.13, 50)], [(.14, 50)]), .08, .08)[0][0] == "no"          # NEE kost 1 - 0,13 = 0,87
+    assert not run(N.Book([(.83, 50)], [(.84, 50)]), .90, .90)
+
+
 def test_strategie3_kiest_en_koppelt_goed(acct):
     s = N.SlowStrategy(acct, N.Maker(), None, None); P = lambda b, a: N.Book([(b, 500)], [(a, 500)])
     assert s.entry(P(.38, .40), P(.43, .44))[:2] == ("take", "yes") and s.entry(P(.50, .52), P(.45, .46))[:2] == ("take", "no")

@@ -352,7 +352,7 @@ class QuoteStrategy:
 
 # ── strategie 2 ────────────────────────────────────────────────────────────
 class CompassStrategy:
-    EDGE, EXIT, HOLD, USD, PER_ROUND = 0.03, 0.02, 3.0, 5.0, 10.0
+    EDGE, EXIT, HOLD, USD, PER_ROUND, MIN_PX = 0.03, 0.02, 3.0, 5.0, 10.0, 0.05
 
     def __init__(self, acct, get_book, spawn):
         self.a, self.get_book, self.spawn, self.busy, self.wait = acct, get_book, spawn, set(), {}
@@ -375,7 +375,7 @@ class CompassStrategy:
                     return self._go(mk, m, side, bidpx - 0.005, shares=have)
                 continue
             worth = min(fs, ps)                                       # beide maten moeten het goedkoop vinden
-            if self.steady((mk, side), left > 75 and gone > 12 and 0.05 < px < 0.95 and worth - px - fee(px) >= self.EDGE and fs - px < 0.15 and px * sz >= self.USD
+            if self.steady((mk, side), left > 75 and gone > 12 and self.MIN_PX - EPS <= px < 0.95 and worth - px - fee(px) >= self.EDGE and fs - px < 0.15 and px * sz >= self.USD
                     and self.a.pos.get(mk, {}).get("paid", 0) + self.USD <= self.PER_ROUND and self.a.cash > self.USD, now):
                 return self._go(mk, m, side, min(px + 0.01, worth - fee(px) - 0.01), usd=self.USD)
 
@@ -390,6 +390,12 @@ class CompassStrategy:
             finally:
                 self.busy.discard(mk)
         self.spawn(run())
+
+
+class PriceyStrategy(CompassStrategy):
+    """Strategie 5: precies strategie 2, maar alleen de dure kant (85 cent of meer). Getest 21 dec 2026: in 106 trades van
+    strategie 2 won die kant 95% bij gemiddeld 89 cent betaald. Kan toeval zijn; daarom een eigen test met alleen nieuwe trades."""
+    MIN_PX = 0.85
 
 
 # ── strategie 3 ────────────────────────────────────────────────────────────
@@ -731,6 +737,7 @@ async def main():
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
+    a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
     poly_now = {}
     tasks, live, polymid = set(), {}, {}
 
@@ -746,6 +753,7 @@ async def main():
         return Book(o["bids"], o["asks"], o["ts"]) if o and time.time() < m.start_ts + m.window_s else None
     async def ubook(mk): return ub(mk)
     s1, s2, s3 = QuoteStrategy(a1, maker, ubook, spawn), CompassStrategy(a2, ubook, spawn), SlowStrategy(a3, maker, http, spawn)
+    s5 = PriceyStrategy(a5, ubook, spawn)
     s4 = PairStrategy(a4, http, ubook, lambda slug: poly_now.get(slug), spawn)
 
     async def forever(fn, every):
@@ -772,7 +780,7 @@ async def main():
         maker.sweep()
 
     async def settle():
-        for a in (a1, a2):
+        for a in (a1, a2, a5):
             for mk, p in list(a.pos.items()):
                 if time.time() > p["end"] + 12:
                     hit = await pay(p["cond"])
@@ -794,7 +802,7 @@ async def main():
     probe = {}
     async def report():
         bk = lambda mk: ub(mk) or s3.books.get(mk)
-        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4)],
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a5)],
                "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
         t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
 
@@ -812,7 +820,7 @@ async def main():
                 f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now, q.ref_kind) if q and m.ref_kind == "chainlink" and q.ref_kind in ("chainlink", "berekend") else None
                 mid = (q.yes_bid + q.yes_price) / 2 if f is not None else None
                 try:
-                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s4.step(slug, m, q, b, now)
+                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s5.step(m, b, f, mid, now); s4.step(slug, m, q, b, now)
                 except Exception as ex: logger.exception(f"stap: {ex}")
                 if f is not None and b and b.ok and now - probe.get(slug, 0) > 10:
                     probe[slug] = now
@@ -823,7 +831,7 @@ async def main():
     finally:
         for t in list(tasks): t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for a in (a1, a2, a3, a4): a.save()
+        for a in (a1, a2, a3, a4, a5): a.save()
         await pf.close(); await pm.close()
         if http.s: await http.s.close()
 
