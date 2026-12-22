@@ -582,6 +582,7 @@ class PairStrategy:
     22 dec 2026 (keuze eigenaar): 15 aandelen per kant, zoveel paren per ronde als er kansen zijn, maar per platform nooit meer
     dan $100 tegelijk in open posities (alle rondes samen, ook als het potje door winst groter is)."""
     N, EDGE, MAX_EDGE, GAP, GAP_EST, CAP, PAUSE = 15.0, 0.02, 0.20, 1.0, 2.0, 100.0, 20.0
+    MIN_LEFT = 60.0                                                   # daarna geen nieuwe koop meer in deze ronde
     POLY_S, RETRY_S = 0.6, 10.0                                       # zo lang duurt de tweede koop; zo lang blijven we proberen
 
     def __init__(self, acct, http, get_book, get_poly, spawn):
@@ -623,8 +624,10 @@ class PairStrategy:
             if left <= EPS: return cash
         return None
 
+    def pm_fee(self, slug): return fee_pm
+
     def poly(self, slug, up):
-        q = self.get_poly(slug)
+        q = self.get_poly(slug); fee_pm = self.pm_fee(slug)
         if q is None: return None
         p, s = (q.yes_price, q.yes_ask_size) if up else (q.no_price, q.no_ask_size)
         return per_share(p, fee_pm) if p and 0.02 < p < 0.98 and (s or 0) * (1 - fee_pm(p) / p) >= self.N else None
@@ -640,7 +643,7 @@ class PairStrategy:
 
     def step(self, slug, m, q, b, now):
         left = m.start_ts + m.window_s - now
-        if b is None or not b.ok or q is None or slug in self.busy or self.wait.get(slug, 0) > now or left < 60 or now - m.start_ts < 5: return
+        if b is None or not b.ok or q is None or slug in self.busy or self.wait.get(slug, 0) > now or left < self.MIN_LEFT or now - m.start_ts < 5: return
         g = self.gap(m, q, now)
         if g is None: return
         up = g > 0                                                    # lat op Polymarket hoger: Up op predict.fun, Down op Polymarket
@@ -710,6 +713,17 @@ class PairStrategy:
             for k in [k for k, t in d.items() if now - t > 3600]: d.pop(k)
 
 
+class PairStrategyB(PairStrategy):
+    """4B (22 dec 2026): als strategie 4, met drie verschillen: het echte Polymarket-tarief (sinds 20 nov 2026: 0,05 alleen voor
+    BTC 5m/15m, andere munten 0,01), kopen vanaf 1 cent voordeel, en geen nieuwe koop in de laatste 90 s."""
+    EDGE, MIN_LEFT = 0.01, 90.0
+
+    @staticmethod
+    def fee_alt(p): return 0.01 * p * (1 - p)
+
+    def pm_fee(self, slug): return fee_pm if slug.startswith("btc-") else self.fee_alt
+
+
 def _ts(s):
     from datetime import datetime
     return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() if s else None
@@ -751,6 +765,7 @@ async def main():
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
+    a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, en geen koop meer in de laatste 90 seconden.", OUT)
     a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
     poly_now = {}
     tasks, live, polymid = set(), {}, {}
@@ -769,6 +784,7 @@ async def main():
     s1, s2, s3 = QuoteStrategy(a1, maker, ubook, spawn), CompassStrategy(a2, ubook, spawn), SlowStrategy(a3, maker, http, spawn)
     s5 = PriceyStrategy(a5, ubook, spawn)
     s4 = PairStrategy(a4, http, ubook, lambda slug: poly_now.get(slug), spawn)
+    s4b = PairStrategyB(a4b, http, ubook, lambda slug: poly_now.get(slug), spawn); s4b.base = s4.base     # zelfde gemeten afwijking
 
     async def forever(fn, every):
         while True:
@@ -800,6 +816,7 @@ async def main():
                     hit = await pay(p["cond"])
                     if hit: a.close(mk, "uitslag", hit[0] / hit[2])
         await s4.results(pay)
+        await s4b.results(pay)
         await s3.results()
         for mk in [k for k, m in live.items() if time.time() > m.start_ts + m.window_s + 900]: live.pop(mk)
         fair.prune(time.time())
@@ -816,7 +833,7 @@ async def main():
     probe = {}
     async def report():
         bk = lambda mk: ub(mk) or s3.books.get(mk)
-        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a5)],
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a4b, a5)],
                "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
         t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
 
@@ -834,7 +851,7 @@ async def main():
                 f = fair.update(slug, m.p_model_yes, q.p_model_yes, q.yes_bid, q.yes_price, now, q.ref_kind) if q and m.ref_kind == "chainlink" and q.ref_kind in ("chainlink", "berekend") else None
                 mid = (q.yes_bid + q.yes_price) / 2 if f is not None else None
                 try:
-                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s5.step(m, b, f, mid, now); s4.step(slug, m, q, b, now)
+                    s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s5.step(m, b, f, mid, now); s4.step(slug, m, q, b, now); s4b.step(slug, m, q, b, now)
                 except Exception as ex: logger.exception(f"stap: {ex}")
                 if f is not None and b and b.ok and now - probe.get(slug, 0) > 10:
                     probe[slug] = now
@@ -845,7 +862,7 @@ async def main():
     finally:
         for t in list(tasks): t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for a in (a1, a2, a3, a4, a5): a.save()
+        for a in (a1, a2, a3, a4, a4b, a5): a.save()
         await pf.close(); await pm.close()
         if http.s: await http.s.close()
 

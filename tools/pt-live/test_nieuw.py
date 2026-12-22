@@ -227,6 +227,21 @@ def test_strategie4_potjes_weer_gelijk_als_niets_open(acct):
     acct.n["pf"], acct.n["pm"] = 100.5, 167.5; asyncio.run(k.s.results(pay)); assert acct.n["moves"] == 1     # allebei genoeg: niets doen
 
 
+def test_strategie4b_kosten_drempel_en_laatste_90_seconden(acct):
+    k = PairKit(acct, N.Book([(.48, 99)], [(.50, 99)]))
+    B = N.PairStrategyB(acct, None, k.s.get_book, k.s.get_poly, k.jobs.append); B.base = k.s.base
+    assert (k.s.EDGE, k.s.MIN_LEFT, k.s.N, k.s.CAP) == (.02, 60, 15, 100) and (B.EDGE, B.MIN_LEFT, B.N, B.CAP) == (.01, 90, 15, 100)
+    k.q.no_price = .40
+    assert k.s.poly("eth-updown-5m-1", False) == k.s.poly("btc-updown-5m-1", False) == B.poly("btc-updown-5m-1", False) == N.per_share(.40, N.fee_pm)
+    assert B.poly("eth-updown-5m-1", False) == pytest.approx(.40 / (1 - .01 * .40 * .60 / .40))
+    assert B.poly("eth-updown-5m-1", False) < k.s.poly("eth-updown-5m-1", False)
+    # Up 0,50 + Down 0,465: na juiste kosten 1 a 2 cent over: alleen 4B koopt
+    k.q.no_price = .465; k.m.asset = "ETH"; k.s.base["ETH"] = (0.0, k.now); st = lambda S, now: (S.step("eth-updown-5m-1", k.m, k.q, k.book, now), len(k.jobs))[1]
+    assert st(k.s, k.now) == 0 and st(B, k.now) == 1; [c.close() for c in k.jobs]; k.jobs.clear(); B.busy.clear(); B.res.clear()
+    k.s.base["ETH"] = (0.0, k.now + 130); k.q.no_price = .40
+    assert st(B, k.now + 115) == 0 and st(k.s, k.now + 115) == 1; [c.close() for c in k.jobs]                      # nog 85 s: 4 mag, 4B niet
+
+
 def test_strategie4_reserveert_tijdens_kopen(acct):
     k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); k.s.CAP = 12
     k.s.step("r", k.m, k.q, k.book, k.now); k.s.step("s", k.m, k.q, k.book, k.now)
