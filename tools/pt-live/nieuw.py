@@ -87,7 +87,7 @@ class Account:
         p["flow"] += cash; self.cash += cash
         if cash < 0:
             p["paid"] -= cash
-        if len(p["how"]) < 12:
+        if len(p["how"]) < 60:
             p["how"].append(how)
         self.n["fills"] += 1
         self.save()
@@ -582,6 +582,7 @@ class PairStrategy:
     22 dec 2026 (keuze eigenaar): 15 aandelen per kant, zoveel paren per ronde als er kansen zijn, maar per platform nooit meer
     dan $100 tegelijk in open posities (alle rondes samen, ook als het potje door winst groter is)."""
     N, EDGE, MAX_EDGE, GAP, GAP_EST, CAP, PAUSE = 15.0, 0.02, 0.20, 1.0, 2.0, 100.0, 20.0
+    ROUND_PCT = None                                                  # hoogstens dit deel van het saldo in één ronde; None = geen grens
     MIN_LEFT = 60.0                                                   # daarna geen nieuwe koop meer in deze ronde
     POLY_S, RETRY_S = 0.6, 10.0                                       # zo lang duurt de tweede koop; zo lang blijven we proberen
 
@@ -632,6 +633,10 @@ class PairStrategy:
         p, s = (q.yes_price, q.yes_ask_size) if up else (q.no_price, q.no_ask_size)
         return per_share(p, fee_pm) if p and 0.02 < p < 0.98 and (s or 0) * (1 - fee_pm(p) / p) >= self.N else None
 
+    def balance(self):
+        """Saldo waarin open rondes nog op nul winst staan: start + alles wat al is afgerekend."""
+        return self.a.cash - sum(p["flow"] for p in self.a.pos.values())
+
     def open_usd(self):
         """Wat er nu per platform vastzit: open posities plus koopopdrachten die nog onderweg zijn."""
         pf = sum(p.get("pfc", p["paid"] / 2) for p in self.a.pos.values()) + sum(x[0] for x in self.res.values())
@@ -656,6 +661,9 @@ class PairStrategy:
         if not self.EDGE <= edge <= self.MAX_EDGE or self.a.n["pf"] < c1 + 1 or self.a.n["pm"] < c2 * self.N + 1: return
         pf, pm = self.open_usd()
         if pf + c1 > self.CAP or pm + c2 * self.N > self.CAP: return
+        if self.ROUND_PCT is not None:
+            used = have.get("pfc", 0.0) + have.get("pmc", 0.0) if have else 0.0
+            if used + c1 + c2 * self.N > self.ROUND_PCT * self.balance() + EPS: return
         self.busy.add(slug); self.res[slug] = (c1, c2 * self.N); self.spawn(self.buy(slug, m, up, edge, g, c2))
 
     async def buy(self, slug, m, up, edge, g, c2):
@@ -715,8 +723,9 @@ class PairStrategy:
 
 class PairStrategyB(PairStrategy):
     """4B (22 dec 2026): als strategie 4, met drie verschillen: het echte Polymarket-tarief (sinds 20 nov 2026: 0,05 alleen voor
-    BTC 5m/15m, andere munten 0,01), kopen vanaf 1 cent voordeel, en geen nieuwe koop in de laatste 90 s."""
-    EDGE, MIN_LEFT = 0.01, 90.0
+    BTC 5m/15m, andere munten 0,01), kopen vanaf 1 cent voordeel, en geen nieuwe koop in de laatste 90 s.
+    Sinds 22 dec 2026 15:00 (keuze eigenaar): hoogstens 15% van het saldo per ronde; groeit en krimpt mee."""
+    EDGE, MIN_LEFT, ROUND_PCT = 0.01, 90.0, 0.15
 
     @staticmethod
     def fee_alt(p): return 0.01 * p * (1 - p)
@@ -765,7 +774,7 @@ async def main():
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
-    a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, en geen koop meer in de laatste 90 seconden.", OUT)
+    a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, niet in de laatste 90 seconden, en hoogstens 15% van het saldo per ronde.", OUT)
     a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
     poly_now = {}
     tasks, live, polymid = set(), {}, {}

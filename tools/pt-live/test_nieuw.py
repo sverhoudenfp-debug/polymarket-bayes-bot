@@ -242,6 +242,18 @@ def test_strategie4b_kosten_drempel_en_laatste_90_seconden(acct):
     assert st(B, k.now + 115) == 0 and st(k.s, k.now + 115) == 1; [c.close() for c in k.jobs]                      # nog 85 s: 4 mag, 4B niet
 
 
+def test_strategie4b_hoogstens_15_procent_van_saldo_per_ronde(acct):
+    def rounds(cash, slug="r"):
+        acct.cash, acct.n["pf"], acct.n["pm"] = cash, cash / 2, cash / 2; acct.pos.clear()
+        k = PairKit(acct, N.Book([(.48, 9999)], [(.50, 9999)])); B = N.PairStrategyB(acct, None, k.s.get_book, k.s.get_poly, k.jobs.append); B.base = k.s.base; B.POLY_S = .01
+        k.m.start_ts = k.now - 10; k.s = B
+        for _ in range(12): B.wait.clear(); k.go()
+        p = acct.pos[slug]; assert B.balance() == pytest.approx(cash) and p["paid"] <= .15 * cash + 1e-6      # open rondes tellen niet als verlies
+        return p["pairs"]
+    assert [rounds(c) for c in (200, 400, 90 / .15)] == [2, 4, 6]                                              # paar kost hier ongeveer $14,6
+    assert N.PairStrategy.ROUND_PCT is None and N.PairStrategyB.ROUND_PCT == .15
+
+
 def test_strategie4_reserveert_tijdens_kopen(acct):
     k = PairKit(acct, N.Book([(.48, 999)], [(.50, 999)])); k.s.CAP = 12
     k.s.step("r", k.m, k.q, k.book, k.now); k.s.step("s", k.m, k.q, k.book, k.now)
