@@ -1799,6 +1799,7 @@ button.cx-btn { cursor: pointer; background: none; font-family: inherit; } butto
 .nw-ch line { stroke: var(--cx-line-2); stroke-width: 1; vector-effect: non-scaling-stroke; } .nw-ch.pos polyline { stroke: var(--pos); } .nw-ch.neg polyline { stroke: var(--neg); }
 .nw-c dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; } .nw-c dt { font-size: 12.5px; color: #8a97ab; } .nw-c dd { margin: 2px 0 0; font: 600 16px var(--disp); color: #fff; font-variant-numeric: tabular-nums; } .nw-c small { font-size: 12.5px; color: #7d8aa0; font-weight: 400; }
 .nw-v { margin: 0; font-size: 13.5px; color: #c6d0df; } .nw-e { margin: 0; font-size: 13px; color: #7d8aa0; }
+.nw-m{margin:6px 0 0;font-size:12px;opacity:.75;line-height:1.5}
 .nw-c ul { list-style: none; margin: 0; padding: 0; } .nw-c li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; padding: 7px 0; border-top: 1px solid var(--cx-line); font-size: 13px; color: #c6d0df; }
 .nw-c li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .nw-c li time { color: #7d8aa0; } .nw-c li b { font-variant-numeric: tabular-nums; }
 .nw .pos { color: var(--pos); } .nw .neg { color: var(--neg); } .nw .warn { color: var(--warn); }

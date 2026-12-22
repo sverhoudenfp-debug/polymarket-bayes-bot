@@ -262,6 +262,70 @@ def test_strategie4_reserveert_tijdens_kopen(acct):
     assert not k.s.res
 
 
+# strategie 6
+SIG = dict(spot=100.05, ref=100.0, sigma=5e-5, m1=1e-4, m3=9e-4, m5=1e-3, hour=1e-3, left=400, bid=.60, ask=.61, rate=.05)
+
+
+def test_strategie6_regels():
+    f = lambda **k: N.TrendStrategy.signal(**{**SIG, **k})
+    s = f(); p = N.ND.cdf(N.math.log(1.0005) / (5e-5 * 1.05 * 360 ** .5))
+    assert s[0] == "yes" and s[2] == .61 and s[3] == pytest.approx(p) and s[1] == pytest.approx(p - .61 - .05 * .61 * .39)
+    for k in (dict(left=89), dict(ask=.63), dict(m1=-1e-5), dict(m5=0), dict(m3=6e-4), dict(hour=.0031), dict(bid=.90, ask=.91), dict(bid=.66, ask=.67), dict(bid=0)): assert f(**k) is None, k
+    d = f(spot=99.95, m1=-1e-4, m3=-9e-4, m5=-1e-3, hour=-1e-3, bid=.39, ask=.40)                         # spiegelbeeld: Down
+    assert d[0] == "no" and d[2] == pytest.approx(.61) and d[1] == pytest.approx(s[1], abs=2e-4)
+    assert f(hour=-.02) and f(rate=.01)[1] > s[1]
+
+
+class TrendKit:
+    def __init__(self, a, now):
+        from collections import deque
+        self.now, self.jobs, self.a = now, [], a
+        self.hub = NS(raw={"BTC": deque((now - 700 + i, 100 * (1 + 4e-6 * i)) for i in range(701))}, fresh=lambda a, n: {"x": 1, "y": 1})
+        self.kl = [[0, 0, 0, 0, 100 * (1 + (1 if i % 2 else -1) * 1.5e-4)] for i in range(70)]
+        self.q = NS(id="7", slug=f"btc-updown-15m-{int(now) - 300}", asset="BTC", start_ts=int(now) - 300, window_s=900, condition_id="c", ref_price=100.0, ref_kind="berekend",
+                    spot=100.12, yes_bid=.60, yes_price=.61, yes_ask_size=50, no_price=.40, no_ask_size=50)
+        self.s = N.TrendStrategy(a, "BTC", None, self.hub, lambda x: (self.kl, self.now), lambda slug: self.q, lambda q: .05, self.jobs.append); self.s.POLY_S = 0
+
+    def tick(self, dt):
+        last = self.hub.raw["BTC"][-1]
+        for i in range(1, dt + 1): self.hub.raw["BTC"].append((last[0] + i, last[1] * (1 + 4e-6 * i)))
+        self.now += dt; self.s.step(self.q, self.now)
+        while self.jobs: go(self.jobs.pop())
+
+
+def test_strategie6_wacht_4_seconden_en_koopt_een_keer(acct):
+    k = TrendKit(acct, time.time()); assert k.s.moves(k.now)
+    k.tick(0); k.tick(2); assert not acct.pos
+    k.tick(2); p = acct.pos[k.q.slug]
+    assert p["yes"] == 5 and p["no"] == 0 and acct.cash == pytest.approx(200 - 5 * .61 / (1 - .05 * .39)) and p["x"]["seen"] == .61
+    for _ in range(6): k.tick(2)
+    assert acct.n["orders"] == 1 and p["yes"] == 5
+    async def get(u, q): return [{"markets": [{"closed": True, "outcomePrices": '["1", "0"]'}]}]
+    k.s.http = NS(get=get); p["end"] = time.time() - 60; go(k.s.results())
+    assert not acct.pos and acct.rows[0]["pnl"] == pytest.approx(5 - 5 * .61 / (1 - .05 * .39), abs=1e-3)
+    for _ in range(6): k.tick(2)
+    assert acct.n["orders"] == 1                                                                         # ook na de uitslag niet opnieuw
+
+
+def test_strategie6_prijs_weggelopen_of_te_weinig_of_oude_koers(acct):
+    k = TrendKit(acct, time.time())
+    real = k.q; k.s.get_poly = lambda s: NS(**{**vars(real), "yes_price": .63})
+    for _ in range(3): k.tick(2)
+    assert acct.n["misses"] == 1 and not acct.pos and acct.cash == 200
+    k.s.get_poly = lambda s: NS(**{**vars(real), "yes_ask_size": 5})
+    for _ in range(3): k.tick(2)
+    assert acct.n["misses"] == 2 and not acct.pos
+    assert k.s.moves(k.now + 5) is None                                                                  # koers ouder dan 3 s
+    k.hub.fresh = lambda a, n: {"x": 1}; assert k.s.moves(k.now) is None                                 # maar één beurs
+    k.hub.fresh = lambda a, n: {"x": 1, "y": 1}; k.kl = k.kl[:50]; assert k.s.moves(k.now) is None
+
+
+def test_strategie6_onderbroken_signaal_begint_opnieuw(acct):
+    k = TrendKit(acct, time.time()); k.tick(0); k.tick(2); k.q.yes_price = .70; k.tick(2); k.q.yes_price = .61
+    k.tick(2); k.tick(2); assert not acct.pos
+    k.tick(2); assert acct.pos
+
+
 def test_herstart_bewaart_alles(acct, tmp_path):
     acct.fill("m", {"end": 5, "title": "x"}, "yes", 10, -4, "k"); acct.fill("n", {"end": 5}, "no", 10, -4, "k"); acct.close("n", "uitslag", 0.0)
     b = N.Account("t", "t", "", tmp_path); assert b.cash == acct.cash == pytest.approx(202) and b.pos == acct.pos and len(b.rows) == 1

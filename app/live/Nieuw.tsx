@@ -5,14 +5,14 @@ export type StratRow = {
   k: string; name: string; about: string; n: number; wins: number; pnl: number; staked: number; open: number; open_pnl: number;
   orders: number; fills: number; misses: number; margin: number; curve: number[]; last: Last[];
 };
-export type LabDoc = { t: number; started: number; rows: StratRow[]; slow?: { bekeken?: number; kansen?: number } };
+export type LabDoc = { t: number; started: number; rows: StratRow[]; slow?: { bekeken?: number; kansen?: number }; side6?: { k: string; n: number; wins: number; pnl: number }[] };
 
-const ENOUGH = 200;
+const enough = (k: string) => (k === "6" ? 500 : 200);
 const usd = (x: number) => `${x >= 0.005 ? "+" : x <= -0.005 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
 const tone = (x: number) => (x >= 0.005 ? "pos" : x <= -0.005 ? "neg" : "");
 
 function verdict(r: StratRow): [string, string] {
-  if (r.n < ENOUGH) return [`Te vroeg voor een oordeel: ${r.n} van ${ENOUGH}`, ""];
+  if (r.n < enough(r.k)) return [`Te vroeg voor een oordeel: ${r.n} van ${enough(r.k)}`, ""];
   if (r.pnl > r.margin) return ["Lijkt echt winst te maken", "pos"];
   if (r.pnl < -r.margin) return ["Lijkt echt verlies te maken", "neg"];
   return ["Kan nog toeval zijn", "warn"];
@@ -52,6 +52,9 @@ export default function Nieuw({ d, now }: { d: LabDoc; now: number }) {
                 <div><dt>Orders gevuld</dt><dd>{r.fills}<small> van {r.orders}</small></dd></div>
               </dl>
               <p className={`nw-v ${c}`}>{t}</p>
+              {r.k === "6" && d.side6 ? (
+                <p className="nw-m">Meting, telt niet mee: {d.side6.map((x, i) => <span key={x.k}>{i ? " · " : ""}{x.k} <b className={tone(x.pnl)}>{x.n ? usd(x.pnl) : "–"}</b> ({x.n})</span>)}</p>
+              ) : null}
               {r.last.length ? (
                 <ul>
                   {r.last.slice(0, 4).map((x) => (

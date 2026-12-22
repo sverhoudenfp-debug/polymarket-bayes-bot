@@ -5,6 +5,7 @@
 2 Polymarket-kompas: direct kopen als predict.fun na kosten duidelijk goedkoper is dan de eerlijke prijs.
 3 Langzame markten : sport, politiek e.d. die ook op Polymarket staan; goedkoper kopen dan daar, en weer verkopen.
 4 Twee platforms   : Up op het ene en Down op het andere platform, samen onder $1, en alleen als de startprijzen gunstig verschillen.
+6 Bitcoin-richting : Bitcoin 15 minuten op Polymarket; koopt als de koers al die kant op gaat en het aandeel toch te goedkoop is.
 
 Eerlijke prijs (1 en 2): Polymarket rekent met een gemiddelde over 60 s, predict.fun met één moment. Daarom vergelijken we op
 Polymarket de marktprijs met ons model, en passen we díe afwijking toe op het model voor predict.fun.
@@ -270,6 +271,9 @@ def polymarket_feed(base):
     zelf uit: ons eigen gemiddelde over de laatste 60 s voor de start, maal de vaste afwijking uit eerdere rondes."""
     class Feed(base):
         est, checked = {}, set()
+
+        async def _fetch_window(self, asset, tf, start_ts):           # SOL en XRP alleen voor de meting bij strategie 6
+            return None if asset in ("SOL", "XRP") and tf != "15m" else await super()._fetch_window(asset, tf, start_ts)
 
         def _ref(self, w):
             hit, hub = self._refs.get(w.slug), self._hub
@@ -734,6 +738,93 @@ class PairStrategyB(PairStrategy):
     def pm_fee(self, slug): return fee_pm if slug.startswith("btc-") else self.fee_alt
 
 
+# ── strategie 6 ────────────────────────────────────────────────────────────
+class TrendStrategy:
+    """Regels van github.com/prajwolp2/kalshi-bot (v0.4.2, 23 nov 2026), zelf nagebouwd en ongewijzigd overgenomen voor Polymarket.
+    Kans op Up = toevalsbeweging vanaf de koers van nu tot het gemiddelde over de laatste 60 s. Kopen als dat na kosten minstens
+    2 cent meer waard is dan de prijs, de laatste 1, 3 en 5 minuten dezelfde kant op gingen, en het afgelopen uur niet al meer dan
+    0,30% die kant op ging. Het signaal moet 4 s blijven staan. Eén koop per ronde, daarna wachten op de uitslag.
+    Nagerekend op 1.582 rondes BTC 15m (27 okt t/m 12 nov 2026): +3,0 cent per aandeel over 641 trades. BTC 5m gaf verlies.
+    Alleen BTC telt mee; ETH, SOL en XRP draaien als losse meting met een eigen potje."""
+    SHARES, EDGE, Z, HOUR, HOLD, LOOK, SLIP = 5.0, 0.02, 1.0, 0.003, 4.0, 2.0, 0.01
+    MIN_LEFT, LOW, HIGH, SPREAD, VOL, POLY_S = 90.0, 0.10, 0.90, 0.02, 1.05, 0.6
+
+    def __init__(self, acct, asset, http, hub, klines, get_poly, rate, spawn):
+        self.a, self.asset, self.http, self.hub, self.klines, self.get_poly, self.rate, self.spawn = acct, asset, http, hub, klines, get_poly, rate, spawn
+        self.since, self.look, self.busy, self.chk, self.done = {}, {}, set(), {}, set()
+
+    @classmethod
+    def signal(cls, spot, ref, sigma, m1, m3, m5, hour, left, bid, ask, rate):
+        """(kant, voordeel, prijs, kans) of None. bid/ask zijn die van Up; Down kost 1 - bid."""
+        if left < cls.MIN_LEFT or not 0 < bid < ask < 1 or not cls.LOW <= (bid + ask) / 2 <= cls.HIGH or ask - bid > cls.SPREAD + EPS or not sigma > 0: return None
+        p, z = ND.cdf(math.log(spot / ref) / (sigma * cls.VOL * math.sqrt(left - 40))), m3 / (sigma * math.sqrt(180))
+        for side, g, pp, px in (("yes", 1, p, ask), ("no", -1, 1 - p, 1 - bid)):
+            if g * z < cls.Z or g * m1 <= 0 or g * m5 <= 0 or g * hour > cls.HOUR: continue
+            e = pp - px - rate * px * (1 - px)
+            if e >= cls.EDGE - EPS: return side, e, px, pp
+        return None
+
+    def moves(self, now):
+        """(sigma per seconde, beweging over 1, 3 en 5 minuten, en over een uur); None als de gegevens niet vers of niet compleet zijn."""
+        raw, (kl, kt) = self.hub.raw.get(self.asset), self.klines(self.asset)
+        if not raw or now - raw[-1][0] > 3 or not kl or len(kl) < 62 or now - kt > 90 or len(self.hub.fresh(self.asset, now)) < 2: return None
+        want, out = [60.0, 180.0, 300.0], []
+        for t, v in reversed(raw):                                    # laatste prijs op of net voor elk moment
+            while want and t <= now - want[0]:
+                if now - want[0] - t > 20: return None
+                out.append(math.log(raw[-1][1] / v)); want.pop(0)
+            if not want: break
+        if want: return None
+        c = [float(k[4]) for k in kl[-62:-1]]                         # 61 afgeronde minuten = 60 stappen
+        rets = [math.log(b / a) for a, b in zip(c, c[1:])]; m = sum(rets) / len(rets)
+        return (math.sqrt(sum((x - m) ** 2 for x in rets) / (len(rets) - 1) / 60), *out, math.log(float(kl[-1][4]) / c[0]))
+
+    def step(self, q, now):
+        slug, left = q.slug, q.start_ts + q.window_s - now
+        if slug in self.busy or slug in self.done or slug in self.a.pos or left < self.MIN_LEFT or now - self.look.get(slug, 0) < self.LOOK: return
+        self.look[slug] = now
+        mv = self.moves(now) if q.ref_price and q.spot and q.ref_kind in ("chainlink", "berekend") else None
+        sg = self.signal(q.spot, q.ref_price, *mv, left, q.yes_bid or 0, q.yes_price, self.rate(q)) if mv else None
+        if sg is None: self.since.pop(slug, None); return
+        old = self.since.get(slug)
+        if not old or old[0] != sg[0]: self.since[slug] = (sg[0], now); return
+        if now - old[1] < self.HOLD - 0.05: return
+        self.since.pop(slug)
+        if self.a.cash < self.SHARES: return
+        self.busy.add(slug)
+        self.spawn(self.buy(q, sg, {"p": round(sg[3], 4), "edge": round(sg[1], 4), "left": round(left), "z": round(mv[2] / (mv[0] * math.sqrt(180)), 2), "hour": round(mv[4], 5), "ref": q.ref_kind}))
+
+    async def buy(self, q, sg, x):
+        """Koop voor hoogstens 1 cent meer dan gezien, alles of niets. Kosten gaan van de aandelen af, dus iets meer kopen."""
+        a, (side, _, seen, _), rate = self.a, sg, self.rate(q)
+        f = lambda p: rate * p * (1 - p)
+        try:
+            a.n["orders"] += 1
+            await asyncio.sleep(self.POLY_S)
+            n = self.get_poly(q.slug)
+            px, size = (None, 0) if n is None else (n.yes_price, n.yes_ask_size) if side == "yes" else (n.no_price, n.no_ask_size)
+            if not px or not 0 < px <= seen + self.SLIP + EPS or (size or 0) * (1 - f(px) / px) < self.SHARES:
+                a.n["misses"] += 1; a.save(); return
+            info = {"title": f"{q.asset} {q.window_s // 60}m", "cond": q.condition_id, "end": q.start_ts + q.window_s, "x": {**x, "seen": round(seen, 3), "px": px}}
+            a.fill(q.slug, info, side, self.SHARES, -self.SHARES * per_share(px, f), f"koop {'Up' if side == 'yes' else 'Down'} {px:.3f}")
+            self.done.add(q.slug)                                     # één koop per ronde
+        finally:
+            self.busy.discard(q.slug)
+
+    async def results(self):
+        now = time.time()
+        for slug, p in list(self.a.pos.items()):
+            if now < p["end"] + 12 or now - self.chk.get(slug, 0) < 8: continue
+            self.chk[slug] = now
+            e = await self.http.get(GAMMA + "/events", [("slug", slug)])
+            mk = e[0]["markets"][0] if e else {}
+            o = json.loads(mk["outcomePrices"]) if mk.get("closed") and mk.get("outcomePrices") else None
+            if o and float(o[0]) in (0.0, 0.5, 1.0): self.a.close(slug, "uitslag", float(o[0]))
+        for d in (self.look, self.chk, self.since):
+            for k in [k for k in d if int(k.rsplit("-", 1)[1]) < now - 7200]: d.pop(k)
+        self.done = {k for k in self.done if int(k.rsplit("-", 1)[1]) > now - 7200}
+
+
 def _ts(s):
     from datetime import datetime
     return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() if s else None
@@ -761,7 +852,7 @@ async def main():
     from predict_sdk import ChainId, OrderBuilder
     from bot.pf_live import Chain
     from bot.pfvenue import PfUpDownFeed
-    from bot.updown import UpDownFeed
+    from bot.updown import FEE_RATES, UpDownFeed
     from lab import Payouts
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -770,13 +861,15 @@ async def main():
     key = Key.create()                                                # weggooisleutel, alleen om uitslagen te lezen
     chain = Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
     pay, http = Payouts(chain.payout), Http(cfg.predict_api_key)
-    pf, pm, maker, fair = PfUpDownFeed(cfg), polymarket_feed(UpDownFeed)(cfg), Maker(), Fair()
+    pf, pm, maker, fair = PfUpDownFeed(cfg), polymarket_feed(UpDownFeed)(cfg.model_copy(update={"fast_assets": "BTC,ETH,BNB,SOL,XRP"})), Maker(), Fair()
     a1 = Account("1", "Zelf een prijs neerzetten", "Zet orders klaar op BTC, ETH en BNB en wacht tot iemand ze neemt. Betaalt geen kosten.", OUT)
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
     a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, en geen koop meer in de laatste 90 seconden.", OUT)
     a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
+    a6 = Account("6", "Bitcoin 15 min: met de koers mee", "Alleen Bitcoin 15 minuten op Polymarket. Koopt 5 aandelen als de koers al die kant op gaat en de prijs na kosten toch minstens 2 cent te laag is.", OUT)
+    a6x = {k: Account("6" + k, k, "", OUT) for k in ("ETH", "SOL", "XRP")}                  # meting, telt niet mee
     poly_now = {}
     tasks, live, polymid = set(), {}, {}
 
@@ -795,6 +888,8 @@ async def main():
     s5 = PriceyStrategy(a5, ubook, spawn)
     s4 = PairStrategy(a4, http, ubook, lambda slug: poly_now.get(slug), spawn)
     s4b = PairStrategyB(a4b, http, ubook, lambda slug: poly_now.get(slug), spawn); s4b.base = s4.base     # zelfde gemeten afwijking
+    s6 = {k: TrendStrategy(a, k, http, pm._hub, lambda x: (pm._klines.get(x), pm._kl_ts.get(x, 0)), lambda slug: poly_now.get(slug), lambda q: FEE_RATES.get(q.id, 0.05), spawn)
+          for k, a in {"BTC": a6, **a6x}.items()}
 
     async def forever(fn, every):
         while True:
@@ -828,6 +923,7 @@ async def main():
         await s4.results(pay)
         await s4b.results(pay)
         await s3.results()
+        for s in s6.values(): await s.results()
         for mk in [k for k, m in live.items() if time.time() > m.start_ts + m.window_s + 900]: live.pop(mk)
         fair.prune(time.time())
 
@@ -843,7 +939,8 @@ async def main():
     probe = {}
     async def report():
         bk = lambda mk: ub(mk) or s3.books.get(mk)
-        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a4b, a5)],
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a4b, a5, a6)],
+               "side6": [{"k": k, "n": len(a.rows), "wins": sum(r["pnl"] > 0 for r in a.rows), "pnl": round(sum(r["pnl"] for r in a.rows), 2)} for k, a in a6x.items()],
                "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
         t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
 
@@ -867,12 +964,16 @@ async def main():
                     probe[slug] = now
                     with open(OUT / "meting.jsonl", "a") as fh:
                         fh.write(json.dumps([round(now, 1), slug, m.condition_id, round(m.start_ts + m.window_s - now), round(f, 4), b.bid, b.ask, q.yes_bid, q.yes_price, round(m.p_model_yes, 4), round(q.p_model_yes, 4)]) + "\n")
+            for slug, q in B.items():
+                if q.window_s == 900 and q.asset in s6:
+                    try: s6[q.asset].step(q, now)
+                    except Exception as ex: logger.exception(f"stap 6: {ex}")
             if len(probe) > 400: probe.clear()
             await asyncio.sleep(max(0.0, 0.06 - (time.monotonic() - t0)))
     finally:
         for t in list(tasks): t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for a in (a1, a2, a3, a4, a4b, a5): a.save()
+        for a in (a1, a2, a3, a4, a4b, a5, a6, *a6x.values()): a.save()
         await pf.close(); await pm.close()
         if http.s: await http.s.close()
 
