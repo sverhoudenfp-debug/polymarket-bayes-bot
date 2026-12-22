@@ -724,8 +724,9 @@ class PairStrategy:
 class PairStrategyB(PairStrategy):
     """4B (22 dec 2026): als strategie 4, met drie verschillen: het echte Polymarket-tarief (sinds 20 nov 2026: 0,05 alleen voor
     BTC 5m/15m, andere munten 0,01), kopen vanaf 1 cent voordeel, en geen nieuwe koop in de laatste 90 s.
-    Sinds 22 dec 2026 15:00 (keuze eigenaar): hoogstens 15% van het saldo per ronde; groeit en krimpt mee."""
-    EDGE, MIN_LEFT, ROUND_PCT = 0.01, 90.0, 0.15
+    De grens van 15% van het saldo per ronde stond alleen op 22 dec 2026 van 15:01 tot ongeveer 15:30 aan; op verzoek van de
+    eigenaar weer uit in de test. Voor de live versie is 15% wel afgesproken (ROUND_PCT = 0.15)."""
+    EDGE, MIN_LEFT = 0.01, 90.0
 
     @staticmethod
     def fee_alt(p): return 0.01 * p * (1 - p)
@@ -774,7 +775,7 @@ async def main():
     a2 = Account("2", "Polymarket als kompas", "Koopt alleen als predict.fun na kosten duidelijk goedkoper is dan Polymarket.", OUT)
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
-    a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, niet in de laatste 90 seconden, en hoogstens 15% van het saldo per ronde.", OUT)
+    a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, en geen koop meer in de laatste 90 seconden.", OUT)
     a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
     poly_now = {}
     tasks, live, polymid = set(), {}, {}
