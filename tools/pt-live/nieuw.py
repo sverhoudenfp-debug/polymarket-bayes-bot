@@ -717,12 +717,15 @@ class PairStrategy:
             self.a.n["pf"] += g1; self.a.n["pm"] += g2; p["x"]["uit"] = [y, z]
             same = min(p["yes"], p["no"]) < EPS or y == z
             self.a.close(slug, "uitslag" if same else "beide gewonnen" if g1 + g2 > 1 else "beide verloren", got=g1 + g2)
-        n = self.a.n
-        # geld weer gelijk verdelen (in het echt: overmaken) zodra niets openstaat en één potje onder de $100-grens zit
-        if not self.a.pos and not self.busy and min(n["pf"], n["pm"]) < min(self.CAP, self.a.cash / 2) - 1:
-            n["pf"] = n["pm"] = self.a.cash / 2; n["moves"] += 1; self.a.save()
+        self.rebalance()
         for d in (self.wait, self.chk):
             for k in [k for k, t in d.items() if now - t > 3600]: d.pop(k)
+
+    def rebalance(self):
+        """Geld weer gelijk verdelen (in het echt: overmaken) zodra niets openstaat en één potje onder de $100-grens zit."""
+        n = self.a.n
+        if not self.a.pos and not self.busy and min(n["pf"], n["pm"]) < min(self.CAP, self.a.cash / 2) - 1:
+            n["pf"] = n["pm"] = self.a.cash / 2; n["moves"] += 1; self.a.save()
 
 
 class PairStrategyB(PairStrategy):
@@ -867,6 +870,7 @@ async def main():
     a3 = Account("3", "Langzame markten", "Sport, politiek en nieuws: koopt goedkoper in dan op Polymarket en verkoopt weer.", OUT)
     a4 = Account("4", "Twee platforms tegelijk", "Koopt Up op het ene en Down op het andere platform als dat samen minder dan $1 kost en de startprijzen gunstig liggen.", OUT)
     a4b = Account("4B", "Twee platforms, verbeterd", "Als strategie 4, maar met de juiste kosten per munt, vanaf 1 cent voordeel, en geen koop meer in de laatste 90 seconden.", OUT)
+    a4l = Account("4L", "Strategie 4, zoals live", "Dezelfde regels als strategie 4, maar uitgevoerd door het live-programma: met de echte wachttijden en zonder kopen onder $1. Later begonnen dan 4.", OUT)
     a5 = Account("5", "Alleen de dure kant", "Als strategie 2, maar koopt alleen een kant die 85 cent of meer kost: vaak een kleine winst, soms een groter verlies.", OUT)
     a6 = Account("6", "Bitcoin 15 min: met de koers mee", "Alleen Bitcoin 15 minuten op Polymarket. Koopt 5 aandelen als de koers al die kant op gaat en de prijs na kosten toch minstens 2 cent te laag is.", OUT)
     a6x = {k: Account("6" + k, k, "", OUT) for k in ("ETH", "SOL", "XRP")}                  # meting, telt niet mee
@@ -888,6 +892,12 @@ async def main():
     s5 = PriceyStrategy(a5, ubook, spawn)
     s4 = PairStrategy(a4, http, ubook, lambda slug: poly_now.get(slug), spawn)
     s4b = PairStrategyB(a4b, http, ubook, lambda slug: poly_now.get(slug), spawn); s4b.base = s4.base     # zelfde gemeten afwijking
+    sys.modules.setdefault("nieuw", sys.modules[__name__])             # pair_live erft van precies deze klassen
+    from pair_live import DryPair, DryPf, DryPm, Ledger
+    led = Ledger(OUT / "s4L-pf.db")
+    s4l = DryPair(a4l, http, ubook, lambda slug: poly_now.get(slug), spawn, DryPf(led, ubook, 0.0),
+                  DryPm(OUT / "s4L-pm.db", lambda slug: poly_now.get(slug), lambda slug: FEE_RATES.get(getattr(poly_now.get(slug), "id", None), 0.05), 0.0), led, OUT / "STOP-4L")
+    s4l.base = s4.base
     s6 = {k: TrendStrategy(a, k, http, pm._hub, lambda x: (pm._klines.get(x), pm._kl_ts.get(x, 0)), lambda slug: poly_now.get(slug), lambda q: FEE_RATES.get(q.id, 0.05), spawn)
           for k, a in {"BTC": a6, **a6x}.items()}
 
@@ -922,6 +932,7 @@ async def main():
                     if hit: a.close(mk, "uitslag", hit[0] / hit[2])
         await s4.results(pay)
         await s4b.results(pay)
+        await s4l.results(pay)
         await s3.results()
         for s in s6.values(): await s.results()
         for mk in [k for k, m in live.items() if time.time() > m.start_ts + m.window_s + 900]: live.pop(mk)
@@ -939,12 +950,13 @@ async def main():
     probe = {}
     async def report():
         bk = lambda mk: ub(mk) or s3.books.get(mk)
-        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a4b, a5, a6)],
+        doc = {"t": time.time(), "started": float(started.read_text()), "rows": [a.summary(bk) for a in (a1, a2, a3, a4, a4l, a4b, a5, a6)],
                "side6": [{"k": k, "n": len(a.rows), "wins": sum(r["pnl"] > 0 for r in a.rows), "pnl": round(sum(r["pnl"] for r in a.rows), 2)} for k, a in a6x.items()],
                "rpm": sum(time.time() - t < 60 for t in http.calls), "markets": len(live), "slow": s3.stats}
         t = OUT / "nieuw.json.tmp"; t.write_text(json.dumps(doc)); t.replace(OUT / "nieuw.json")
 
-    await pf.snapshot(); await pm.snapshot()
+    first = await pf.snapshot(); poly_now.update({m.slug: m for m in await pm.snapshot()}); live.update({str(m.id): m for m in first})
+    await s4l.start(first)
     for fn, ev in ((trades, 4), (settle, 3), (universe, 3600), (slow_all, 60), (learn, 300), (slow_mine, 10), (report, 15)): spawn(forever(fn, ev))
     try:
         while True:
@@ -960,6 +972,8 @@ async def main():
                 try:
                     s1.step(m, b, f, fair.jump(slug, now) if f is not None else 1.0, now); s2.step(m, b, f, mid, now); s5.step(m, b, f, mid, now); s4.step(slug, m, q, b, now); s4b.step(slug, m, q, b, now)
                 except Exception as ex: logger.exception(f"stap: {ex}")
+                try: s4l.step(slug, m, q, b, now)
+                except Exception as ex: logger.exception(f"stap 4L: {ex}")
                 if f is not None and b and b.ok and now - probe.get(slug, 0) > 10:
                     probe[slug] = now
                     with open(OUT / "meting.jsonl", "a") as fh:
@@ -973,7 +987,7 @@ async def main():
     finally:
         for t in list(tasks): t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        for a in (a1, a2, a3, a4, a4b, a5, a6, *a6x.values()): a.save()
+        for a in (a1, a2, a3, a4, a4l, a4b, a5, a6, *a6x.values()): a.save()
         await pf.close(); await pm.close()
         if http.s: await http.s.close()
 

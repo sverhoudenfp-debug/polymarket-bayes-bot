@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sqlite3
 import stat
 import time
 from dataclasses import dataclass
@@ -28,6 +27,8 @@ from pathlib import Path
 import httpx
 from loguru import logger
 
+from pm_store import CENT, E6, EMPTY, FILLED, NEW, SENT, UNKNOWN, Fill, PmError, Store
+
 SDK_VERSION = "0.24.0"
 GEO_URL = "https://polymarket.com/api/geoblock"
 # docs.polymarket.com/api-reference/geoblock (22 dec 2026): hier mag je via de API niets openen.
@@ -35,17 +36,9 @@ API_BLOCKED = set("AR AU BY BE BI BR CF CD ET FR DE IQ IT LB LY MM NZ NI KP PL R
 API_BLOCKED_REGIONS = {"CA": {"BC", "ON", "AB", "QC"}, "UA": {"43", "14", "09"}}
 FRONTEND_ONLY = set("IE JP MT NL KR".split())                         # website beperkt, API volgens Polymarket niet
 
-NEW, SENT, UNKNOWN, FILLED, EMPTY = "NEW", "SENT", "UNKNOWN", "FILLED", "EMPTY"
-E6 = D(1_000_000)
-CENT = D("0.01")
-
-
-class PmError(Exception): """Order niet verstuurd; er is zeker niets gekocht of verkocht."""
-
-
 @dataclass(frozen=True)
 class Limits:
-    max_order_usd: D = D(10)                                          # per koop, inclusief kosten
+    max_order_usd: D = D(16)                                          # per koop, inclusief kosten
     max_open_usd: D = D(100)                                          # samen in open posities en lopende kopen
     min_price: D = D("0.02")
     max_price: D = D("0.98")
@@ -55,20 +48,6 @@ class Limits:
     geo_every_s: float = 600.0
     unknown_s: float = 12.0                                           # zo lang zonder enig spoor: order is er nooit gekomen
     resolve_s: float = 45.0
-
-
-@dataclass(frozen=True)
-class Fill:
-    ok: bool                                                          # True = er is iets gekocht/verkocht
-    shares: D = D(0)
-    usd: D = D(0)                                                     # zonder kosten
-    fee: D = D(0)
-    why: str = ""
-    row: int = 0
-    unsure: bool = False                                              # True = nog niet zeker; eerst uitzoeken
-
-    @property
-    def price(self): return self.usd / self.shares if self.shares else D(0)
 
 
 def dec(x): return x if isinstance(x, D) else D(str(x))
@@ -162,6 +141,8 @@ class Sdk:
             if t.taker_order_id.lower() == oid.lower(): out.append(t)
         return out
 
+    async def _cond(self, token): await self.meta(token); return await self.c._ctx.order_metadata._conditions.get(token, self._no_condition)
+
     async def _no_condition(self): raise PmError("markt onbekend")
 
     async def cancel(self, oid): return await self.c.cancel_order(order_id=oid)
@@ -190,49 +171,6 @@ class Sdk:
     async def redeem(self, condition):
         h = await self.c.redeem_positions(condition_id=condition)
         return await h.wait()
-
-
-class Store:
-    """Logboek van alle orders. Wordt op schijf gezet voordat een order de deur uit gaat."""
-
-    def __init__(self, path):
-        self.db = sqlite3.connect(str(path)); self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL"); self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, t REAL, tag TEXT, token TEXT, side TEXT, kind TEXT, qty TEXT, lim TEXT, oid TEXT UNIQUE,
-          state TEXT, shares TEXT DEFAULT '0', usd TEXT DEFAULT '0', fee TEXT DEFAULT '0', trades TEXT DEFAULT '[]', settled TEXT DEFAULT '', why TEXT DEFAULT '', held TEXT DEFAULT '0');
-        CREATE TABLE IF NOT EXISTS done(token TEXT PRIMARY KEY, t REAL, payout TEXT, shares TEXT);""")
-        self.db.commit()
-
-    def add(self, **k):
-        c = self.db.execute(f"INSERT INTO orders({','.join(k)}) VALUES({','.join('?' * len(k))})", [str(v) if isinstance(v, D) else v for v in k.values()])
-        self.db.commit(); return c.lastrowid
-
-    def set(self, i, **k):
-        self.db.execute(f"UPDATE orders SET {','.join(x + '=?' for x in k)} WHERE id=?", [str(v) if isinstance(v, D) else v for v in k.values()] + [i]); self.db.commit()
-
-    def row(self, i): return self.db.execute("SELECT * FROM orders WHERE id=?", (i,)).fetchone()
-    def loose(self): return self.db.execute("SELECT * FROM orders WHERE state IN (?,?,?) ORDER BY id", (NEW, SENT, UNKNOWN)).fetchall()
-    def unsettled(self): return self.db.execute("SELECT * FROM orders WHERE state=? AND settled='' ORDER BY id", (FILLED,)).fetchall()
-
-    def positions(self):
-        """{token: (aandelen, wat ze gekostten inclusief kosten)}, zonder afgeronde markten."""
-        out = {}
-        for r in self.db.execute("SELECT * FROM orders WHERE state=? AND token NOT IN (SELECT token FROM done) ORDER BY id", (FILLED,)):
-            n, c = out.get(r["token"], (D(0), D(0))); s = D(r["shares"])
-            if r["side"] == "BUY": n, c = n + s, c + D(r["usd"]) + D(r["fee"])
-            elif n > 0: c -= c * min(s, n) / n; n = max(D(0), n - s)
-            out[r["token"]] = (n, c)
-        return {k: v for k, v in out.items() if v[0] > 0}
-
-    def finish(self, token, payout, shares):
-        self.db.execute("INSERT OR IGNORE INTO done VALUES(?,?,?,?)", (token, time.time(), str(payout), str(shares))); self.db.commit()
-
-    def result(self):
-        """Echte winst of verlies van alles wat helemaal klaar is, inclusief kosten."""
-        s = D(0)
-        for r in self.db.execute("SELECT * FROM orders WHERE state=?", (FILLED,)): s += (-1 if r["side"] == "BUY" else 1) * D(r["usd"]) - D(r["fee"])
-        return s + sum((D(r["payout"]) for r in self.db.execute("SELECT payout FROM done")), D(0)) + sum((c for _, c in self.positions().values()), D(0))
 
 
 class PolyLive:
@@ -492,6 +430,15 @@ class PolyLive:
         n = self.s.positions().get(token, (D(0),))[0]; per_share = dec(per_share)
         if per_share not in (D(0), D("0.5"), D(1)): raise PmError("vreemde uitslag")
         self.s.finish(token, n * per_share, n); return n * per_share
+
+    async def claim(self, slug, token):
+        """Winst ophalen (redeem). True als er niets meer op te halen is. Kan alleen met een relayer-sleutel; anders doet de eigenaar het."""
+        if (await self.x.balance(token))[0] < D("0.01"): return True
+        r = self.s.db.execute("SELECT payout FROM done WHERE token=?", (token,)).fetchone()
+        if r and D(r["payout"]) == 0: return True
+        try: await self.x.redeem(await self.x._cond(token))
+        except Exception as ex: logger.warning(f"ophalen op Polymarket: {type(ex).__name__}: {str(ex)[:80]}"); return False
+        return (await self.x.balance(token))[0] < D("0.01")
 
     async def refresh(self):
         """Regelmatig aanroepen (bv. elke 30 s): echt saldo, land, losse eindjes. Zet kopen uit zodra iets niet klopt."""

@@ -205,7 +205,7 @@ def test_verkopen_stopt_op_tijd_en_nooit_onder_de_bodem(tmp_path):
 def test_grenzen(tmp_path):
     async def t():
         async with world(tmp_path, max_open_usd=D(6)) as (b, n):
-            for a, m in (((UP, 4, .47, .48), "aandelen"), ((UP, 5, .47, .99), "grenzen"), ((UP, 5, .01, .02), "grenzen"), ((UP, 5, .48, .47), "grenzen"), ((UP, 30, .47, .48), "groter"), ((UP, 5, .10, .11), r"\$1"), (("123", 5, .47, .48), "voorbereid"), ((UP, 5, .47, .475), "niet gemaakt")):
+            for a, m in (((UP, 4, .47, .48), "aandelen"), ((UP, 5, .47, .99), "grenzen"), ((UP, 5, .01, .02), "grenzen"), ((UP, 5, .48, .47), "grenzen"), ((UP, 40, .47, .48), "groter"), ((UP, 5, .10, .11), r"\$1"), (("123", 5, .47, .48), "voorbereid"), ((UP, 5, .47, .475), "niet gemaakt")):
                 with pytest.raises(P.PmError, match=m): await b.buy(*a)
             assert not n.posts; assert (await b.buy(UP, 5, .47, .48)).ok and (await b.buy(DN, 5, .47, .48)).ok
             with pytest.raises(P.PmError, match="tegelijk open"): await b.buy(UP, 5, .47, .48)
