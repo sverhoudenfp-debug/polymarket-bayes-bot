@@ -1,0 +1,4 @@
+polymarket-client==0.24.0
+predict-sdk==0.0.22
+loguru
+aiohttp
