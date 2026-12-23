@@ -15,7 +15,7 @@ const usd = (x: number) => `${x >= 0 ? "+" : "−"}$${Math.abs(x).toFixed(2)}`;
 const hhmmss = (t: number) => new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const hhmm = (t: number) => new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 
-type Blip = { r: number; tr: number; best: number | null; hit: boolean; bought: boolean; confirm: boolean; ping: number; seen: boolean; trail: [number, number][]; lastTrail: number };
+type Blip = { r: number; tr: number; best: number | null; hit: boolean; bought: boolean; confirm: boolean; ping: number; seen: boolean; hold?: string; trail: [number, number][]; lastTrail: number };
 type Packet = { a: A; from: 0 | 1; t0: number; dur: number; txt?: string; sum?: number; done?: boolean };
 type Float = { a: A; t0: number; text: string; color: string };
 type Burst = { a: A; t0: number; color: string };
@@ -80,7 +80,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
   }, []);
   // rustige momenten: laat zien welke controles de bot steeds doet (deze doet hij echt)
   useEffect(() => {
-    const idle = [
+    const idle = P.idle ? P.idle.map((x) => () => x) : [
       () => `orderboeken van ${P.pm} en ${P.k} ververst`,
       () => P.gapRule ? `startprijzen ${P.pm} ↔ ${P.k} vergeleken: combinatie met "allebei verlies"-gebied geblokkeerd` : `startprijs ${P.pm} ↔ ${P.k} vergeleken: zelfde ronde`,
       () => "kosten van beide platforms meegerekend in de prijs per paar",
@@ -116,7 +116,8 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       b.best = best; b.seen = best !== null;
       b.bought = !!r?.fills?.length;
       b.confirm = !!r?.note?.includes("bevestiging");
-      const d = best === null ? null : best - s.cfg.maxCombined;
+      b.hold = r ? live.hold?.[r.id] : undefined;
+      const d0 = best === null ? null : best - s.cfg.maxCombined, d = b.hold && d0 !== null ? Math.max(0.004, d0) : d0;   // mag niet: nooit in de koopzone tekenen
       b.hit = d !== null && d <= 1e-9;
       b.tr = radOf(d);
       s.scope[a] = tk.slice(-200).map((t) => ({ t: t.t, v: bestOf(t) })).filter((p): p is { t: number; v: number } => p.v !== null);
@@ -138,7 +139,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
           s.flash = [now, now + 90];
           s.beat = now;
           if (!cmpDone && last) {
-            const L = legs(last, P);
+            const L = live.hold?.[r.id] ? null : legs(last, P);
             if (L) {
               const diff = L.sum - s.cfg.maxCombined;
               push({ kind: "cmp", coin: a, text: `${L.pm} ${cents(L.pmv, 0)} + ${L.k} ${cents(L.kv, 0)} = ${cents(L.sum)}  ${diff > 0 ? `· ${cents(diff)} te duur` : "· ONDER DE GRENS"}` });
@@ -150,10 +151,10 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       // kans gevonden / verdwenen
       const was = s.hit[r.id] ?? false;
       if (b.hit && !was && !b.bought) {
-        push({ kind: "hit", coin: a, text: `◆ gat gevonden: paar voor ${cents(best!)} — tweede controle…` }, true);
-        fire("hit", "Gat gevonden", `${COIN[a].n} · paar voor ${cents(best!)} · tweede controle…`, a);
+        push({ kind: "hit", coin: a, text: P.hitText ? `◆ kans: paar voor ${cents(best!)} — ${P.hitText}` : `◆ gat gevonden: paar voor ${cents(best!)} — tweede controle…` }, true);
+        fire("hit", P.hitText ? "Kans" : "Gat gevonden", `${COIN[a].n} · paar voor ${cents(best!)} · ${P.hitText ?? "tweede controle…"}`, a);
       }
-      if (!b.hit && was && !b.bought) push({ kind: "warn", coin: a, text: "gat weer dicht voordat het 2× gezien werd — niet gekocht" });
+      if (!b.hit && was && !b.bought) push({ kind: "warn", coin: a, text: P.goneText ?? "gat weer dicht voordat het 2× gezien werd — niet gekocht" });
       s.hit[r.id] = b.hit;
       // gekocht
       const nf = r.fills?.length ?? 0, pf = s.fills[r.id];
@@ -375,13 +376,13 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
         const lx = below ? Math.max(30, Math.min(W - 30, x)) : x + (x < cx ? -20 : 20), ly = below ? y + 24 : y - 2;
         ctx.fillText(COIN[a].n, lx, ly);
         ctx.font = font(11, 500); ctx.fillStyle = b.hit ? HIT : b.bought ? BUY : "rgba(200,212,230,.75)";
-        ctx.fillText(b.bought ? "gekocht" : b.best === null ? (below ? "–" : "wacht op prijs") : cents(b.best), lx, ly + 13);
+        ctx.fillText(b.bought ? "gekocht" : b.best === null ? (below ? "–" : "wacht op prijs") : b.hold && !below ? `${cents(b.best)} · mag nu niet` : cents(b.best), lx, ly + 13);
         ctx.globalAlpha = 1;
       }
 
       // vizier: volgt de munt die het dichtst bij een kans zit
       let bestA: A | null = null;
-      for (const a of COINS) { const b = s.blips[a]; if (b.best !== null && !b.bought && (bestA === null || b.best < (s.blips[bestA].best ?? 9))) bestA = a; }
+      for (const a of COINS) { const b = s.blips[a]; if (b.best !== null && !b.bought && !b.hold && (bestA === null || b.best < (s.blips[bestA].best ?? 9))) bestA = a; }
       if (bestA) {
         const [tx, ty] = pos(bestA), rt = s.ret;
         if (!rt.on) { rt.x = tx; rt.y = ty; rt.on = true; }
@@ -503,7 +504,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
   // tellers voor onder de radar
   const all = live.rounds.flatMap((r) => live.ticks[r.id] ?? []);
   const checks = all.length;
-  const bests = all.map(bestOf).filter((x): x is number => x !== null);
+  const bests = live.rounds.flatMap((r) => (live.hold?.[r.id] ? [] : live.ticks[r.id] ?? [])).map(bestOf).filter((x): x is number => x !== null);
   const lowest = bests.length ? Math.min(...bests) : null;
   const chances = live.rounds.filter((r) => r.fills?.length).length;
 

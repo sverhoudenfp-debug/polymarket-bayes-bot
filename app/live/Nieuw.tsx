@@ -74,8 +74,8 @@ export function EchtKaart({ v, now }: { v: Echt4; now: number }) {
   const old = now ? now / 1000 - v.t > 180 : false;
   return (
     <section id="lv-echt4" className="nw cx-in">
-      <div className="cx-h2"><span>Strategie 4</span><b>Echt geld · predict.fun en Polymarket</b><em>{old ? "Geen nieuwe gegevens: de bot staat stil" : v.stop ? "Noodstop aan: koopt niets" : "Aan"}</em></div>
-      <div className="nw-grid">
+      <div className="cx-h2"><span>Strategie 4</span><b>Resultaat met echt geld</b><em>{old ? "Geen nieuwe gegevens: de bot staat stil" : v.stop ? "Noodstop aan: koopt niets" : "Aan"}</em></div>
+      <div className="nw-grid r4-res">
         <article className="cx-card nw-c">
           <h3><i>4</i>Resultaat</h3>
           <div className="nw-big"><b className={tone(v.pnl)}>{usd(v.pnl)}</b><span>resultaat · vandaag <em className={tone(v.today)}>{usd(v.today)}</em></span></div>
@@ -91,7 +91,7 @@ export function EchtKaart({ v, now }: { v: Echt4; now: number }) {
         </article>
         <article className="cx-card nw-c">
           <h3>Open rondes</h3>
-          {v.open.length ? <ul>{v.open.map((x, i) => <li key={`${x.title}${i}`}><span>{x.title}</span><time>Up {x.yes} · Down {x.no}</time><b>${x.in.toFixed(2)}</b></li>)}</ul> : <p className="nw-e">Er staat niets open.</p>}
+          {v.open.length ? <ul>{v.open.map((x, i) => <li key={`${x.title}${i}`}><span>{x.title}</span><time>predict {x.yes} · Poly {x.no}</time><b>${x.in.toFixed(2)}</b></li>)}</ul> : <p className="nw-e">Er staat niets open.</p>}
           {v.unclaimed ? <p className="nw-m">{v.unclaimed} {v.unclaimed === 1 ? "ronde wacht" : "rondes wachten"} nog op uitbetaling.</p> : null}
         </article>
         <article className="cx-card nw-c">

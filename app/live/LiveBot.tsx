@@ -6,11 +6,12 @@ import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, us
 import { type B3, B3Mark, type B3Row, Feed, Hero, Insights, Kpis, Live, useNow } from "../Bot3";
 import { Analysis, SectionNav, type Tr } from "../Stats";
 import Nieuw, { type Echt4, EchtKaart, type LabDoc } from "./Nieuw";
+import Radar from "./Radar";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const STORE = "bot3-live-code";
-const NAV: [string, string][] = [["lv-status", "Status"], ["lv-echt4", "Strategie 4"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
+const NAV: [string, string][] = [["lv-radar", "Strategie 4"], ["lv-echt4", "Resultaat"], ["lv-status", "Bot 3"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
 
 type Now = {
   t: number; rev: string; running: boolean; stop: boolean; bot_t?: number | null; started?: number | null; usdt?: number | null; bnb?: number | null;
@@ -112,14 +113,14 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
   const trades = useMemo<Tr[]>(() => (b?.curve ?? []).map(([t, , d, label]) => ({ t: t * 1000, pnl: d ?? 0, label: label ?? "" })), [b]);
   const s = state(n, age, err);
   const started = !!b && b.start > 0;
-  const nav = useMemo(() => NAV.filter(([id]) => id === "lv-status" || (id === "lv-lab" && !!lab) || (id === "lv-echt4" && !!pair) || (id !== "lv-lab" && id !== "lv-echt4" && started && (b!.trades > 0 || !["b3-cijfers", "b3-inzichten", "b3-analyse"].includes(id)) && (n?.running || id !== "b3-live"))), [started, b, n?.running, lab, pair]);
+  const nav = useMemo(() => NAV.filter(([id]) => id === "lv-status" || (id === "lv-lab" && !!lab) || ((id === "lv-echt4" || id === "lv-radar") && !!pair) || (id !== "lv-lab" && id !== "lv-echt4" && id !== "lv-radar" && started && (b!.trades > 0 || !["b3-cijfers", "b3-inzichten", "b3-analyse"].includes(id)) && (n?.running || id !== "b3-live"))), [started, b, n?.running, lab, pair]);
 
   return (
     <>
       <header className="cx-top">
         <div className="cx-brand">
           <B3Mark />
-          <div><b>Bot 3 live · predict.fun</b><span>BTC, ETH, BNB · 5 en 15 min Up/Down · <strong className="lv-real">echt geld</strong></span></div>
+          <div><b>{pair ? "Live met echt geld" : "Bot 3 live · predict.fun"}</b><span>BTC, ETH, BNB · 5 en 15 min Up/Down · <strong className="lv-real">echt geld</strong></span></div>
         </div>
         <div className="cx-top-r">
           <span className={`cx-live ${s.c === "ok" ? "on" : ""}`}><i />{s.short}</span>
@@ -130,6 +131,9 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
       </header>
       {started ? <SectionNav items={nav} ready={!!now} /> : null}
 
+      {pair ? <Radar code={code} stopped={pair.stop} /> : null}
+      {pair ? <EchtKaart v={pair} now={now} /> : null}
+
       {!loaded && !err ? <section className="cx-card cx-in"><p className="b3-muted">Gegevens laden…</p></section> : (
         <section id="lv-status" className={`cx-card lv-status ${s.c} cx-in`}>
           <div className="lv-say" role="status"><i aria-hidden /><div><b>{s.title}</b><p>{s.text}</p></div></div>
@@ -137,7 +141,6 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
         </section>
       )}
 
-      {pair ? <EchtKaart v={pair} now={now} /> : null}
       {lab ? <Nieuw d={lab} now={now} /> : null}
 
       {b && started ? (

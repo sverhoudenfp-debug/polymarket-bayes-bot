@@ -11,9 +11,9 @@ export const COIN_INFO: Record<A, Omit<CoinInfo, "ang">> = {
 };
 
 export type Prof = {
-  id: "6" | "10";
+  id: "6" | "10" | "4";
   /** tabelvoorvoegsel in de database (…_rounds, …_ticks, …_stats) */
-  table: "pm_xu15" | "pm_xp";
+  table: "pm_xu15" | "pm_xp" | "";
   venue: "us" | "pf";
   title: string;
   sub: string;
@@ -30,6 +30,10 @@ export type Prof = {
   accent: string;
   /** strategie 10: combinatie blokkeren als de startprijzen te ver uit elkaar liggen (deel van de prijs) */
   gapRule: boolean;
+  /** eigen teksten in het logboek; zonder deze gelden de standaardteksten (vaste winst, twee keer controleren) */
+  idle?: string[];
+  hitText?: string;
+  goneText?: string;
 };
 
 const withAng = (coins: A[], ang: number[]) => Object.fromEntries(coins.map((a, i) => [a, { ...COIN_INFO[a], ang: ang[i] }])) as Record<string, CoinInfo>;
@@ -44,6 +48,22 @@ export const S10: Prof = {
   id: "10", table: "pm_xp", venue: "pf", title: "Strategie 10", sub: "Polymarket ⇄ predict.fun · 5 + 15 min Up/Down · startprijs-regel · nep-geld", core: "S10",
   coins: ["btc", "eth", "bnb"], coinMap: withAng(["btc", "eth", "bnb"], [-1.5708, 0.5236, 2.618]), tfs: [5, 15],
   pm: "Polymarket", k: "predict.fun", kYes: "Omhoog", kNo: "Omlaag", fees: "Polymarket + predict.fun", accent: "#f0b90b", gapRule: true,
+};
+
+/** Strategie 4 met echt geld. Anders dan bij 6 en 10 is de winst hier NIET vast: heel soms verliezen beide kanten. */
+export const S4: Prof = {
+  id: "4", table: "", venue: "pf", title: "Strategie 4", sub: "Polymarket ⇄ predict.fun · 5 + 15 min Up/Down · echt geld", core: "S4",
+  coins: ["btc", "eth", "bnb"], coinMap: withAng(["btc", "eth", "bnb"], [-1.5708, 0.5236, 2.618]), tfs: [5, 15],
+  pm: "Polymarket", k: "predict.fun", kYes: "Up", kNo: "Down", fees: "Polymarket + predict.fun", accent: "#3ddc97", gapRule: true,
+  hitText: "voordeel groot genoeg", goneText: "kans weer weg",
+  idle: [
+    "orderboeken van Polymarket en predict.fun ververst",
+    "startprijzen van beide platforms vergeleken: alleen de veilige kant mag",
+    "kosten van beide platforms meegerekend in de prijs per paar",
+    "eerst predict.fun, daarna meteen de andere kant op Polymarket",
+    "lukt de tweede koop niet, dan wordt de eerste terugverkocht",
+    "laatste minuut van een ronde: niet meer kopen",
+  ],
 };
 
 export const PROFS = { "6": S6, "10": S10 } as const;

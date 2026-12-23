@@ -16,7 +16,7 @@ export type A = "btc" | "eth" | "sol" | "xrp" | "bnb";
 export type LFill = { at: string; pairs: number; combined: number; net_expected: number; pm_side?: string; k_side?: string };
 export type LRound = { id: number; asset: A; status: string; pairs: number | null; net_expected: number | null; invested: number | null; note: string | null; fills: LFill[] | null; start_ts: string; pm_open_price?: number | null; k_target?: number | null; max_gap_pct?: number | null; min_buffer_pct?: number | null };
 export type LTick = { id: number; round_id: number; ts: string; t: number; pm_up_ask: number | null; pm_down_ask: number | null; k_yes_ask: number | null; k_no_ask: number | null; c_up_no: number | null; c_down_yes: number | null };
-export type LiveState = { start: number; win: number; rounds: LRound[]; ticks: Record<number, LTick[]>; last: number; rev: number; blocked: Record<number, string[]> };
+export type LiveState = { start: number; win: number; rounds: LRound[]; ticks: Record<number, LTick[]>; last: number; rev: number; blocked: Record<number, string[]>; /** ronde waarin nu niet gekocht mag worden, met de reden */ hold?: Record<number, string> };
 
 export const W15 = 900_000;
 export const bestOf = (t?: LTick | null) => {

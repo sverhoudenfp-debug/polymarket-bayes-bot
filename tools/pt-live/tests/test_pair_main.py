@@ -92,15 +92,24 @@ def test_toestemming(monkeypatch, claim, antw, verwacht, gedaan):
     assert asyncio.run(M.permit()) == verwacht and n["calls"] == gedaan and n["dicht"] == 1
 
 
-def test_doorsturen(monkeypatch):
+def test_doorsturen():
+    import httpx
     import pair_dash as P
     got = {}
-    class R:
-        def __enter__(s): return s
-        def __exit__(s, *a): pass
-        def read(s): return b"true"
-    monkeypatch.setattr(P.urllib.request, "urlopen", lambda q, timeout: got.update(u=q.full_url, b=json.loads(q.data)) or R())
-    assert P.push("https://x/", "k", "c", {"n": 1}) and got["u"].endswith("/rpc/pf_live_put") and got["b"]["p_kind"] == "pair" and got["b"]["p_doc"] == {"n": 1}
+    def srv(q): got.update(u=str(q.url), b=json.loads(q.content)); return httpx.Response(200, json=True)
+    assert P.push(httpx.Client(transport=httpx.MockTransport(srv)), "https://x/", "k", "c", "radar", {"n": 1}) and got["u"].endswith("/rpc/pf_live_put") and got["b"] == {"p_code": "c", "p_kind": "radar", "p_doc": {"n": 1}}
+
+
+def test_radar_laat_hetzelfde_zien_als_de_strategie(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); rows, px = x.look(time.time()); assert rows[0]["d"] == 1 and rows[0]["n"] == 0 and rows[1] is None and px[0][:4] == [510, 500, 570, 440]
+            s = x.s; b = r.feed.book(r.m.id); assert px[0][4] == round((s.cost(s.levels(b, True), s.N) / s.N + s.poly(r.slug, False)) * 1000)
+            n = r.w.submits; [await x.radar() for _ in range(12)]; assert r.w.submits == n
+            await go(x); await x.radar(); d = json.loads((x.home / "radar.json").read_text()); q = d["r"][0]; assert q["n"] == 1 and .9 < q["c"] < 1 and q["e"] > 0 and len(d["x"]) == 8 and len(d["h"]) == 2 and len(json.dumps(d)) < 9000
+            r.q.ref_price = 100.0; rows, _ = x.look(time.time()); assert rows[0]["d"] == 0 and "dicht" in rows[0]["why"]
+            r.feed.b.clear(); r.q.yes_price = None; _, px = x.look(time.time()); assert px[0][:3] == [None, None, None] and px[0][4:] == [None, None]
+    run(t())
 
 
 def test_landcontrole_hapert(tmp_path, monkeypatch):

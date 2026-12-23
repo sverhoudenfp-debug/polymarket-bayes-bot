@@ -78,7 +78,7 @@ class Runner:
         import nieuw as N
         import pair_live as Q
         self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
-        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing = set(), {}, {}, None, 0.0, 0.0, [], "", None
+        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing, self.seen, self.past = set(), {}, {}, None, 0.0, 0.0, [], "", None, [], []
         self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
         self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N
 
@@ -143,11 +143,40 @@ class Runner:
 
     async def refresh(self): await self.pm.refresh()
 
+    def look(self, now):
+        """Wat de bot nu ziet, voor de radar op het dashboard. Rekent met dezelfde functies als de strategie, maar beslist niets."""
+        from bot.models import Side
+        s, rows, px = self.s, [], []; mk = {(m.asset, m.window_s): m for m in self.live.values() if m.start_ts <= now < m.start_ts + m.window_s}
+        c = lambda x: None if x is None else round(x * 1000)
+        for a, w in ((a, w) for w in (300, 900) for a in ("BTC", "ETH", "BNB")):
+            m = mk.get((a, w)); k = m.slug.removeprefix("pf-") if m else ""; q = self.q.get(k)
+            if m is None: rows.append(None); px.append(None); continue
+            o = self.feed.orderbook(m, Side.YES); b = self.N.Book(o["bids"], o["asks"], o["ts"]) if o else None; ok = b is not None and b.ok
+            base, g, why = s.base.get(a), None, ""
+            if q is None or not q.ref_price or not m.ref_price or not base: why = "startprijs nog niet bekend"
+            else:
+                g = (q.ref_price / m.ref_price - 1 - base[0]) * 1e4
+                if s.gap(m, q, now) is None: why = "startprijzen liggen te dicht bij elkaar" if abs(g) < 5 else "startprijzen kloppen niet"
+            cost = lambda up: (lambda x: None if x is None else x / s.N)(s.cost(s.levels(b, up), s.N)) if ok else None
+            two = lambda up: (lambda x, y: None if x is None or y is None else x + y)(cost(up), s.poly(k, not up) if q else None)
+            p = self.a.pos.get(k); half = min(p["yes"], p["no"]) if p else 0
+            rows.append({"s": m.start_ts, "g": None if g is None else round(g, 1), "d": 0 if why else 1 if g > 0 else -1, "why": why, "n": p["pairs"] if p and half > 1 else 0,
+                         "c": round(p["paid"] / half, 4) if half > 1 else None, "e": round(half - p["paid"], 2) if half > 1 else None, "sh": round(half, 1)})
+            px.append([c(b.ask) if ok else None, c(1 - b.bid) if ok else None, c(q.yes_price or None) if q else None, c(q.no_price or None) if q else None, c(two(True)), c(two(False))])
+        return rows, px
+
+    async def radar(self):
+        now = time.time(); rows, px = self.look(now); self.seen.append([round(now, 1), px])
+        if len(self.seen) % 5 == 0: self.past.append(self.seen[-1])
+        self.seen, self.past = self.seen[-10:] if len(self.seen) > 300 else self.seen, self.past[-24:]
+        f = Path(os.environ.get("RUNTIME_DIRECTORY") or self.home) / "radar.json"; t = f.with_suffix(".tmp")
+        t.write_text(json.dumps({"t": now, "stop": self.stop.exists(), "note": self.s.note, "limit": round(1 - self.s.EDGE, 3), "last": self.s.MIN_LEFT, "r": rows, "x": self.seen[-8:], "h": self.past}, separators=(",", ":"))); t.chmod(0o644); t.replace(f)
+
     def report(self):
         r = self.a.rows; day = time.time() // 86400 * 86400
         curve, by, c = [], {}, 0.0
         for x in r: c += x["pnl"]; curve.append(round(c, 2)); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
-        return {"curve": curve[::max(1, len(curve) // 120)] + curve[-1:], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds() or ("startprijzen worden nog gemeten: " + ", ".join(w) if (w := self.warming()) else ""), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
+        return {"curve": curve[::-max(1, len(curve) // 120)][::-1], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds() or ("startprijzen worden nog gemeten: " + ", ".join(w) if (w := self.warming()) else ""), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
                 "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "open": [{"title": p.get("title", s), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2)} for s, p in self.a.pos.items()],
                 "last": [{k: x[k] for k in ("t", "title", "pnl", "reason")} for x in r[-8:][::-1]], "unclaimed": len(self.led.rounds("closed=1 AND claim_pf=0")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
 
@@ -205,7 +234,7 @@ async def main():
         await PredictWalletEventStream(auth=r.ex.auth, on_event=r.pf.on_event, on_reconnect=lambda: None).run(asyncio.Event())
 
     async def tick(): await r.feed.wait_update(0.25); await r.tick()
-    loops = [asyncio.create_task(forever(f, e)) for f, e in ((tick, .05), (r.settle, 3), (r.guard, 3), (r.refresh, 30), (r.s.learn, 300), (r.write, 10), (account, 5))]
+    loops = [asyncio.create_task(forever(f, e)) for f, e in ((tick, .05), (r.settle, 3), (r.guard, 3), (r.refresh, 30), (r.s.learn, 300), (r.write, 10), (r.radar, 1), (account, 5))]
     await quit_.wait()
     for t in loops: t.cancel()
     await asyncio.gather(*loops, return_exceptions=True)

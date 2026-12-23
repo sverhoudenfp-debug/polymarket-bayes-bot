@@ -1804,3 +1804,13 @@ button.cx-btn { cursor: pointer; background: none; font-family: inherit; } butto
 .nw-c li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .nw-c li time { color: #7d8aa0; } .nw-c li b { font-variant-numeric: tabular-nums; }
 .nw .pos { color: var(--pos); } .nw .neg { color: var(--neg); } .nw .warn { color: var(--warn); }
 @media (max-width: 1000px) { .nw-grid { grid-template-columns: 1fr; } .nw-a { min-height: 0; } }
+/* strategie 4 echt geld: radar en paarprijzen */
+#lv-radar, #lv-echt4 { scroll-margin-top: 80px; }
+.r4-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; } .r4-top .cx-tf { gap: 8px; } .r4-top .cx-tf button { padding: 7px 16px; }
+.r4-pods { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.r4-c { margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--cx-line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; opacity: .55; }
+.r4-c.on { opacity: 1; border-color: rgba(61,220,151,.4); background: rgba(61,220,151,.05); }
+.r4-c span { grid-column: 1; display: flex; gap: 6px; font-size: 13px; color: #a3afc2; } .r4-c span b { color: #e8eef7; min-width: 42px; } .r4-c span em { margin-left: auto; font-style: normal; color: #e8eef7; font-variant-numeric: tabular-nums; }
+.r4-c strong { grid-column: 2; grid-row: 1 / span 2; align-self: center; min-width: 104px; text-align: right; font: 700 20px/1.15 var(--disp); color: #fff; font-variant-numeric: tabular-nums; } .r4-c strong.pos { color: var(--pos); } .r4-c small { display: block; font: 500 11px var(--disp); color: #8a97ab; }
+@media (max-width: 1100px) { .r4-pods { grid-template-columns: 1fr; } }
+@media (min-width: 1001px) { .r4-res { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
