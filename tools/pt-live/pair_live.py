@@ -251,7 +251,7 @@ class LivePair(N.PairStrategy):
     def __init__(self, acct, http, get_book, get_poly, spawn, pf, pm, ledger, stop_file, claim_pm=True):
         super().__init__(acct, http, get_book, get_poly, spawn)
         self.pf, self.pm, self.l, self.stop_file, self.claim_pm = pf, pm, ledger, Path(stop_file), claim_pm
-        self.warmed, self.second, self.note, self.ready, self.claim_at, self.fixes, self.claiming = {}, set(), "", False, {}, {}, False
+        self.warmed, self.second, self.note, self.ready, self.claim_at, self.fixes, self.claiming, self.hold = {}, set(), "", False, {}, {}, False, ""
 
     # ── beslissen: ongewijzigd uit de test, met alleen een slot ervoor ─────
     def step(self, slug, m, q, b, now):
@@ -267,6 +267,7 @@ class LivePair(N.PairStrategy):
     def blocked(self):
         if not self.ready: return "nog niet klaar met opstarten"
         if self.stop_file.exists(): return "noodstop staat aan"
+        if self.hold: return self.hold                                # er wordt geld verdeeld tussen de twee wallets (pair_move.py)
         return (self.pm.refusal() if hasattr(self.pm, "refusal") else self.pm.halt) or self.pf.blocked()
 
     async def warm(self, slug, q, m=None):

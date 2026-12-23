@@ -16,6 +16,7 @@ type S4 = {
   by: Record<string, [number, number]>; end: Record<string, [number, number]>;
   open: { title: string; up: boolean; yes: number; no: number; in: number; end: number; pairs: number; a?: Koop }[];
   last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number; a?: Koop }[]; unclaimed: number; orders: number; misses: number;
+  move?: { on: boolean; ok: boolean; busy: boolean; bad: string; say: string; low: number; last: { t: number; to: "predict" | "poly"; usd: number; got: number; s: string; test: boolean }[] };
 };
 type Reply = { ok: boolean; age?: number | null; pair?: S4 | null };
 const COIN: Record<string, { c: string; g: string }> = { BTC: { c: "#f7931a", g: "₿" }, ETH: { c: "#8c8cff", g: "Ξ" }, BNB: { c: "#f3ba2f", g: "◆" } };
@@ -58,9 +59,11 @@ function stand(v: S4 | null, age: number | null, err: boolean, loaded: boolean):
   if (age !== null && age > 60) return { c: "bad", kort: "Geen signaal", titel: `Al ${ago(age)} geen bericht van de bot`, tekst: "De cijfers hieronder zijn oud. Je weet nu niet zeker of de bot nog werkt." };
   const open = v.open.length ? ` ${v.open.length === 1 ? "De open ronde wordt" : `De ${v.open.length} open rondes worden`} gewoon afgemaakt.` : "";
   if (v.stop) return { c: "warn", kort: "Noodstop", titel: "De noodstop staat aan", tekst: `De bot kijkt mee, maar koopt niets.${open}` };
+  if (v.move?.busy) return { c: "warn", kort: "Verdeelt geld", titel: "Er wordt geld verdeeld over je twee wallets", tekst: "Dit duurt meestal ongeveer een minuut. Zolang koopt de bot niets. Daarna gaat hij vanzelf verder." };
   if (v.low) return { c: "warn", kort: "Let op", titel: "De bot kan minder of niets kopen", tekst: `${v.low[0].toUpperCase()}${v.low.slice(1)}.` };
   if (v.note) return { c: "bad", kort: "Koopt niet", titel: "De bot koopt nu niets", tekst: `Reden: ${v.note}. Is het probleem weg, dan gaat hij vanzelf verder.` };
   if (v.warm.length) return { c: "warn", kort: "Start op", titel: "De bot start op", tekst: `Hij meet nog de startprijzen van ${v.warm.join(", ")}. Dit kan een kwartier duren.` };
+  if (v.move?.bad) return { c: "warn", kort: "Let op", titel: "Geld verdelen is uitgezet", tekst: `${v.move.bad[0].toUpperCase()}${v.move.bad.slice(1)}. De bot handelt gewoon door.` };
   return { c: "ok", kort: "Live", titel: "De bot zoekt naar kansen", tekst: "Alles werkt. Hij koopt alleen als het voordeel groot genoeg is, dus soms gebeurt er een tijd niets." };
 }
 
@@ -72,7 +75,17 @@ function Geld({ v }: { v: S4 }) {
     ["Polymarket", usd(v.poly), "vrij te gebruiken", v.poly < 16 ? "neg" : undefined],
     ["In open rondes", usd(vast), `${v.open.length} open · BNB ${v.bnb.toLocaleString("nl-NL", { maximumFractionDigits: 4 })}`],
   ];
-  return <dl className="lv-wal">{items.map(([k, x, sub, c]) => <div key={k}><dt>{k}</dt><dd className={c}>{x}</dd><em>{sub}</em></div>)}</dl>;
+  return <><dl className="lv-wal">{items.map(([k, x, sub, c]) => <div key={k}><dt>{k}</dt><dd className={c}>{x}</dd><em>{sub}</em></div>)}</dl>{v.move ? <Verdelen m={v.move} /> : null}</>;
+}
+
+/** Staat het automatisch gelijk maken aan, en wat was de laatste keer? */
+function Verdelen({ m }: { m: NonNullable<S4["move"]> }) {
+  const x = m.last[0], naar = x?.to === "predict" ? "predict.fun" : "Polymarket";
+  return (
+    <p className="r4-verdeel"><b className={m.on ? "aan" : ""}>Geld verdelen {m.on ? "aan" : "uit"}</b>
+      <span>{m.on ? `Maakt beide kanten gelijk als er een onder $${m.low} komt.` : m.ok ? "Getest, maar nog niet aangezet." : "Nog niet getest."}{x ? ` Laatst: ${usd(x.usd)} naar ${naar}, ${dag(x.t)} ${hm(x.t)}${x.s === "DONE" ? "" : x.s === "SENT" ? " (onderweg)" : " (niet aangekomen)"}${x.test ? ", test" : ""}.` : ""}{m.on && m.say ? ` Nu: ${m.say}.` : ""}</span>
+    </p>
+  );
 }
 
 function Resultaat({ v, pts, now }: { v: S4; pts: { t: number; v: number; d: number; label: string }[]; now: number }) {

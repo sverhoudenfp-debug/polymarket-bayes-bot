@@ -184,6 +184,7 @@ class PolyLive:
         self._geo = geo or self._ask_geo
         self.ready, self.halt, self.cash, self._geo_at, self._geo_ok = False, "nog niet gestart", D(0), 0.0, (False, "nog niet gecontroleerd")
         self._gate, self._busy, self._sellable = asyncio.Lock(), {}, set()
+        self.over = lambda token: False                               # is de ronde van dit aandeel afgelopen? (vult pair_main in)
         self._bad = 0; self._flying, self._locks = set(), {}                         # orders die nu onderweg zijn; niet tegelijk laten uitzoeken
 
     # ── controles ──────────────────────────────────────────────────────────
@@ -238,6 +239,7 @@ class PolyLive:
             except Exception as ex:
                 if strict: bad.append(f"…{token[-6:]} niet te lezen ({type(ex).__name__})")
                 continue
+            if real < n and self.over(token): continue                # ronde voorbij en Polymarket heeft zelf al uitbetaald: geen fout
             if abs(real - n) > D("0.02"): bad.append(f"…{token[-6:]}: wij {n:.2f}, Polymarket {real:.2f}")
         return bad
 

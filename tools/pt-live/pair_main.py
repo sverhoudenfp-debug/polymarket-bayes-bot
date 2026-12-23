@@ -6,6 +6,8 @@
   python pair_main.py --toestemming Polymarket eenmalig toestaan je aandelen en dollars te gebruiken bij een order
   python pair_main.py --proef       kleine echte testkoop (ongeveer $10): kopen, terugverkopen, uitslag en uitbetaling
   python pair_main.py --ophalen     afgelopen rondes op Polymarket inwisselen (gaat normaal vanzelf)
+  python pair_main.py --geldtest    $5 heen en $5 terug tussen je eigen twee wallets (de bot doet dit als er niets open staat)
+  python pair_main.py --verdelen-aan / --verdelen-uit   onder $50 op een platform automatisch gelijk maken
   python pair_main.py --aan         na de controle en het woord LIVE mag de bot kopen
   python pair_main.py --noodstop    niets nieuws kopen; lopende rondes worden netjes afgehandeld
   python pair_main.py               het programma zelf (draait als dienst). Zolang de noodstop aanstaat koopt hij niets.
@@ -78,10 +80,16 @@ class Runner:
     def __init__(self, ex, pm, feed, poly, http, payout, home=HOME, stop=STOP):
         import nieuw as N
         import pair_live as Q
+        import pair_move as V
         self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
         self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing, self.seen, self.past, self.born = set(), {}, {}, None, 0.0, 0.0, [], "", None, [], [], time.time()
         self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
-        self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N
+        self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N; self.mv = V.Mover(self, self.home); pm.over = self.over
+
+    def over(self, token):
+        """Is de ronde van dit Polymarket-aandeel afgelopen? Onbekend telt als nee."""
+        r = self.pm.s.db.execute("SELECT tag FROM orders WHERE token=? ORDER BY id DESC LIMIT 1", (token,)).fetchone(); w = r and self.led.db.execute("SELECT info FROM rounds WHERE slug=?", (r["tag"],)).fetchone()
+        return bool(w) and json.loads(w["info"])["end"] + 5 < time.time()
 
     def spawn(self, c):
         t = asyncio.create_task(c); self.tasks.add(t)
@@ -110,7 +118,7 @@ class Runner:
         if not self.stop.exists() and not self.pm.ready and time.time() > self.try_at: self.try_at = time.time() + 30; self.checks = await self.pm.start()
 
     async def begin(self):
-        self.recall(); ms = await self.snapshot(); self.checks = await self.pm.start(); await self.s.start(ms); await self.guard(); await self.s.learn()
+        self.recall(); self.mv.begin(); ms = await self.snapshot(); self.checks = await self.pm.start(); await self.s.start(ms); await self.guard(); await self.s.learn()
 
     async def snapshot(self):
         A = await self.feed.snapshot(); self.q = {m.slug: m for m in await self.poly.snapshot()}
@@ -185,7 +193,7 @@ class Runner:
                 "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(c, 2), "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "proef": round(sum(x["pnl"] for x in proof), 2) if proof else None,
                 "curve": curve[-400:], "by": by, "end": end, "open": [{"title": p.get("title", s), "up": p.get("up"), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2), "end": p.get("end"), "pairs": p.get("pairs", 0)} for s, p in self.a.pos.items()],
                 "last": [{"t": round(x["t"]), "title": x["title"], "pnl": round(x["pnl"], 2), "paid": round(x["paid"], 2), "reason": x["reason"], "pair": x.get("pair", 0), "k": sum(str(h).startswith("polymarket") for h in x.get("how", []))} for x in self.a.rows[-40:][::-1]],
-                "unclaimed": len(self.led.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
+                "move": self.mv.report(), "unclaimed": len(self.led.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
 
     async def write(self): self.recall(True); t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
 
@@ -241,7 +249,7 @@ async def main():
         await PredictWalletEventStream(auth=r.ex.auth, on_event=r.pf.on_event, on_reconnect=lambda: None).run(asyncio.Event())
 
     async def tick(): await r.feed.wait_update(0.25); await r.tick()
-    loops = [asyncio.create_task(forever(f, e)) for f, e in ((tick, .05), (r.settle, 3), (r.guard, 3), (r.refresh, 30), (r.s.learn, 300), (r.write, 10), (r.radar, 1), (account, 5))]
+    loops = [asyncio.create_task(forever(f, e)) for f, e in ((tick, .05), (r.settle, 3), (r.guard, 3), (r.refresh, 30), (r.s.learn, 300), (r.write, 10), (r.radar, 1), (r.mv.tick, 5), (account, 5))]
     await quit_.wait()
     for t in loops: t.cancel()
     await asyncio.gather(*loops, return_exceptions=True)
@@ -315,6 +323,9 @@ if __name__ == "__main__":
     try:
         if "--instellen" in a: setup(); sys.exit(0)
         if "--noodstop" in a: HOME.mkdir(parents=True, exist_ok=True); STOP.touch(); print("Noodstop staat aan. Er wordt niets nieuws gekocht."); sys.exit(0)
+        if "--geldtest" in a: import pair_move; sys.exit(pair_move.command_test(HOME, STOP))
+        if "--verdelen-aan" in a: import pair_move; sys.exit(pair_move.command_on(HOME))
+        if "--verdelen-uit" in a: (HOME / "VERDELEN_AAN").unlink(missing_ok=True); print("Verdelen staat uit. De bot handelt gewoon door."); sys.exit(0)
         if "--proef" in a: import pair_proef; sys.exit(pair_proef.command())
         if "--ophalen" in a: sys.exit(asyncio.run(fetch()))
         if "--toestemming" in a: sys.exit(asyncio.run(permit()))
