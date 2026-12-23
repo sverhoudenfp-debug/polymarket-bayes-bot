@@ -1,0 +1,19 @@
+[Unit]
+Description=Cijfers van strategie 4 naar het dashboard (alleen lezen)
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/opt/strategie4
+EnvironmentFile=/etc/strategie4-dash.env
+LoadCredential=dash_write:/opt/strategie4/.secrets/dash_write
+ExecStart=/opt/strategie4/.venv/bin/python pair_dash.py
+Restart=always
+RestartSec=20
+MemoryMax=100M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+InaccessiblePaths=-/opt/strategie4/.secrets -/opt/strategie4/.env -/opt/strategie4/.state/strategie4/polymarket_sleutel -/opt/strategie4/.state/strategie4/polymarket.json
+[Install]
+WantedBy=multi-user.target

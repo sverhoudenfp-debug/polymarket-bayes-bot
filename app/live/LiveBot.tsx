@@ -5,19 +5,19 @@ import Link from "next/link";
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type B3, B3Mark, type B3Row, Feed, Hero, Insights, Kpis, Live, useNow } from "../Bot3";
 import { Analysis, SectionNav, type Tr } from "../Stats";
-import Nieuw, { type LabDoc } from "./Nieuw";
+import Nieuw, { type Echt4, EchtKaart, type LabDoc } from "./Nieuw";
 
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const STORE = "bot3-live-code";
-const NAV: [string, string][] = [["lv-status", "Status"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
+const NAV: [string, string][] = [["lv-status", "Status"], ["lv-echt4", "Strategie 4"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
 
 type Now = {
   t: number; rev: string; running: boolean; stop: boolean; bot_t?: number | null; started?: number | null; usdt?: number | null; bnb?: number | null;
   blocked?: string; alert?: string; in_flight?: number; sources?: string; offsets?: Record<string, number>; open_rows: B3Row[];
 };
 type Full = Omit<B3, "open" | "open_rows" | "live"> & { rev: string };
-type Reply = { ok: boolean; age?: number | null; now?: Now | null; full?: Full | null; lab?: LabDoc | null };
+type Reply = { ok: boolean; age?: number | null; now?: Now | null; full?: Full | null; lab?: LabDoc | null; pair?: Echt4 | null };
 
 const usd = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const ago = (s: number) => (s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} u ${Math.round((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} d ${Math.round((s % 86400) / 3600)} u`);
@@ -78,6 +78,7 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
   const [full, setFull] = useState<Full | null>(null);
   const [seen, setSeen] = useState<{ at: number; age: number } | null>(null);   // wanneer opgehaald, en hoe oud het toen was
   const [lab, setLab] = useState<LabDoc | null>(null);
+  const [pair, setPair] = useState<Echt4 | null>(null);
   const [err, setErr] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const rev = useRef<string | null>(null);
@@ -94,6 +95,7 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
         if (r.full) { rev.current = r.full.rev; setFull(r.full); }
         if (r.now) { setNow(r.now); setSeen({ at: Date.now(), age: Number(r.age ?? 0) }); }
         if (r.lab) setLab(r.lab);
+        if (r.pair) setPair(r.pair);
         setErr(false); setLoaded(true);
       } catch { if (!dead) setErr(true); } finally { busy = false; }
     };
@@ -110,7 +112,7 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
   const trades = useMemo<Tr[]>(() => (b?.curve ?? []).map(([t, , d, label]) => ({ t: t * 1000, pnl: d ?? 0, label: label ?? "" })), [b]);
   const s = state(n, age, err);
   const started = !!b && b.start > 0;
-  const nav = useMemo(() => NAV.filter(([id]) => id === "lv-status" || (id === "lv-lab" && !!lab) || (id !== "lv-lab" && started && (b!.trades > 0 || !["b3-cijfers", "b3-inzichten", "b3-analyse"].includes(id)) && (n?.running || id !== "b3-live"))), [started, b, n?.running, lab]);
+  const nav = useMemo(() => NAV.filter(([id]) => id === "lv-status" || (id === "lv-lab" && !!lab) || (id === "lv-echt4" && !!pair) || (id !== "lv-lab" && id !== "lv-echt4" && started && (b!.trades > 0 || !["b3-cijfers", "b3-inzichten", "b3-analyse"].includes(id)) && (n?.running || id !== "b3-live"))), [started, b, n?.running, lab, pair]);
 
   return (
     <>
@@ -135,6 +137,7 @@ function Board({ code, onReject, onLock }: { code: string; onReject: () => void;
         </section>
       )}
 
+      {pair ? <EchtKaart v={pair} now={now} /> : null}
       {lab ? <Nieuw d={lab} now={now} /> : null}
 
       {b && started ? (

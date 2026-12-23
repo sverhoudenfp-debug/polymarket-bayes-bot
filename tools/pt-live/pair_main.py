@@ -3,6 +3,7 @@
 
   python pair_main.py --instellen   Polymarket-gegevens invoeren (blijven op deze server)
   python pair_main.py --controle    alles nalopen; verstuurt nooit een order
+  python pair_main.py --toestemming Polymarket eenmalig toestaan je aandelen en dollars te gebruiken bij een order
   python pair_main.py --aan         na de controle en het woord LIVE mag de bot kopen
   python pair_main.py --noodstop    niets nieuws kopen; lopende rondes worden netjes afgehandeld
   python pair_main.py               het programma zelf (draait als dienst). Zolang de noodstop aanstaat koopt hij niets.
@@ -117,7 +118,9 @@ class Runner:
 
     def report(self):
         r = self.a.rows; day = time.time() // 86400 * 86400
-        return {"t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
+        curve, by, c = [], {}, 0.0
+        for x in r: c += x["pnl"]; curve.append(round(c, 2)); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
+        return {"curve": curve[::max(1, len(curve) // 120)] + curve[-1:], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
                 "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "open": [{"title": p.get("title", s), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2)} for s, p in self.a.pos.items()],
                 "last": [{k: x[k] for k in ("t", "title", "pnl", "reason")} for x in r[-8:][::-1]], "unclaimed": len(self.led.rounds("closed=1 AND claim_pf=0")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
 
@@ -197,6 +200,24 @@ async def check():
     finally: await close(r)
 
 
+async def permit():
+    """Eenmalig: de standaardtoestemmingen van Polymarket zelf (dezelfde die de website vraagt). Koopt niets."""
+    from polymarket._internal.actions.relayer.approvals import get_trading_approvals_state
+    logger.remove(); pm = await connect_poly(); c = pm.x.c
+    async def missing(): m = (await get_trading_approvals_state(c._ctx.rpc, wallet=c._ctx.wallet, config=pm.x.cfg)).missing; return len(m.erc20) + len(m.erc1155)
+    try:
+        if not (n := await missing()): print("\nPolymarket heeft alle toestemmingen al. Je hoeft niets te doen."); return 0
+        print(f"\nEr ontbreken {n} toestemmingen. Zonder die kan de bot niet kopen of verkopen.\nHiermee mogen de officiële contracten van Polymarket je dollars en aandelen gebruiken als jij (of de bot) een order plaatst. Er wordt nu niets gekocht.")
+        if not pm.can_claim: print("Hiervoor is eerst de Relayer API key nodig: doe --instellen opnieuw en vul hem in."); return 1
+        if input("Typ JA om dit goed te vinden: ").strip().upper() != "JA": print("Niets veranderd."); return 1
+        await c.setup_trading_approvals()
+        for _ in range(10):
+            if not await missing(): print("Gelukt."); return 0
+            await asyncio.sleep(3)
+        print("Nog niet zichtbaar. Wacht een minuut en doe --toestemming opnieuw."); return 1
+    finally: await pm.x.close()
+
+
 def switch_on():
     if asyncio.run(check()): return 1
     print("\nLET OP: hierna koopt de bot zelfstandig met ECHT GELD: 15 aandelen per kant, hoogstens $100 per platform tegelijk.")
@@ -209,5 +230,6 @@ if __name__ == "__main__":
     try:
         if "--instellen" in a: setup(); sys.exit(0)
         if "--noodstop" in a: HOME.mkdir(parents=True, exist_ok=True); STOP.touch(); print("Noodstop staat aan. Er wordt niets nieuws gekocht."); sys.exit(0)
+        if "--toestemming" in a: sys.exit(asyncio.run(permit()))
         sys.exit(switch_on() if "--aan" in a else asyncio.run(check() if "--controle" in a else main()) or 0)
     except KeyboardInterrupt: sys.exit(0)

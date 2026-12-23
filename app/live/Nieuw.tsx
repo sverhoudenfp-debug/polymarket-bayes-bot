@@ -65,6 +65,45 @@ function VoorafKaart({ v, now }: { v: Vooraf; now: number }) {
   );
 }
 
+export type Echt4 = {
+  t: number; stop: boolean; note: string; err: string; predict: number; poly: number; n: number; wins: number; pnl: number; today: number; staked: number; curve: number[]; by: Record<string, [number, number]>;
+  open: { title: string; yes: number; no: number; in: number }[]; last: { t: number; title: string; pnl: number; reason: string }[]; unclaimed: number; orders: number; misses: number;
+};
+
+export function EchtKaart({ v, now }: { v: Echt4; now: number }) {
+  const old = now ? now / 1000 - v.t > 180 : false;
+  return (
+    <section id="lv-echt4" className="nw cx-in">
+      <div className="cx-h2"><span>Strategie 4</span><b>Echt geld · predict.fun en Polymarket</b><em>{old ? "Geen nieuwe gegevens: de bot staat stil" : v.stop ? "Noodstop aan: koopt niets" : "Aan"}</em></div>
+      <div className="nw-grid">
+        <article className="cx-card nw-c">
+          <h3><i>4</i>Resultaat</h3>
+          <div className="nw-big"><b className={tone(v.pnl)}>{usd(v.pnl)}</b><span>resultaat · vandaag <em className={tone(v.today)}>{usd(v.today)}</em></span></div>
+          <Chart v={v.curve} />
+          <dl>
+            <div><dt>Rondes klaar</dt><dd>{v.n}</dd></div>
+            <div><dt>Met winst</dt><dd>{v.n ? `${Math.round((v.wins / v.n) * 100)}%` : "–"}</dd></div>
+            <div><dt>Op predict.fun</dt><dd>${v.predict.toFixed(2)}</dd></div>
+            <div><dt>Op Polymarket</dt><dd>${v.poly.toFixed(2)}</dd></div>
+          </dl>
+          {v.note && !v.stop ? <p className="nw-m">{v.note}</p> : null}
+          {v.err ? <p className="nw-m">Laatste fout: {v.err}</p> : null}
+        </article>
+        <article className="cx-card nw-c">
+          <h3>Open rondes</h3>
+          {v.open.length ? <ul>{v.open.map((x, i) => <li key={`${x.title}${i}`}><span>{x.title}</span><time>Up {x.yes} · Down {x.no}</time><b>${x.in.toFixed(2)}</b></li>)}</ul> : <p className="nw-e">Er staat niets open.</p>}
+          {v.unclaimed ? <p className="nw-m">{v.unclaimed} {v.unclaimed === 1 ? "ronde wacht" : "rondes wachten"} nog op uitbetaling.</p> : null}
+        </article>
+        <article className="cx-card nw-c">
+          <h3>Per markt</h3>
+          {Object.keys(v.by).length ? <ul>{Object.entries(v.by).sort().map(([k, [n, p]]) => <li key={k}><span>{k}</span><time>{n} {n === 1 ? "ronde" : "rondes"}</time><b className={tone(p)}>{usd(p)}</b></li>)}</ul> : <p className="nw-e">Nog niets afgerond.</p>}
+          {v.last.length ? <><h3>Laatste rondes</h3><ul>{v.last.slice(0, 5).map((x) => <li key={`${x.t}`}><span>{x.title}</span><time>{new Date(x.t * 1000).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}</time><b className={tone(x.pnl)}>{usd(x.pnl)}</b></li>)}</ul></> : null}
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export default function Nieuw({ d, now }: { d: LabDoc; now: number }) {
   const rows = d.rows.filter((r) => r.about);
   if (!rows.length) return null;
