@@ -30,7 +30,7 @@ def pick(r, now):
 
 
 async def trial(r, wait_s=WAIT_S, poll=.2, after=1200.0):
-    s, a = r.s, r.s.a; s.N, s.MAX_SUM, s.EDGE, s.TITLE = N_TEST, MAX_SUM, -2 * (MAX_SUM - 1), "Proef"; good = True; r.books = {}
+    s, a = r.s, r.s.a; s.N, s.MAX_SUM, s.EDGE, s.TITLE = N_TEST, MAX_SUM, -2 * (MAX_SUM - 1), "Proef"; s.GAP, s.GAP_EST = .3, 1.0; good = True; r.books = {}
     await r.begin(); await r.ex.refresh_wallet(); await r.pm.refresh()
     bad = [t for ok, t in r.verdict() if not ok]
     if bad or not r.pm.ready or a.pos: say(False, "niet begonnen: " + ("; ".join(bad) or r.pm.halt or "er staat nog een ronde open")); return 1

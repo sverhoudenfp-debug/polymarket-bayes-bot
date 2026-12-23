@@ -109,7 +109,7 @@ class Runner:
         if not self.stop.exists() and not self.pm.ready and time.time() > self.try_at: self.try_at = time.time() + 30; self.checks = await self.pm.start()
 
     async def begin(self):
-        ms = await self.snapshot(); self.checks = await self.pm.start(); await self.s.start(ms); await self.guard(); await self.s.learn()
+        self.recall(); ms = await self.snapshot(); self.checks = await self.pm.start(); await self.s.start(ms); await self.guard(); await self.s.learn()
 
     async def snapshot(self):
         A = await self.feed.snapshot(); self.q = {m.slug: m for m in await self.poly.snapshot()}
@@ -124,17 +124,34 @@ class Runner:
         await self.s.results(self.payout)
         for k in [k for k, m in self.live.items() if time.time() > m.start_ts + m.window_s + 900]: self.live.pop(k)
 
+    def recall(self, save=False):
+        """Afstelling van de Polymarket-koersen onthouden. Anders is de bot na elke herstart tot een kwartier blind (bij BNB)."""
+        hub, f = getattr(self.poly, "_hub", None), self.home / "afstelling.json"
+        if hub is None: return
+        if save:
+            d = {a: [hub.cl_offset[a], hub.cl_offset_n[a], time.time()] for a in ("BTC", "ETH", "BNB") if hub.cl_offset_n.get(a, 0) > 0}
+            if d: t = f.with_suffix(".tmp"); t.write_text(json.dumps(d)); t.replace(f)
+            return
+        try: d = json.loads(f.read_text())
+        except (OSError, ValueError): return
+        for a, (off, n, t) in d.items():
+            if time.time() - t < 3600 and abs(off) < 0.01 and not hub.cl_offset_n.get(a, 0): hub.cl_offset[a], hub.cl_offset_n[a] = off, n
+
+    def warming(self):
+        n = getattr(getattr(self.poly, "_hub", None), "cl_offset_n", None)
+        return [] if n is None else [a for a in ("BTC", "ETH", "BNB") if not n.get(a, 0)]
+
     async def refresh(self): await self.pm.refresh()
 
     def report(self):
         r = self.a.rows; day = time.time() // 86400 * 86400
         curve, by, c = [], {}, 0.0
         for x in r: c += x["pnl"]; curve.append(round(c, 2)); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
-        return {"curve": curve[::max(1, len(curve) // 120)] + curve[-1:], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
+        return {"curve": curve[::max(1, len(curve) // 120)] + curve[-1:], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds() or ("startprijzen worden nog gemeten: " + ", ".join(w) if (w := self.warming()) else ""), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
                 "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "open": [{"title": p.get("title", s), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2)} for s, p in self.a.pos.items()],
                 "last": [{k: x[k] for k in ("t", "title", "pnl", "reason")} for x in r[-8:][::-1]], "unclaimed": len(self.led.rounds("closed=1 AND claim_pf=0")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
 
-    async def write(self): t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
+    async def write(self): self.recall(True); t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
 
     def verdict(self):
         """[(goed?, uitleg)] van beide platforms, voor --controle en --aan."""

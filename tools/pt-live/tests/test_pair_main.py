@@ -202,3 +202,12 @@ def test_proef_vraagt_toestemming(monkeypatch):
     async def nep(): k.append("run"); return 0
     monkeypatch.setattr(T, "run", nep); monkeypatch.setattr("builtins.input", lambda *_: "ja"); assert T.command(k.append) == 1 and not k
     monkeypatch.setattr("builtins.input", lambda *_: "PROEF"); assert T.command(k.append) == 0 and k == ["stop", "run", "start"]
+
+
+def test_afstelling_onthouden(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); hub = lambda: NS(cl_offset={}, cl_offset_n={}); x.poly._hub = h = hub(); assert x.warming() == ["BTC", "ETH", "BNB"] and "gemeten" in x.report()["note"]
+            h.cl_offset["BTC"], h.cl_offset_n["BTC"] = -.0011, 4; x.recall(True); x.poly._hub = h = hub(); x.recall(); assert h.cl_offset == {"BTC": -.0011} and h.cl_offset_n == {"BTC": 4} and x.warming() == ["ETH", "BNB"]
+            f = x.home / "afstelling.json"; f.write_text(json.dumps({"BTC": [-.0011, 4, time.time() - 7200]})); x.poly._hub = h = hub(); x.recall(); assert not h.cl_offset_n          # te oud: opnieuw meten
+    run(t())
