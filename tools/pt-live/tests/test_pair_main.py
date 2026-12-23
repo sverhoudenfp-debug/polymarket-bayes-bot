@@ -1,6 +1,7 @@
 """Startprogramma van strategie 4: Runner tegen nagemaakte platforms, en de bediening op de server."""
 import asyncio
 import json
+import sqlite3
 import os
 import time
 from decimal import Decimal as D
@@ -251,4 +252,19 @@ def test_afstelling_onthouden(tmp_path, monkeypatch):
             for h, o in ((x.poly._hub, -.0011), (x.feed._hub, .00003)): h.cl_offset["BTC"], h.cl_offset_n["BTC"] = o, 4
             x.recall(True); x.poly._hub, x.feed._hub = hub(), hub(); x.recall(); assert x.poly._hub.cl_offset == {"BTC": -.0011} and x.feed._hub.cl_offset == {"BTC": .00003} and x.warming() == ["ETH", "BNB"]
             f = x.home / "afstelling.json"; f.write_text(json.dumps({"poly BTC": [-.0011, 4, time.time() - 7200], "BTC": [-.0011, 1, time.time()]})); x.poly._hub = hub(); x.recall(); assert not x.poly._hub.cl_offset_n   # te oud of oude vorm: opnieuw meten
+    run(t())
+
+
+def test_gemiddelde_koopprijs(tmp_path, monkeypatch, capsys):
+    import pair_dash as P
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); await go(x); await asyncio.sleep(.1); a, w = r.slug.split("-")[0].upper(), r.slug.split("-")[2]
+            p = r.a.pos[r.slug]; assert p["pairs"] == 1; d = x.report(); o = d["open"][0]; assert o["title"] == f"{a} {w}"
+            o["end"] = int(r.slug.split("-")[3]) + int(w[:-1]) * 60                                   # de nepronde in de test duurt korter
+            for q, f in ((r.led.db, "predict.db"), (r.pm.s.db, "polymarket.db")): c = sqlite3.connect(x.home / f); q.backup(c); c.close()       # zelfde namen als op de server
+            P.enrich(d, x.home); up, c1, c2 = o["a"]; assert up is True and abs(c1 - p["pfc"] / p["yes"]) < 2e-4 and abs(c2 - p["pmc"] / p["no"]) < 2e-4
+            row = {"t": time.time(), "mk": r.slug, "title": "BTC 5m", "pnl": 1.0, "paid": 10.0, "reason": "uitslag", "pair": 15, "how": ["predict Down 0.5", "polymarket Up 0.4"]}
+            (x.home / "s4echt.jsonl").write_text("kapot\n" + json.dumps(row) + "\n"); r.a.rows.append(row); d = x.report(); d["open"] = []; P.enrich(d, x.home); assert d["last"][0]["a"] == [False, c1, c2]
+            (x.home / "s4echt.jsonl").unlink(); d = x.report(); P.enrich(d, x.home); assert "a" not in d["last"][0] and d["n"] == 1 and "koopprijzen" in capsys.readouterr().err   # nooit stuk door een ontbrekend bestand
     run(t())

@@ -8,12 +8,14 @@ import { PnlChart } from "../Hero";
 import Radar from "./Radar";
 import Toegang, { ago, Kop, usePoll } from "./Toegang";
 
+/** Gemiddelde koopprijs per aandeel, met kosten: [Up op predict.fun?, predict.fun, Polymarket]. Ontbreekt bij oude berichten. */
+type Koop = [boolean, number | null, number | null];
 type S4 = {
   t: number; since: number; stop: boolean; note: string; low: string; warm: string[]; err: string; predict: number; poly: number; bnb: number;
   n: number; wins: number; pnl: number; today: number; staked: number; proef: number | null; curve: [number, number, number, string][];
   by: Record<string, [number, number]>; end: Record<string, [number, number]>;
-  open: { title: string; up: boolean; yes: number; no: number; in: number; end: number; pairs: number }[];
-  last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number }[]; unclaimed: number; orders: number; misses: number;
+  open: { title: string; up: boolean; yes: number; no: number; in: number; end: number; pairs: number; a?: Koop }[];
+  last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number; a?: Koop }[]; unclaimed: number; orders: number; misses: number;
 };
 type Reply = { ok: boolean; age?: number | null; pair?: S4 | null };
 const COIN: Record<string, { c: string; g: string }> = { BTC: { c: "#f7931a", g: "₿" }, ETH: { c: "#8c8cff", g: "Ξ" }, BNB: { c: "#f3ba2f", g: "◆" } };
@@ -40,8 +42,8 @@ function Bord({ code, reject, lock }: { code: string; reject: () => void; lock: 
         <div className="lv-say" role="status"><i aria-hidden /><div><b>{s.titel}</b><p>{s.tekst}</p></div></div>
         {v ? <Geld v={v} /> : null}
       </section>
-      {v ? <Radar code={code} stopped={v.stop} /> : null}
       {v ? <Resultaat v={v} pts={pts} now={now} /> : null}
+      {v ? <Radar code={code} stopped={v.stop} /> : null}
       {v ? <Details v={v} now={now} /> : null}
       {v ? <Rondes v={v} /> : null}
       <p className="b3-foot">Alleen kijken: vanaf deze pagina kan niemand de bot bedienen of geld verplaatsen.{age !== null ? ` Laatste bericht van de bot: ${ago(age)} geleden.` : ""}{v && now ? ` Draait ${ago(Math.max(0, now / 1000 - v.since))} zonder herstart.` : ""}</p>
@@ -91,6 +93,19 @@ function Resultaat({ v, pts, now }: { v: S4; pts: { t: number; v: number; d: num
 
 const EIND: [string, string, string][] = [["gewoon", "Eén kant gewonnen", "zo hoort het"], ["beide gewonnen", "Beide kanten gewonnen", "meevaller"], ["beide verloren", "Beide kanten verloren", "het risico van deze strategie"], ["tweede koop mislukt", "Tweede koop mislukt", "eerste kant terugverkocht"]];
 
+const ct = (x: number) => `${(x * 100).toFixed(1).replace(".", ",")}¢`;
+
+/** Gemiddelde koopprijs van beide kanten en wat het paar samen kostte. */
+function Kanten({ a, up, st }: { a?: Koop; up: boolean; st?: [number, number] }) {
+  const rij: [string, string, number | null, number | undefined][] = [[a?.[0] ?? up ? "Up" : "Down", "predict.fun", a?.[1] ?? null, st?.[0]], [a?.[0] ?? up ? "Down" : "Up", "Polymarket", a?.[2] ?? null, st?.[1]]];
+  return (
+    <dl className="r4-kant">
+      {rij.map(([k, w, p, n]) => <div key={w}><dt><b>{k}</b> {w}</dt><dd>{p === null ? "–" : ct(p)}{n !== undefined ? <small>{n.toLocaleString("nl-NL")} st</small> : null}</dd></div>)}
+      <div className="som"><dt>Samen per paar</dt><dd>{a && a[1] !== null && a[2] !== null ? ct(a[1] + a[2]) : "–"}</dd></div>
+    </dl>
+  );
+}
+
 function Details({ v, now }: { v: S4; now: number }) {
   return (
     <section className="r4-drie cx-in" aria-label="Details">
@@ -98,7 +113,7 @@ function Details({ v, now }: { v: S4; now: number }) {
         <h3>Open rondes</h3>
         {v.open.length ? <ul>{v.open.map((x, i) => {
           const w = Math.min(x.yes, x.no) - x.in, left = x.end - now / 1000;
-          return <li key={`${x.title}${x.end}${i}`}><span>{x.title}<small>{x.up ? "Up predict.fun + Down Polymarket" : "Down predict.fun + Up Polymarket"}</small></span><time>{now ? (left > 0 ? `nog ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}` : "wacht op uitslag") : ""}</time><b>{usd(x.in)}<small className={tone(w)}>{x.pairs ? `verwacht ${win(w)}` : "wordt verkocht"}</small></b></li>;
+          return <li key={`${x.title}${x.end}${i}`} className="r4-open"><span>{x.title.replace("m", " min")}<small>gemiddelde koopprijs</small></span><time>{now ? (left > 0 ? `nog ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}` : "wacht op uitslag") : ""}</time><b>{usd(x.in)}<small className={tone(w)}>{x.pairs ? `verwacht ${win(w)}` : "wordt verkocht"}</small></b><Kanten a={x.a} up={x.up} st={[x.yes, x.no]} /></li>;
         })}</ul> : <p className="nw-e">Er staat nu niets open.</p>}
       </article>
       <article className="cx-card nw-c">
@@ -117,7 +132,7 @@ function Rondes({ v }: { v: S4 }) {
   const [alles, setAlles] = useState(false), rij = alles ? v.last : v.last.slice(0, 10);
   return (
     <section id="s4-rondes" className="cx-feed cx-in">
-      <div className="cx-h2"><span>Rondes</span><b>Laatste afgeronde rondes</b><em>nieuwste bovenaan</em></div>
+      <div className="cx-h2"><span>Rondes</span><b>Laatste afgeronde rondes</b><em>nieuwste bovenaan · prijzen zijn gemiddelde koopprijzen, met kosten</em></div>
       {v.last.length ? (
         <ul className="r4-lijst">
           {rij.map((x, i) => {
@@ -126,7 +141,7 @@ function Rondes({ v }: { v: S4 }) {
             return (
               <li key={`${x.t}${i}`} style={{ "--c": C.c } as CSSProperties}>
                 <i>{C.g}</i><b>{proef ? "Testkoop" : x.title.replace("m", " min")}</b><time>{dag(x.t)} {hm(x.t)}</time>
-                <span>ingelegd {usd(x.paid)}{x.k > 1 ? ` · ${x.k} keer gekocht` : ""}</span><em className={`cx-chip ${c}`}>{t}</em><strong className={tone(x.pnl)}>{win(x.pnl)}</strong>
+                <span>{x.a ? <span className="r4-gem">{[[x.a[0] ? "Up" : "Down", "predict.fun", x.a[1]], [x.a[0] ? "Down" : "Up", "Polymarket", x.a[2]]].filter((y) => y[2] !== null).map((y) => <i key={String(y[1])}>{y[0]} {y[1]} <b>{ct(Number(y[2]))}</b></i>)}{x.a[1] !== null && x.a[2] !== null ? <i className="som">samen <b>{ct(x.a[1] + x.a[2])}</b></i> : null}</span> : null}<small>ingelegd {usd(x.paid)}{x.k > 1 ? ` · ${x.k} keer gekocht` : ""}</small></span><em className={`cx-chip ${c}`}>{t}</em><strong className={tone(x.pnl)}>{win(x.pnl)}</strong>
               </li>
             );
           })}

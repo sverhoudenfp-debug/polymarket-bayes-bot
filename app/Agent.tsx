@@ -33,7 +33,8 @@ function legs(t: LTick, P: Prof) {
   return null;
 }
 
-export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; prof: Prof }) {
+/** compact: rustige versie voor twee radars naast elkaar (geen logboek, tellers of zwevende tekst). */
+export default function Agent({ live, cfg, prof, compact = false }: { live: LiveState; cfg: Cfg; prof: Prof; compact?: boolean }) {
   // per strategie (het component wordt opnieuw opgebouwd als je van strategie of venster wisselt)
   const P = prof, COINS = P.coins, COIN = P.coinMap, W15 = live.win || 900_000;
   const wrap = useRef<HTMLDivElement>(null);
@@ -195,8 +196,8 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       const s = S.current, now = Date.now();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
-      const narrow = W < 560;
-      const cx = W / 2, cy = narrow ? H / 2 - 4 : H / 2, R = Math.min(narrow ? H * 0.34 : H * 0.42, narrow ? W * 0.34 : W * 0.26);
+      const narrow = compact || W < 560;
+      const cx = W / 2, cy = compact ? H / 2 + (W < 420 ? -14 : 4) : narrow ? H / 2 - 4 : H / 2, R = compact ? Math.min(H * 0.385, W * (W < 420 ? 0.345 : 0.37)) : Math.min(narrow ? H * 0.34 : H * 0.42, narrow ? W * 0.34 : W * 0.26);
       // platformknooppunten
       ctx.font = font(11.5, 700);
       const nw = [ctx.measureText(P.pm).width + 26, ctx.measureText(P.k).width + 26];
@@ -209,7 +210,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       };
 
       // sterrenveld dat langzaam voorbij drijft
-      if (!reduced) for (const st of s.stars) {
+      if (!reduced && !compact) for (const st of s.stars) {
         const px = ((st[0] - ts / (160000 / st[2])) % 1 + 1) % 1 * W, py = st[1] * H;
         ctx.globalAlpha = 0.12 + 0.22 * (0.5 + 0.5 * Math.sin(ts / 700 + st[3]));
         ctx.fillStyle = st[2] > 0.6 ? PM : "#c9d3de";
@@ -217,7 +218,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       }
       ctx.globalAlpha = 1;
       // scanlijn die langzaam over het scherm loopt
-      if (!reduced) {
+      if (!reduced && !compact) {
         const sy = ((ts / 6000) % 1) * (H + 80) - 40;
         const sg = ctx.createLinearGradient(0, sy - 30, 0, sy + 2);
         sg.addColorStop(0, "rgba(67,229,255,0)"); sg.addColorStop(1, "rgba(67,229,255,.07)");
@@ -232,8 +233,8 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
         const rr2 = radOf(dd) * R;
         ctx.beginPath(); ctx.arc(cx, cy, rr2, 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(67,229,255,${dd === 0.1 ? 0.2 : 0.09})`; ctx.stroke();
-        ctx.font = font(9.5, 600); ctx.fillStyle = "rgba(120,170,210,.55)"; ctx.textAlign = "left";
-        ctx.fillText(cents(s.cfg.maxCombined + dd, 0), cx + 5, cy - rr2 + 11);
+        ctx.font = font(compact ? 10.5 : 9.5, 600); ctx.fillStyle = compact ? "rgba(150,190,225,.75)" : "rgba(120,170,210,.55)"; ctx.textAlign = compact ? "center" : "left";
+        ctx.fillText(cents(s.cfg.maxCombined + dd, 0), compact ? cx : cx + 5, compact ? cy + rr2 - 5 : cy - rr2 + 11);      // compact: onderaan, waar nooit een munt staat
       }
       ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.strokeStyle = "rgba(67,229,255,.22)"; ctx.stroke();
       ctx.strokeStyle = "rgba(67,229,255,.06)";
@@ -243,8 +244,8 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
       kz.addColorStop(0, "rgba(61,220,151,.16)"); kz.addColorStop(1, "rgba(61,220,151,.03)");
       ctx.fillStyle = kz; ctx.beginPath(); ctx.arc(cx, cy, R * 0.3, 0, Math.PI * 2); ctx.fill();
       ctx.setLineDash([4, 5]); ctx.strokeStyle = "rgba(61,220,151,.55)"; ctx.beginPath(); ctx.arc(cx, cy, R * 0.3, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-      ctx.font = font(9.5, 700); ctx.fillStyle = "rgba(61,220,151,.8)"; ctx.textAlign = "left";
-      ctx.fillText(`${cents(s.cfg.maxCombined, 0)} koopzone`, cx + 5, cy - R * 0.3 + 11);
+      ctx.font = font(compact ? 10.5 : 9.5, 700); ctx.fillStyle = "rgba(61,220,151,.9)"; ctx.textAlign = compact ? "center" : "left";
+      ctx.fillText(compact ? cents(s.cfg.maxCombined, 0) : `${cents(s.cfg.maxCombined, 0)} koopzone`, compact ? cx : cx + 5, compact ? cy + R * 0.3 - 6 : cy - R * 0.3 + 11);
       // draaiende ringen (de "motor" van de bot)
       if (!reduced) {
         ctx.save(); ctx.translate(cx, cy);
@@ -302,7 +303,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
         if (s.lastFloat[p.a] !== undefined && Math.abs(s.lastFloat[p.a] - p.sum) < 0.0005) continue;
         s.lastFloat[p.a] = p.sum;
         const ok = p.sum <= s.cfg.maxCombined + 1e-9;
-        s.floats.push({ a: p.a, t0: now, text: `= ${cents(p.sum)}`, color: ok ? HIT : "rgba(200,212,230,.85)" });
+        if (!compact) s.floats.push({ a: p.a, t0: now, text: `= ${cents(p.sum)}`, color: ok ? HIT : "rgba(200,212,230,.85)" });
       }
       s.packets = s.packets.filter((p) => now - p.t0 < p.dur);
       for (const p of s.packets) {
@@ -317,7 +318,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
           ctx.globalAlpha = (1 - j / 6) * 0.9; ctx.fillStyle = col;
           ctx.beginPath(); ctx.arc(x, y, j ? 1.6 : 2.6, 0, Math.PI * 2); ctx.fill();
         }
-        if (p.txt && k > 0.12 && k < 0.88) {
+        if (p.txt && !compact && k > 0.12 && k < 0.88) {
           const [x, y] = at(k);
           ctx.globalAlpha = Math.min(1, (k - 0.12) * 6, (0.88 - k) * 6) * 0.7;
           ctx.font = font(9.5, 600); ctx.fillStyle = col; ctx.textAlign = "center";
@@ -356,7 +357,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
         const glow = ctx.createRadialGradient(x, y, 0, x, y, 26);
         glow.addColorStop(0, b.hit ? "rgba(61,220,151,.55)" : b.bought ? "rgba(255,95,162,.5)" : `${col}66`); glow.addColorStop(1, "rgba(0,0,0,0)");
         ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(x, y, 26, 0, Math.PI * 2); ctx.fill();
-        ctx.globalAlpha = b.seen ? 1 : 0.35;
+        ctx.globalAlpha = b.seen && !(compact && b.hold) ? 1 : 0.4;
         ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = "#05070d"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
         // vergrendeling bij een kans
@@ -376,7 +377,7 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
         const lx = below ? Math.max(30, Math.min(W - 30, x)) : x + (x < cx ? -20 : 20), ly = below ? y + 24 : y - 2;
         ctx.fillText(COIN[a].n, lx, ly);
         ctx.font = font(11, 500); ctx.fillStyle = b.hit ? HIT : b.bought ? BUY : "rgba(200,212,230,.75)";
-        ctx.fillText(b.bought ? "gekocht" : b.best === null ? (below ? "–" : "wacht op prijs") : b.hold && !below ? `${cents(b.best)} · mag nu niet` : cents(b.best), lx, ly + 13);
+        ctx.fillText(b.bought ? "gekocht" : compact && b.hold ? "mag nu niet" : b.best === null ? (below ? "–" : "wacht op prijs") : b.hold && !below ? `${cents(b.best)} · mag nu niet` : cents(b.best), lx, ly + 13);
         ctx.globalAlpha = 1;
       }
 
@@ -470,13 +471,13 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
 
       // klok in de hoek (HUD)
       const sec = Math.max(0, Math.floor(left / 1000));
-      const hx = 26, hy = H - 46;
+      const hx = compact ? 14 : 26, hy = H - (compact ? 34 : 46);
       ctx.textAlign = "left";
       ctx.font = font(10, 600); ctx.fillStyle = "rgba(140,155,180,.85)"; ctx.fillText("EINDE RONDE OVER", hx, hy - 22);
       ctx.font = font(30, 700); ctx.fillStyle = inStop ? "#ff8f8f" : "#fff";
       ctx.fillText(`${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`, hx, hy + 6);
       ctx.font = font(10.5, 600); ctx.fillStyle = !s.cfg.enabled ? "#8a97ab" : inStop ? "#ff8f8f" : "rgba(61,220,151,.9)";
-      ctx.fillText(!s.cfg.enabled ? "gepauzeerd" : inStop ? "stopzone · koopt niet meer" : "zoekt naar gaten", hx, hy + 22);
+      ctx.fillText(!s.cfg.enabled ? "gepauzeerd" : inStop ? "stopzone · koopt niet meer" : compact ? "zoekt naar kansen" : "zoekt naar gaten", hx, hy + 22);
       // schermflits bij een kans, een aankoop of een nieuwe ronde
       const fk = (now - s.fx.t) / 1100;
       if (s.fx.kind && fk < 1) {
@@ -512,26 +513,26 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
     <div className="ag">
       <div className="ag-radar">
         <div ref={wrap} className="ag-cv"><canvas ref={cv} aria-label={`Radar: de bot vergelijkt elke seconde de prijzen van ${P.pm} en ${P.k} voor ${COINS.map((a) => COIN[a].n).join(", ")}`} role="img" /></div>
-        <div className="ag-hud">
+        {compact ? null : <div className="ag-hud">
           <div><span>prijscontroles</span><b>{checks.toLocaleString("nl-NL")}</b></div>
           <div><span>goedkoopste paar</span><b className={lowest !== null && lowest <= cfg.maxCombined ? "pos" : ""}>{lowest === null ? "–" : cents(lowest)}</b></div>
           <div><span>gekocht deze ronde</span><b className={chances ? "pos" : ""}>{chances} / {COINS.length}</b></div>
-        </div>
+        </div>}
         {alert ? (
           <div key={alert.id} className={`ag-alert k-${alert.kind}`} role="status" style={alert.coin ? ({ "--c": COIN[alert.coin].c } as CSSProperties) : undefined}>
             <b data-t={alert.title}>{alert.title}</b><span>{alert.sub}</span>
           </div>
         ) : null}
-        <div className="ag-legend">
+        {compact ? null : <div className="ag-legend">
           <span><i style={{ background: PM }} />{P.pm}</span>
           <span><i style={{ background: KA }} />{P.k}</span>
           <span><i className="ring" />koopzone: paar onder {cents(cfg.maxCombined, 0)}</span>
           <span>ringen = hoeveel te duur · dichter bij het midden = goedkoper</span>
-        </div>
+        </div>}
       </div>
-      <div className="ag-row">
-        <Scope src={S} prof={P} />
-        <div className="ag-term" aria-label="Logboek van de bot">
+      <div className={compact ? "ag-row een" : "ag-row"}>
+        <Scope src={S} prof={P} kort={compact} />
+        {compact ? null : <div className="ag-term" aria-label="Logboek van de bot">
           <div className="ag-term-h"><i /><i /><i /><span>bot-logboek · live</span></div>
           <ol>
             {lines.map((l, i) => (
@@ -543,14 +544,14 @@ export default function Agent({ live, cfg, prof }: { live: LiveState; cfg: Cfg; 
             ))}
             {!lines.length ? <li className="k-sys last"><time>--:--:--</time><b className="sys">SYS</b><span>verbinden met de live prijzen…</span></li> : null}
           </ol>
-        </div>
+        </div>}
       </div>
     </div>
   );
 }
 
 /** Oscilloscoop: het goedkoopste paar per munt in de laatste 2 minuten, schuift live mee. Onder de groene lijn = kans. */
-function Scope({ src, prof }: { src: { current: { scope: Record<A, { t: number; v: number }[]>; cfg: Cfg; visible: boolean } }; prof: Prof }) {
+function Scope({ src, prof, kort = false }: { kort?: boolean; src: { current: { scope: Record<A, { t: number; v: number }[]>; cfg: Cfg; visible: boolean } }; prof: Prof }) {
   const COINS = prof.coins, COIN = prof.coinMap;
   const box = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -622,7 +623,7 @@ function Scope({ src, prof }: { src: { current: { scope: Record<A, { t: number; 
   }, [src]);
   return (
     <div className="ag-scope">
-      <span className="ag-scope-t">goedkoopste paar per munt · laatste 2 minuten · onder de groene lijn = kans</span>
+      <span className="ag-scope-t">{kort ? "goedkoopste paar · onder de groene lijn = kans" : "goedkoopste paar per munt · laatste 2 minuten · onder de groene lijn = kans"}</span>
       <div ref={box} className="ag-scope-cv"><canvas ref={cv} aria-hidden /></div>
     </div>
   );

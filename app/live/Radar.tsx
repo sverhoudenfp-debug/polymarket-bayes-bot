@@ -1,7 +1,7 @@
 "use client";
 // Radar van strategie 4 met echt geld. Zelfde radar als bij strategie 6 en 10, maar de gegevens komen van de bot zelf
 // (pair_main.py: radar) via pf_live_radar, met de persoonlijke code. De prijzen per paar zijn door de bot uitgerekend, mét kosten.
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import Agent from "../Agent";
 import { S4 } from "../strategies";
 import { type A, bestOf, type LFill, type LiveState, type LRound, type LTick } from "../useLive";
@@ -73,45 +73,53 @@ const ct = (x: number | null | undefined, d = 1) => (x === null || x === undefin
 const hm = (t: number) => new Date(t).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 
 export default function Radar({ code, stopped }: { code: string; stopped: boolean }) {
-  const p = usePair(code), now = useNow(1000), [tf, setTf] = useState<5 | 15>(5);
-  const d = p.doc;
+  const p = usePair(code), now = useNow(1000), d = p.doc;
   if (!d) return null;
-  const live = toLive(p, tf), age = now ? Math.max(0, (now - p.at) / 1000) : 0, dead = age > 20, stop = d.stop || stopped;
-  const start = live.start, left = start + live.win - now, cfg = { maxCombined: d.limit, stopBefore: d.last * 1000, entryAfter: 5000, enabled: !stop && !dead };
-  const phase = dead ? "De bot stuurt niets" : stop ? "Kijkt mee, koopt niets" : d.note ? "Koopt nu niet" : left <= cfg.stopBefore ? "Laatste minuut, koopt niet meer" : "Zoekt naar kansen";
+  const age = now ? Math.max(0, (now - p.at) / 1000) : 0, dead = age > 20, stop = d.stop || stopped;
+  const phase = dead ? "De bot stuurt niets" : stop ? "Kijkt mee, koopt niets" : d.note ? "Koopt nu niet" : "Zoekt naar kansen";
   return (
     <section id="lv-radar" className="cx-live-p cx-in" aria-label="Strategie 4 live">
-      <div className="cx-scan" aria-hidden />
-      <div className="r4-top">
-        <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>{start ? `ronde ${hm(start)}–${hm(start + live.win)} · ` : ""}prijzen {age <= 6 ? "live" : `${Math.round(age)} s oud`}{!dead && !stop && d.note ? ` · ${d.note}` : ""}</em></div>
-        <div className="cx-tf" role="tablist" aria-label="Lengte van de ronde">
-          {([5, 15] as const).map((x) => <button key={x} type="button" role="tab" aria-selected={tf === x} className={tf === x ? "on" : ""} onClick={() => setTf(x)}><b>{x} min</b></button>)}
-        </div>
+      <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>prijzen {age <= 6 ? "live" : `${Math.round(age)} s oud`}{!dead && !stop && d.note ? ` · ${d.note}` : ""}</em></div>
+      <div className="r4-twee">
+        {([5, 15] as const).map((tf) => <Paneel key={tf} p={p} d={d} tf={tf} now={now} aan={!stop && !dead} />)}
       </div>
-      <Agent key={tf} live={live} cfg={cfg} prof={S4} />
-      <div className="cx-pods r4-pods">
-        {S4.coins.map((a, i) => {
+      <p className="r4-uitleg"><span><i style={{ background: "#43e5ff" }} />Polymarket</span><span><i style={{ background: "#a98bff" }} />predict.fun</span><span><i className="ring" />koopzone: paar voor {ct(d.limit, 0)} of minder</span><span>Hoe dichter bij het midden, hoe goedkoper het paar. Het rode stuk van de klok is de laatste minuut: dan koopt hij niet meer.</span></p>
+    </section>
+  );
+}
+
+/** Eén rondelengte: radar, prijslijn en per munt de twee mogelijke paren. */
+function Paneel({ p, d, tf, now, aan }: { p: Pair; d: Doc; tf: 5 | 15; now: number; aan: boolean }) {
+  const live = useMemo(() => toLive(p, tf), [p, tf]), start = live.start, laatste = !!start && !!now && start + live.win - now <= d.last * 1000;
+  return (
+    <div className="r4-pan">
+      <div className="r4-pan-h"><b>{tf} minuten</b><span>{start ? `ronde ${hm(start)}–${hm(start + live.win)}` : "wacht op ronde"}</span>{aan && laatste ? <em>laatste minuut</em> : null}</div>
+      <Agent live={live} cfg={{ maxCombined: d.limit, stopBefore: d.last * 1000, entryAfter: 5000, enabled: aan }} prof={S4} compact />
+      <div className="r4-munten">
+        {S4.coins.map((a) => {
           const C = S4.coinMap[a], k = ORDER.findIndex(([x, w]) => x === a && w === tf), r = d.r[k], q = d.x[d.x.length - 1]?.[1][k] ?? null;
           const tk = r ? live.ticks[r.s * 10 + k] ?? [] : [], best = r?.d ? bestOf(tk[tk.length - 1]) : null, hit = best !== null && best <= d.limit + 1e-9, bought = !!r?.n;
           const rows = [
             { on: r?.d === 1, up: "predict.fun", dn: "Polymarket", u: q?.[0], d: q?.[3], sum: q?.[4] },
             { on: r?.d === -1, up: "Polymarket", dn: "predict.fun", u: q?.[2], d: q?.[1], sum: q?.[5] },
           ];
+          const zin = !r ? "Wacht op de volgende ronde" : bought && r.c ? `Gekocht voor ${ct(r.c)} per paar` : r.d === 0 ? r.why[0].toUpperCase() + r.why.slice(1) : best === null ? "Te weinig aanbod" : hit ? "Onder de koopgrens" : `Nog ${ct(best - d.limit)} te duur`;
           return (
-            <div key={a} className={`cx-pod ${hit ? "hit" : ""} ${bought ? "bought" : ""}`} style={{ "--c": C.c, "--j": i } as CSSProperties}>
-              <div className="cx-pod-h"><i>{C.g}</i><b>{C.n}</b><span className={`cx-chip ${bought || hit ? "ok" : r?.d === 0 ? "warn" : ""}`}>{bought ? `${r!.n}× gekocht` : !r ? "geen ronde" : r.d === 0 ? "mag nu niet" : hit ? "kans" : "kijkt"}</span></div>
-              {rows.map((x) => (
-                <div key={x.up} className={`r4-c ${x.on ? "on" : ""}`}>
-                  <span><b>Up</b> {x.up}<em>{ct(p1(x.u ?? null))}</em></span>
-                  <span><b>Down</b> {x.dn}<em>{ct(p1(x.d ?? null))}</em></span>
-                  <strong className={x.on && x.sum !== null && x.sum !== undefined && x.sum / 1000 <= d.limit ? "pos" : ""}>{ct(p1(x.sum ?? null))}<small>{x.sum === null || x.sum === undefined ? "te weinig aanbod" : "samen, met kosten"}</small></strong>
-                </div>
-              ))}
-              <div className="cx-pod-f">{!r ? "Wacht op de volgende ronde." : r.d === 0 ? `Koopt niet: ${r.why}.` : `Alleen ${r.d > 0 ? "Up predict.fun + Down Polymarket" : "Up Polymarket + Down predict.fun"} mag. ${best === null ? "Nu te weinig aanbod." : hit ? "Onder de koopgrens." : `Nog ${ct(best - d.limit)} te duur.`}`}{bought && r?.e !== null ? ` Gekocht voor ${ct(r!.c)} per paar.` : ""}</div>
+            <div key={a} className={`r4-munt ${hit ? "hit" : ""} ${bought ? "bought" : ""}`} style={{ "--c": C.c } as CSSProperties}>
+              <div className="r4-munt-h"><i>{C.g}</i><b>{C.n}</b><span>{zin}</span><em className={`cx-chip ${bought || hit ? "ok" : r?.d === 0 ? "warn" : ""}`}>{bought ? `${r!.n}× gekocht` : !r ? "geen ronde" : r.d === 0 ? "mag nu niet" : hit ? "kans" : "kijkt"}</em></div>
+              <div className="r4-paren">
+                {rows.map((x) => (
+                  <div key={x.up} className={`r4-c ${x.on ? "on" : ""}`}>
+                    <span><b>Up</b> {x.up}<em>{ct(p1(x.u ?? null))}</em></span>
+                    <span><b>Down</b> {x.dn}<em>{ct(p1(x.d ?? null))}</em></span>
+                    <strong className={x.on && x.sum !== null && x.sum !== undefined && x.sum / 1000 <= d.limit ? "pos" : ""}>{ct(p1(x.sum ?? null))}<small>samen</small></strong>
+                  </div>
+                ))}
+              </div>
             </div>
           );
         })}
       </div>
-    </section>
+    </div>
   );
 }
