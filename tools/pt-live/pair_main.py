@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Strategie 4 met echt geld: Up op het ene platform, Down op het andere (predict.fun en Polymarket).
+
+  python pair_main.py --instellen   Polymarket-gegevens invoeren (blijven op deze server)
+  python pair_main.py --controle    alles nalopen; verstuurt nooit een order
+  python pair_main.py --aan         na de controle en het woord LIVE mag de bot kopen
+  python pair_main.py --noodstop    niets nieuws kopen; lopende rondes worden netjes afgehandeld
+  python pair_main.py               het programma zelf (draait als dienst). Zolang de noodstop aanstaat koopt hij niets.
+
+De beslissingen komen uit dezelfde code als de test (nieuw.PairStrategy); zie pair_live.py."""
+import asyncio
+import getpass
+import json
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+
+from loguru import logger
+
+ROOT = Path(__file__).resolve().parent
+HOME = Path(os.environ.get("PAIR_HOME", ROOT / ".state" / "strategie4"))
+KEY, CFG, STOP = HOME / "polymarket_sleutel", HOME / "polymarket.json", HOME / "STOP"
+MIN_EACH = 20.0                                                       # zoveel moet er minstens op elk platform staan om te beginnen
+ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
+
+
+def private(path, text):
+    old = os.umask(0o077)
+    try: t = Path(path).with_suffix(".tmp"); t.write_text(text); t.chmod(0o600); t.replace(path)
+    finally: os.umask(old)
+
+
+def setup():
+    from eth_account import Account
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700); HOME.chmod(0o700); STOP.touch()
+    print("\nGeheime dingen zie je niet op het scherm terwijl je ze plakt. Dat hoort zo. Stuur ze nooit naar iemand.\n")
+    while not ADDR.fullmatch(w := input("1. Walletadres van Polymarket (Profiel, Copy address): ").strip()): print("   Dat is geen adres. Het begint met 0x en heeft daarna 40 tekens.")
+    while True:
+        k = getpass.getpass("2. Private key van Polymarket: ").strip()
+        try: a = Account.from_key(k).address; break
+        except Exception: print("   Dat is geen goede private key.")
+    print(f"   Gelukt. Deze sleutel hoort bij {a[:8]}…{a[-4:]}")
+    r = getpass.getpass("3. Relayer API key (Settings, API Keys; Enter = overslaan): ").strip(); ra = ""
+    if r:
+        while not ADDR.fullmatch(ra := input("   Adres dat bij die Relayer API key staat: ").strip()): print("   Dat is geen adres.")
+    else: print("   Overgeslagen: je moet gewonnen geld dan zelf ophalen op Polymarket.")
+    private(KEY, k); private(CFG, json.dumps({"wallet": w, "relayer": r, "relayer_address": ra}))
+    print("\nOpgeslagen op deze server. De noodstop staat aan, dus er wordt niets gekocht. Volgende stap: --controle\n")
+
+
+async def connect_poly():
+    import pm_live as P
+    if not KEY.exists() or not CFG.exists(): raise P.PmError("Polymarket is nog niet ingesteld (doe eerst --instellen)")
+    c = json.loads(CFG.read_text()); rk = None
+    if c.get("relayer"):
+        from polymarket import RelayerApiKey
+        rk = RelayerApiKey(key=c["relayer"], address=c["relayer_address"])
+    sdk = await P.Sdk.connect(P.read_key(KEY), c["wallet"], relayer_key=rk); pm = P.PolyLive(sdk, HOME / "polymarket.db", STOP); pm.can_claim = rk is not None; return pm
+
+
+class Runner:
+    """Verbindt de strategie met beide platforms. Krijgt alles aangereikt, zodat dezelfde code ook tegen nagemaakte platforms draait."""
+
+    def __init__(self, ex, pm, feed, poly, http, payout, home=HOME, stop=STOP):
+        import nieuw as N
+        import pair_live as Q
+        self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
+        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err = set(), {}, {}, None, 0.0, 0.0, [], ""
+        self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
+        self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N
+
+    def spawn(self, c):
+        t = asyncio.create_task(c); self.tasks.add(t)
+        def end(t):
+            self.tasks.discard(t)
+            if not t.cancelled() and t.exception(): self.err = f"{type(t.exception()).__name__}"; logger.error(f"{self.err}: {str(t.exception())[:200]}")
+        t.add_done_callback(end); return t
+
+    async def ubook(self, mk):
+        from bot.models import Side
+        m = self.live.get(mk); o = self.feed.orderbook(m, Side.YES) if m else None
+        return self.N.Book(o["bids"], o["asks"], o["ts"]) if o and time.time() < m.start_ts + m.window_s else None
+
+    async def scan(self):
+        """Handelt er iets anders op dit predict.fun-account? Zolang we dat niet zeker weten: niet kopen."""
+        known = {r["hash"] for r in self.led.db.execute("SELECT hash FROM pf")}
+        data = (await self.ex.api.get_open_orders(first=100))["data"]
+        self.foreign = sum(str((o.get("order") or {}).get("hash", "")).lower() not in known for o in data); self.f_at = time.time()
+
+    async def guard(self):
+        """Elke paar seconden: andere bot, en na het weghalen van de noodstop eerst Polymarket opnieuw helemaal nalopen."""
+        if time.time() - self.f_at > 15:
+            try: await self.scan()
+            except Exception as x: self.foreign = None; logger.warning(f"open orders niet te lezen: {type(x).__name__}")
+        if not self.stop.exists() and not self.pm.ready and time.time() > self.try_at: self.try_at = time.time() + 30; self.checks = await self.pm.start()
+
+    async def begin(self):
+        ms = await self.snapshot(); self.checks = await self.pm.start(); await self.s.start(ms); await self.guard(); await self.s.learn()
+
+    async def snapshot(self):
+        A = await self.feed.snapshot(); self.q = {m.slug: m for m in await self.poly.snapshot()}
+        self.live.update({str(m.id): m for m in A}); return A
+
+    async def tick(self):
+        now = time.time()
+        for m in await self.snapshot():
+            if self.feed._poly.up_is_yes.get(str(m.id), True): self.s.step(m.slug.removeprefix("pf-"), m, self.q.get(m.slug.removeprefix("pf-")), await self.ubook(str(m.id)), now)
+
+    async def settle(self):
+        await self.s.results(self.payout)
+        for k in [k for k, m in self.live.items() if time.time() > m.start_ts + m.window_s + 900]: self.live.pop(k)
+
+    async def refresh(self): await self.pm.refresh()
+
+    def report(self):
+        r = self.a.rows; day = time.time() // 86400 * 86400
+        return {"t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
+                "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "open": [{"title": p.get("title", s), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2)} for s, p in self.a.pos.items()],
+                "last": [{k: x[k] for k in ("t", "title", "pnl", "reason")} for x in r[-8:][::-1]], "unclaimed": len(self.led.rounds("closed=1 AND claim_pf=0")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
+
+    async def write(self): t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
+
+    def verdict(self):
+        """[(goed?, uitleg)] van beide platforms, voor --controle en --aan."""
+        x = self.ex; out = [(self.foreign == 0, "geen andere bot actief op je predict.fun-account" if self.foreign == 0 else "er staan open orders van een andere bot op je predict.fun-account: zet de Telegram-bot eerst op pauze en wacht tot zijn rondes klaar zijn")]
+        out += [(self.pf.funds() >= MIN_EACH, f"predict.fun: ${self.pf.funds():.2f} (minstens ${MIN_EACH:.0f})"), (bool(x.wallet_gas), "BNB voor de transactiekosten")]
+        out += [(ok, "Polymarket: " + t) for ok, t in self.checks if "noodstop" not in t]; out.append((float(self.pm.cash) >= MIN_EACH, f"Polymarket: ${self.pm.cash:.2f} (minstens ${MIN_EACH:.0f})"))
+        out.append((len(self.s.base) == 3, "verschil in startprijs gemeten voor BTC, ETH en BNB")); return out
+
+
+async def build(orders=True):
+    from eth_account import Account as Key
+    from predict_sdk import ChainId, OrderBuilder
+
+    import bot.pf_live as L
+    import nieuw as N
+    from bot.pfvenue import PfUpDownFeed
+    from bot.updown import UpDownFeed
+    from config import Config
+    from lab import Payouts
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700); L.STOP_FILE = STOP
+    if not (HOME / "ooit").exists(): STOP.touch()                     # allereerste keer: altijd met de noodstop aan
+    N.OUT = HOME; cfg = Config(fast_journal=False); feed = PfUpDownFeed(cfg); poly = N.polymarket_feed(UpDownFeed)(cfg.model_copy(update={"fast_assets": "BTC,ETH,BNB"}))
+    ex = await L.build_live_executor(cfg, feed); ex.api.allow_order_submission = orders; await ex.login(); await ex.refresh_wallet(); ex.api_ok_ts = time.time(); allow, sell = await ex.chain.approvals()
+    pm = await connect_poly(); key = Key.create(); chain = L.Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
+    r = Runner(ex, pm, feed, poly, N.Http(cfg.predict_api_key), Payouts(chain.payout)); r.allowed = allow > 10 ** 24 and sell; return r
+
+
+async def close(r):
+    for t in list(r.tasks): t.cancel()
+    await asyncio.gather(*r.tasks, return_exceptions=True)
+    for f in (r.feed.close, r.poly.close, r.pm.x.close, r.ex.close): await f()
+    if r.http.s: await r.http.s.close()
+
+
+async def forever(fn, every):
+    while True:
+        try: await fn()
+        except asyncio.CancelledError: raise
+        except Exception as x: logger.warning(f"{fn.__name__}: {type(x).__name__}: {str(x)[:120]}"); await asyncio.sleep(2)
+        await asyncio.sleep(every)
+
+
+async def main():
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700); logger.remove(); logger.add(str(HOME / "strategie4.log"), level="INFO", rotation="5 MB", retention=3)
+    if not KEY.exists(): print("Nog niet ingesteld."); return 78
+    r = await build(); await r.begin(); quit_ = asyncio.Event(); r.ex._task = asyncio.create_task(r.ex._housekeeping())
+    for s in (signal.SIGINT, signal.SIGTERM): asyncio.get_running_loop().add_signal_handler(s, quit_.set)
+
+    async def account():
+        from bot.pf_wallet_stream import PredictWalletEventStream
+        await PredictWalletEventStream(auth=r.ex.auth, on_event=r.pf.on_event, on_reconnect=lambda: None).run(asyncio.Event())
+
+    async def tick(): await r.feed.wait_update(0.25); await r.tick()
+    loops = [asyncio.create_task(forever(f, e)) for f, e in ((tick, .05), (r.settle, 3), (r.guard, 3), (r.refresh, 30), (r.s.learn, 300), (r.write, 10), (account, 5))]
+    await quit_.wait()
+    for t in loops: t.cancel()
+    await asyncio.gather(*loops, return_exceptions=True)
+    if r.tasks: await asyncio.wait(r.tasks, timeout=15)               # een koop die onderweg is even afmaken; de rest staat in het logboek
+    r.a.save(); await close(r)
+
+
+async def check():
+    logger.remove(); r = await build(orders=False)
+    async def no(*_): raise RuntimeError("controle: orders versturen staat uit")
+    r.pm.x.post = no
+    try:
+        r.checks = await r.pm.start(); await r.scan(); await r.s.learn(); good = True
+        for ok, t in [*r.verdict(), (r.allowed, "predict.fun: toestemmingen voor kopen en verkopen")]: good &= bool(ok); print("  OK " if ok else "  NEE", t)
+        if not r.pm.can_claim: print("  LET OP: geen Relayer API key. Gewonnen geld op Polymarket moet je zelf ophalen.")
+        t = []
+        for _ in range(5): a = time.perf_counter(); await r.pm.x.balance(); t.append(1000 * (time.perf_counter() - a))
+        print(f"  Reactietijd Polymarket: {sorted(t)[2]:.0f} ms"); print("\nAlles in orde." if good else "\nNog niet klaar om te starten."); return 0 if good else 1
+    finally: await close(r)
+
+
+def switch_on():
+    if asyncio.run(check()): return 1
+    print("\nLET OP: hierna koopt de bot zelfstandig met ECHT GELD: 15 aandelen per kant, hoogstens $100 per platform tegelijk.")
+    if input("Typ LIVE om te starten: ").strip() != "LIVE": print("Niet gestart."); return 1
+    (HOME / "ooit").touch(); STOP.unlink(missing_ok=True); print("Aan. Stoppen kan altijd met --noodstop."); return 0
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    try:
+        if "--instellen" in a: setup(); sys.exit(0)
+        if "--noodstop" in a: HOME.mkdir(parents=True, exist_ok=True); STOP.touch(); print("Noodstop staat aan. Er wordt niets nieuws gekocht."); sys.exit(0)
+        sys.exit(switch_on() if "--aan" in a else asyncio.run(check() if "--controle" in a else main()) or 0)
+    except KeyboardInterrupt: sys.exit(0)

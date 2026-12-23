@@ -1,0 +1,22 @@
+[Unit]
+Description=Strategie 4 met echt geld (predict.fun en Polymarket)
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/opt/strategie4
+ExecStart=/opt/strategie4/.venv/bin/python pair_main.py
+StandardOutput=null
+StandardError=journal
+Restart=always
+RestartSec=15
+RestartPreventExitStatus=78
+TimeoutStopSec=40
+KillSignal=SIGINT
+MemoryMax=900M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/strategie4/.state
+[Install]
+WantedBy=multi-user.target

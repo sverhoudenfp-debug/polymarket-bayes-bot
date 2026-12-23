@@ -98,11 +98,17 @@ class PfLeg:
         if len(self.events) > 500: self.events.pop(next(iter(self.events)))
 
     def blocked(self):
-        if not self.stopped(): return "Bot 3 mag niet tegelijk op hetzelfde account handelen"
+        if not self.stopped(): return "er handelt nog een andere bot op dit predict.fun-account (Bot 3 of de Telegram-bot)"
         if self.l.loose() and any(r["id"] not in self.fast for r in self.l.loose()): return "een order op predict.fun wordt nog uitgezocht"
         return self.ex.entries_blocked()
 
     def funds(self): return ((self.ex.wallet_usdt or 0) - self.ex.inflight_wei) / WEI
+
+    async def clean(self, m):
+        """Staan er in deze ronde alleen aandelen die wij zelf kochten? Anders telt de blockchain die van een ander mee."""
+        for t in (m.token_id_yes, m.token_id_no):
+            if abs(await self.ex.chain.token_balance(int(t)) - self.l.held(t)) > WEI // 50: return False
+        return True
 
     async def buy(self, m, up, budget, worst, slug):
         from bot.models import Side
@@ -242,14 +248,14 @@ class LivePair(N.PairStrategy):
     def __init__(self, acct, http, get_book, get_poly, spawn, pf, pm, ledger, stop_file, claim_pm=True):
         super().__init__(acct, http, get_book, get_poly, spawn)
         self.pf, self.pm, self.l, self.stop_file, self.claim_pm = pf, pm, ledger, Path(stop_file), claim_pm
-        self.warmed, self.second, self.note, self.ready = {}, set(), "", False
+        self.warmed, self.second, self.note, self.ready, self.claim_at = {}, set(), "", False, {}
 
     # ── beslissen: ongewijzigd uit de test, met alleen een slot ervoor ─────
     def step(self, slug, m, q, b, now):
         self.note = self.blocked()
         if self.note or q is None: return
         if self.warmed.get(slug) is not True:
-            if slug not in self.warmed: self.warmed[slug] = False; self.spawn(self.warm(slug, q))
+            if slug not in self.warmed: self.warmed[slug] = False; self.spawn(self.warm(slug, q, m))
             return
         self.a.n["pf"], self.a.n["pm"] = self.pf.funds(), float(self.pm.cash - self.pm.held())
         super().step(slug, m, q, b, now)
@@ -259,7 +265,11 @@ class LivePair(N.PairStrategy):
         if self.stop_file.exists(): return "noodstop staat aan"
         return self.pm.halt or self.pf.blocked()
 
-    async def warm(self, slug, q):
+    async def warm(self, slug, q, m=None):
+        if m is not None and hasattr(self.pf, "clean"):
+            try: ok = await self.pf.clean(m)
+            except Exception as x: logger.warning(f"{slug}: aandelen niet te lezen ({type(x).__name__})"); await asyncio.sleep(3); self.warmed.pop(slug, None); return
+            if not ok: logger.warning(f"{slug} overgeslagen: er staan aandelen in die niet van deze bot zijn"); return      # blijft op False: deze ronde niet
         try: await self.pm.warm(q.token_id_yes); await self.pm.warm(q.token_id_no); self.warmed[slug] = True
         except Exception as x: logger.warning(f"{slug} niet voorbereid: {type(x).__name__}: {str(x)[:80]}"); await asyncio.sleep(5); self.warmed.pop(slug, None)
         for k in [k for k in self.warmed if int(k.rsplit("-", 1)[1]) < time.time() - 3600]: self.warmed.pop(k)
@@ -374,6 +384,8 @@ class LivePair(N.PairStrategy):
             for t, v in ((p["pm_yes"], z), (p["pm_no"], 1 - z)): self.pm.paid_out(t, v)
         for r in self.l.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)"):
             info = json.loads(r["info"]); slug = r["slug"]
+            if self.claim_at.get(slug, 0) > time.time(): continue
+            self.claim_at[slug] = time.time() + 45                    # lukt het niet, dan niet elke paar seconden opnieuw
             try:
                 if not r["claim_pf"] and await self.pf.claim({"cond": info["cond"], "yes": info["yes_id"], "no": info["no_id"]}, info["up"]): self.l.mark(slug, claim_pf=1)
                 if not r["claim_pm"] and (not self.claim_pm or await self.pm.claim(slug, info["pm_no"] if info["up"] else info["pm_yes"])): self.l.mark(slug, claim_pm=1)
