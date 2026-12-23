@@ -66,7 +66,7 @@ export function useNow(ms: number) {
 }
 
 /** Getal dat soepel naar de nieuwe waarde telt. */
-function Count({ v, fmt, ms = 900 }: { v: number; fmt: (x: number) => string; ms?: number }) {
+export function Count({ v, fmt, ms = 900 }: { v: number; fmt: (x: number) => string; ms?: number }) {
   const [shown, setShown] = useState(v);
   const from = useRef(v);
   useEffect(() => {

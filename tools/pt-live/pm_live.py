@@ -96,7 +96,12 @@ class Sdk:
         if v != SDK_VERSION: raise PmError(f"verkeerde versie van polymarket-client: {v}, moet {SDK_VERSION} zijn")
         if not wallet: raise PmError("walletadres ontbreekt")         # anders maakt de software zelf een nieuwe wallet aan
         kw = {"environment": environment} if environment else {}
-        return cls(await polymarket.AsyncSecureClient.create(private_key=private_key, wallet=wallet, api_key=relayer_key, **kw))
+        c = await polymarket.AsyncSecureClient.create(private_key=private_key, wallet=wallet, api_key=relayer_key, **kw)
+        rpc = getattr(c._ctx, "rpc", None); many = getattr(rpc, "eth_call_batch", None)
+        if many is not None:                                          # het gratis blockchain-adres van Polymarket weigert bundels van meer dan 10 (gemeten 23 dec 2026)
+            async def small(q, **k): return [y for i in range(0, len(q), 8) for y in await many(q[i:i + 8], **k)]
+            rpc.eth_call_batch = small
+        return cls(c)
 
     async def close(self): await self.c.close()
 

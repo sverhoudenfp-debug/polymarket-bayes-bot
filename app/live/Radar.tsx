@@ -83,7 +83,7 @@ export default function Radar({ code, stopped }: { code: string; stopped: boolea
     <section id="lv-radar" className="cx-live-p cx-in" aria-label="Strategie 4 live">
       <div className="cx-scan" aria-hidden />
       <div className="r4-top">
-        <div className="cx-h2"><span>Strategie 4 · echt geld</span><b>{phase}</b><em>{start ? `ronde ${hm(start)}–${hm(start + live.win)} · ` : ""}prijzen {age <= 6 ? "live" : `${Math.round(age)} s oud`}{!dead && !stop && d.note ? ` · ${d.note}` : ""}</em></div>
+        <div className="cx-h2"><span>Nu live</span><b>{phase}</b><em>{start ? `ronde ${hm(start)}–${hm(start + live.win)} · ` : ""}prijzen {age <= 6 ? "live" : `${Math.round(age)} s oud`}{!dead && !stop && d.note ? ` · ${d.note}` : ""}</em></div>
         <div className="cx-tf" role="tablist" aria-label="Lengte van de ronde">
           {([5, 15] as const).map((x) => <button key={x} type="button" role="tab" aria-selected={tf === x} className={tf === x ? "on" : ""} onClick={() => setTf(x)}><b>{x} min</b></button>)}
         </div>

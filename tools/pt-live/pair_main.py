@@ -5,6 +5,7 @@
   python pair_main.py --controle    alles nalopen; verstuurt nooit een order
   python pair_main.py --toestemming Polymarket eenmalig toestaan je aandelen en dollars te gebruiken bij een order
   python pair_main.py --proef       kleine echte testkoop (ongeveer $10): kopen, terugverkopen, uitslag en uitbetaling
+  python pair_main.py --ophalen     afgelopen rondes op Polymarket inwisselen (gaat normaal vanzelf)
   python pair_main.py --aan         na de controle en het woord LIVE mag de bot kopen
   python pair_main.py --noodstop    niets nieuws kopen; lopende rondes worden netjes afgehandeld
   python pair_main.py               het programma zelf (draait als dienst). Zolang de noodstop aanstaat koopt hij niets.
@@ -78,7 +79,7 @@ class Runner:
         import nieuw as N
         import pair_live as Q
         self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
-        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing, self.seen, self.past = set(), {}, {}, None, 0.0, 0.0, [], "", None, [], []
+        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing, self.seen, self.past, self.born = set(), {}, {}, None, 0.0, 0.0, [], "", None, [], [], time.time()
         self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
         self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N
 
@@ -174,12 +175,17 @@ class Runner:
         t.write_text(json.dumps({"t": now, "stop": self.stop.exists(), "note": self.s.note, "limit": round(1 - self.s.EDGE, 3), "last": self.s.MIN_LEFT, "r": rows, "x": self.seen[-8:], "h": self.past}, separators=(",", ":"))); t.chmod(0o644); t.replace(f)
 
     def report(self):
-        r = self.a.rows; day = time.time() // 86400 * 86400
-        curve, by, c = [], {}, 0.0
-        for x in r: c += x["pnl"]; curve.append(round(c, 2)); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
-        return {"curve": curve[::-max(1, len(curve) // 120)][::-1], "by": by, "t": time.time(), "stop": self.stop.exists(), "note": self.s.note or self.s.low_funds() or ("startprijzen worden nog gemeten: " + ", ".join(w) if (w := self.warming()) else ""), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(sum(x["pnl"] for x in r), 2),
-                "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "open": [{"title": p.get("title", s), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2)} for s, p in self.a.pos.items()],
-                "last": [{k: x[k] for k in ("t", "title", "pnl", "reason")} for x in r[-8:][::-1]], "unclaimed": len(self.led.rounds("closed=1 AND claim_pf=0")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
+        """Alles voor het dashboard. De testkoop ("Proef") telt niet mee in het resultaat van de strategie, maar staat er wel bij."""
+        proof = [x for x in self.a.rows if x["title"] == "Proef"]; r = [x for x in self.a.rows if x["title"] != "Proef"]; day = time.time() // 86400 * 86400; curve, by, end, c = [], {}, {}, 0.0
+        for x in r:
+            c += x["pnl"]; curve.append([round(x["t"]), round(c, 2), round(x["pnl"], 2), x["title"]]); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
+            k = x["reason"] if x["reason"] != "uitslag" else "gewoon" if x.get("pair", 0) > 1 else "tweede koop mislukt"; e = end.setdefault(k, [0, 0.0]); e[0] += 1; e[1] = round(e[1] + x["pnl"], 2)
+        gas = (self.ex.wallet_gas or 0) / 1e18; low = self.s.low_funds() or ("BNB bijna op: vul bij, anders kan winst op predict.fun niet opgehaald worden" if gas < 0.0004 else "")
+        return {"t": time.time(), "since": self.born, "stop": self.stop.exists(), "note": self.s.note, "low": low, "warm": self.warming(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "bnb": round(gas, 5),
+                "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(c, 2), "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "proef": round(sum(x["pnl"] for x in proof), 2) if proof else None,
+                "curve": curve[-400:], "by": by, "end": end, "open": [{"title": p.get("title", s), "up": p.get("up"), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2), "end": p.get("end"), "pairs": p.get("pairs", 0)} for s, p in self.a.pos.items()],
+                "last": [{"t": round(x["t"]), "title": x["title"], "pnl": round(x["pnl"], 2), "paid": round(x["paid"], 2), "reason": x["reason"], "pair": x.get("pair", 0), "k": sum(str(h).startswith("polymarket") for h in x.get("how", []))} for x in self.a.rows[-40:][::-1]],
+                "unclaimed": len(self.led.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
 
     async def write(self): self.recall(True); t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
 
@@ -275,6 +281,28 @@ async def permit():
     finally: await pm.x.close()
 
 
+async def fetch():
+    """Ophalen op Polymarket uitproberen of met de hand doen: alles wat nog van afgelopen rondes in de wallet staat inwisselen."""
+    logger.remove(); pm = await connect_poly()
+    try:
+        if not pm.can_claim: print("Hiervoor is de Relayer API key nodig: doe --instellen opnieuw en vul hem in."); return 1
+        todo = []
+        for r in pm.s.db.execute("SELECT DISTINCT token FROM orders WHERE side='BUY' AND token IN (SELECT token FROM done) ORDER BY id DESC LIMIT 60").fetchall():
+            n, _ = await pm.x.balance(r["token"])
+            if n > 0: todo.append((r["token"], n))
+        if not todo: print("\nEr staat niets meer om op te halen."); return 0
+        won = {r["token"]: float(r["payout"]) for r in pm.s.db.execute("SELECT token,payout FROM done")}; before = (await pm.x.balance())[0]
+        print(f"\n{len(todo)} afgelopen ronde(s) om in te wisselen, samen goed voor ongeveer ${sum(float(n) for t, n in todo if won.get(t, 0) > 0):.2f}.\nEr wordt niets gekocht of verkocht, en het kost niets.")
+        if input("Typ JA om dit te doen: ").strip().upper() != "JA": print("Niets gedaan."); return 1
+        bad = 0
+        for t, n in todo:
+            try: await asyncio.wait_for(pm.x.redeem(await pm.x._cond(t)), 120); print(f"  OK   {float(n):.6f} aandelen ingewisseld", flush=True)
+            except Exception as x: bad += 1; print(f"  FOUT {type(x).__name__}: {str(x)[:200]}", flush=True)
+        await asyncio.sleep(5); print(f"  Saldo op Polymarket: ${(await pm.x.balance())[0]:.2f} (was ${before:.2f})")
+        print("\nOPHALEN WERKT." if not bad else "\nNiet alles lukte. Stuur dit scherm naar Claude."); return 1 if bad else 0
+    finally: await pm.x.close()
+
+
 def switch_on():
     if asyncio.run(check()): return 1
     print("\nLET OP: hierna koopt de bot zelfstandig met ECHT GELD: 15 aandelen per kant, hoogstens $100 per platform tegelijk.")
@@ -288,6 +316,7 @@ if __name__ == "__main__":
         if "--instellen" in a: setup(); sys.exit(0)
         if "--noodstop" in a: HOME.mkdir(parents=True, exist_ok=True); STOP.touch(); print("Noodstop staat aan. Er wordt niets nieuws gekocht."); sys.exit(0)
         if "--proef" in a: import pair_proef; sys.exit(pair_proef.command())
+        if "--ophalen" in a: sys.exit(asyncio.run(fetch()))
         if "--toestemming" in a: sys.exit(asyncio.run(permit()))
         sys.exit(switch_on() if "--aan" in a else asyncio.run(check() if "--controle" in a else main()) or 0)
     except KeyboardInterrupt: sys.exit(0)

@@ -84,7 +84,7 @@ export default function Command({ data, bot3 }: { data: Record<"6", SData>; bot3
 function NavLinks() {
   return (
     <>
-      <Link href="/live" className="cx-btn">Bot 3 live</Link>
+      <Link href="/live" className="cx-btn">Strategie 4 live</Link>
       <Link href="/polytutor" className="cx-btn">Polytutor</Link>
       <Link href="/sniper" className="cx-btn">Sniper</Link>
       <Link href="/strategie4" className="cx-btn">Strategie 4+</Link>

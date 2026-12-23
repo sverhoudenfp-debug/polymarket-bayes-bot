@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import time
+from decimal import Decimal as D
 from types import SimpleNamespace as NS
 
 import pytest
@@ -74,9 +75,39 @@ def test_aanzetten_vraagt_live(tmp_path, monkeypatch):
 def test_cijfers_voor_dashboard(tmp_path, monkeypatch):
     async def t():
         async with rig(tmp_path, monkeypatch) as r:
-            x = await runner(r, tmp_path); r.a.rows += [{"t": time.time(), "title": k, "pnl": p, "paid": 10.0, "reason": "uitslag"} for k, p in (("BTC 5m", 1.5), ("BTC 5m", -.5), ("ETH 15m", 2.0))]
-            d = x.report(); assert d["curve"][-1] == 3.0 == d["pnl"] and d["by"] == {"BTC 5m": [2, 1.0], "ETH 15m": [1, 2.0]} and d["wins"] == 2 and d["n"] == 3; json.dumps(d)
+            x = await runner(r, tmp_path); r.a.rows += [{"t": time.time(), "title": k, "pnl": p, "paid": 10.0, "reason": w, "pair": q, "how": ["predict U 0.5", "polymarket D 0.4"]} for k, p, w, q in (("Proef", -5.85, "beide verloren", 5), ("BTC 5m", 1.5, "uitslag", 15), ("BTC 5m", -.5, "uitslag", 0), ("ETH 15m", 2.0, "beide gewonnen", 15))]
+            await go(x); d = x.report(); assert d["curve"][-1][1] == 3.0 == d["pnl"] and d["by"] == {"BTC 5m": [2, 1.0], "ETH 15m": [1, 2.0]} and d["wins"] == 2 and d["n"] == 3 and d["proef"] == -5.85
+            assert d["end"] == {"gewoon": [1, 1.5], "tweede koop mislukt": [1, -.5], "beide gewonnen": [1, 2.0]} and len(d["last"]) == 4 and d["last"][0]["k"] == 1 and d["open"][0]["pairs"] == 1 and d["open"][0]["end"]; json.dumps(d)
+            x.ex.wallet_gas = 10 ** 14; r.a.pos.clear(); assert "BNB" in x.report()["low"]
     run(t())
+
+
+@pytest.mark.parametrize("antw,stuk,code", [("JA", False, 0), ("nee", False, 1), ("JA", True, 1)])
+def test_ophalen(tmp_path, monkeypatch, capsys, antw, stuk, code):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            await r.step(); r.pm.s.finish(DN, D("15"), D("15")); r.pm.can_claim = True; k = []
+            async def conn(): return r.pm
+            async def redeem(c):
+                k.append(c)
+                if stuk: raise RuntimeError("weg")
+                r.n.cash += r.n.have[DN]; r.n.have[DN] = 0
+            async def cond(t): return "0xc"
+            async def dicht(): pass
+            async def kort(*_): pass
+            r.pm.x.redeem, r.pm.x._cond, r.pm.x.close = redeem, cond, dicht; monkeypatch.setattr(M, "connect_poly", conn); monkeypatch.setattr("builtins.input", lambda *_: antw); monkeypatch.setattr(M.asyncio, "sleep", kort)
+            return await M.fetch(), k
+    got, k = run(t()); o = capsys.readouterr().out; assert got == code and len(k) == (antw == "JA") and ("OPHALEN WERKT" in o) == (code == 0)
+
+
+def test_kleine_bundels(monkeypatch):
+    import polymarket
+    import pm_live as P
+    n = []
+    async def many(q, **k): n.append(len(q)); return list(q)
+    c = NS(_ctx=NS(rpc=NS(eth_call_batch=many)))
+    async def create(**k): return c
+    monkeypatch.setattr(polymarket.AsyncSecureClient, "create", create); x = asyncio.run(P.Sdk.connect("k", "0x1")); assert asyncio.run(x.c._ctx.rpc.eth_call_batch(list(range(19)))) == list(range(19)) and n == [8, 8, 3]
 
 
 @pytest.mark.parametrize("claim,antw,verwacht,gedaan", [(True, "JA", 0, 1), (True, "nee", 1, 0), (False, "JA", 1, 0), (True, None, 0, 0)])
@@ -216,7 +247,7 @@ def test_proef_vraagt_toestemming(monkeypatch):
 def test_afstelling_onthouden(tmp_path, monkeypatch):
     async def t():
         async with rig(tmp_path, monkeypatch) as r:
-            x = await runner(r, tmp_path); hub = lambda: NS(cl_offset={}, cl_offset_n={}); x.poly._hub, x.feed._hub = hub(), hub(); assert x.warming() == ["BTC", "ETH", "BNB"] and "gemeten" in x.report()["note"]
+            x = await runner(r, tmp_path); hub = lambda: NS(cl_offset={}, cl_offset_n={}); x.poly._hub, x.feed._hub = hub(), hub(); assert x.warming() == ["BTC", "ETH", "BNB"] and x.report()["warm"] == ["BTC", "ETH", "BNB"]
             for h, o in ((x.poly._hub, -.0011), (x.feed._hub, .00003)): h.cl_offset["BTC"], h.cl_offset_n["BTC"] = o, 4
             x.recall(True); x.poly._hub, x.feed._hub = hub(), hub(); x.recall(); assert x.poly._hub.cl_offset == {"BTC": -.0011} and x.feed._hub.cl_offset == {"BTC": .00003} and x.warming() == ["ETH", "BNB"]
             f = x.home / "afstelling.json"; f.write_text(json.dumps({"poly BTC": [-.0011, 4, time.time() - 7200], "BTC": [-.0011, 1, time.time()]})); x.poly._hub = hub(); x.recall(); assert not x.poly._hub.cl_offset_n   # te oud of oude vorm: opnieuw meten

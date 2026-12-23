@@ -1,193 +1,138 @@
 "use client";
-// Dashboard van Bot 3 live. Haalt elke 10 s de stand op via pf_live_get (Supabase) met de persoonlijke code.
+// Live-dashboard: alleen strategie 4 met echt geld (predict.fun + Polymarket). De testen staan op /live/tests.
 // Alleen weergave: vanaf deze pagina kan niets aan de bot of het geld veranderd worden.
 import Link from "next/link";
-import { type CSSProperties, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type B3, B3Mark, type B3Row, Feed, Hero, Insights, Kpis, Live, useNow } from "../Bot3";
-import { Analysis, SectionNav, type Tr } from "../Stats";
-import Nieuw, { type Echt4, EchtKaart, type LabDoc } from "./Nieuw";
+import { type CSSProperties, useMemo, useState } from "react";
+import { Count, useNow } from "../Bot3";
+import { PnlChart } from "../Hero";
 import Radar from "./Radar";
+import Toegang, { ago, Kop, usePoll } from "./Toegang";
 
-const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-const STORE = "bot3-live-code";
-const NAV: [string, string][] = [["lv-radar", "Strategie 4"], ["lv-echt4", "Resultaat"], ["lv-status", "Bot 3"], ["lv-lab", "Nieuwe strategieën"], ["b3-saldo", "Saldo"], ["b3-live", "Live"], ["b3-cijfers", "Cijfers"], ["b3-inzichten", "Inzichten"], ["b3-analyse", "Analyse"], ["b3-trades", "Trades"]];
-
-type Now = {
-  t: number; rev: string; running: boolean; stop: boolean; bot_t?: number | null; started?: number | null; usdt?: number | null; bnb?: number | null;
-  blocked?: string; alert?: string; in_flight?: number; sources?: string; offsets?: Record<string, number>; open_rows: B3Row[];
+type S4 = {
+  t: number; since: number; stop: boolean; note: string; low: string; warm: string[]; err: string; predict: number; poly: number; bnb: number;
+  n: number; wins: number; pnl: number; today: number; staked: number; proef: number | null; curve: [number, number, number, string][];
+  by: Record<string, [number, number]>; end: Record<string, [number, number]>;
+  open: { title: string; up: boolean; yes: number; no: number; in: number; end: number; pairs: number }[];
+  last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number }[]; unclaimed: number; orders: number; misses: number;
 };
-type Full = Omit<B3, "open" | "open_rows" | "live"> & { rev: string };
-type Reply = { ok: boolean; age?: number | null; now?: Now | null; full?: Full | null; lab?: LabDoc | null; pair?: Echt4 | null };
+type Reply = { ok: boolean; age?: number | null; pair?: S4 | null };
+const COIN: Record<string, { c: string; g: string }> = { BTC: { c: "#f7931a", g: "₿" }, ETH: { c: "#8c8cff", g: "Ξ" }, BNB: { c: "#f3ba2f", g: "◆" } };
+const num = (x: number) => Math.abs(x).toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const usd = (x: number) => `${x < -0.004 ? "−" : ""}$${num(x)}`;
+const win = (x: number) => `${x > 0.004 ? "+" : x < -0.004 ? "−" : ""}$${num(x)}`;
+const tone = (x: number) => (x > 0.004 ? "pos" : x < -0.004 ? "neg" : "");
+const hm = (t: number) => new Date(t * 1000).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+const dag = (t: number) => new Date(t * 1000).toLocaleDateString("nl-NL", { day: "numeric", month: "short" });
 
-const usd = (x: number) => `${x < 0 ? "−" : ""}$${Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const ago = (s: number) => (s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} u ${Math.round((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} d ${Math.round((s % 86400) / 3600)} u`);
+export default function LiveBot() { return <Toegang>{(code, reject, lock) => <Bord code={code} reject={reject} lock={lock} />}</Toegang>; }
 
-async function fetchLive(code: string, rev: string | null): Promise<Reply> {
-  const r = await fetch(`${URL}/rest/v1/rpc/pf_live_get`, {
-    method: "POST", cache: "no-store", headers: { apikey: KEY, Authorization: `Bearer ${KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ p_code: code, p_rev: rev }),
-  });
-  if (!r.ok) throw new Error(String(r.status));
-  return r.json();
-}
-
-export default function LiveBot() {
-  const [code, setCode] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
-  const [wrong, setWrong] = useState(false);
-  const save = useCallback((c: string | null) => {
-    setCode(c);
-    try { if (c) localStorage.setItem(STORE, c); else localStorage.removeItem(STORE); } catch { /* geen opslag: code geldt tot het tabblad sluit */ }
-  }, []);
-  useEffect(() => {
-    const m = location.hash.match(/^#code=([\w-]+)$/);           // persoonlijke link; de code meteen uit de adresbalk halen
-    if (m) { history.replaceState(null, "", location.pathname); save(m[1]); }
-    else { try { setCode(localStorage.getItem(STORE)); } catch { /* geen opslag */ } }
-    setReady(true);
-  }, [save]);
-  const reject = useCallback(() => { setWrong(true); save(null); }, [save]);
-  return (
-    <main className="cx cx-b3">
-      <div className="cx-bg" aria-hidden />
-      {!ready ? null : code ? <Board code={code} onReject={reject} onLock={() => { setWrong(false); save(null); }} /> : <Gate wrong={wrong} onCode={(c) => { setWrong(false); save(c); }} />}
-    </main>
-  );
-}
-
-function Gate({ wrong, onCode }: { wrong: boolean; onCode: (c: string) => void }) {
-  const [v, setV] = useState("");
-  const submit = (e: FormEvent) => { e.preventDefault(); const c = v.trim().replace(/^.*#code=/, ""); if (c) onCode(c); };
-  return (
-    <section className="cx-card lv-gate cx-in">
-      <B3Mark />
-      <h1>Bot 3 live</h1>
-      <p>Deze cijfers zijn privé. Vul je dashboardcode in; daarna onthoudt dit apparaat hem.</p>
-      <form onSubmit={submit}>
-        <label htmlFor="lv-code">Dashboardcode</label>
-        <input id="lv-code" type="password" autoComplete="current-password" value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-        <button type="submit" className="cx-btn" disabled={!v.trim()}>Openen</button>
-      </form>
-      {wrong ? <p className="neg" role="alert">Deze code klopt niet. Kopieer hem opnieuw, zonder spaties.</p> : null}
-      <Link href="/">Terug naar het hoofddashboard</Link>
-    </section>
-  );
-}
-
-function Board({ code, onReject, onLock }: { code: string; onReject: () => void; onLock: () => void }) {
-  const [now_, setNow] = useState<Now | null>(null);
-  const [full, setFull] = useState<Full | null>(null);
-  const [seen, setSeen] = useState<{ at: number; age: number } | null>(null);   // wanneer opgehaald, en hoe oud het toen was
-  const [lab, setLab] = useState<LabDoc | null>(null);
-  const [pair, setPair] = useState<Echt4 | null>(null);
-  const [err, setErr] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const rev = useRef<string | null>(null);
-  const now = useNow(1000);
-  useEffect(() => {
-    let dead = false, busy = false;
-    const load = async () => {
-      if (busy || document.hidden) return;
-      busy = true;
-      try {
-        const r = await fetchLive(code, rev.current);
-        if (dead) return;
-        if (!r.ok) { onReject(); return; }
-        if (r.full) { rev.current = r.full.rev; setFull(r.full); }
-        if (r.now) { setNow(r.now); setSeen({ at: Date.now(), age: Number(r.age ?? 0) }); }
-        if (r.lab) setLab(r.lab);
-        if (r.pair) setPair(r.pair);
-        setErr(false); setLoaded(true);
-      } catch { if (!dead) setErr(true); } finally { busy = false; }
-    };
-    load();
-    const t = setInterval(load, 10_000);
-    document.addEventListener("visibilitychange", load);
-    return () => { dead = true; clearInterval(t); document.removeEventListener("visibilitychange", load); };
-  }, [code, onReject]);
-
-  const age = seen && now ? Math.max(0, (now - seen.at) / 1000 + seen.age) : null;
-  const n = now_;
-  const b = useMemo<B3 | null>(() => (n && full ? { ...full, open: n.open_rows.length, open_rows: n.open_rows, live: { t: n.bot_t ?? undefined, sources: n.sources, offsets: n.offsets } } : null), [n, full]);
-  const pts = useMemo(() => (b?.curve ?? []).map(([t, bal, d, label]) => ({ t: t * 1000, v: bal - (b?.start ?? 0), d: d ?? 0, label: label ?? "" })), [b]);
-  const trades = useMemo<Tr[]>(() => (b?.curve ?? []).map(([t, , d, label]) => ({ t: t * 1000, pnl: d ?? 0, label: label ?? "" })), [b]);
-  const s = state(n, age, err);
-  const started = !!b && b.start > 0;
-  const nav = useMemo(() => NAV.filter(([id]) => id === "lv-status" || (id === "lv-lab" && !!lab) || ((id === "lv-echt4" || id === "lv-radar") && !!pair) || (id !== "lv-lab" && id !== "lv-echt4" && id !== "lv-radar" && started && (b!.trades > 0 || !["b3-cijfers", "b3-inzichten", "b3-analyse"].includes(id)) && (n?.running || id !== "b3-live"))), [started, b, n?.running, lab, pair]);
-
+function Bord({ code, reject, lock }: { code: string; reject: () => void; lock: () => void }) {
+  const { d, at, err } = usePoll<Reply>("pf_live_s4", code, reject), now = useNow(1000);
+  const v = d?.pair ?? null, age = v && now ? Math.max(0, (now - at) / 1000) : null, s = stand(v, age, err, !!d);
+  const pts = useMemo(() => (v?.curve ?? []).map(([t, c, p, l]) => ({ t: t * 1000, v: c, d: p, label: l })), [v]);
   return (
     <>
-      <header className="cx-top">
-        <div className="cx-brand">
-          <B3Mark />
-          <div><b>{pair ? "Live met echt geld" : "Bot 3 live · predict.fun"}</b><span>BTC, ETH, BNB · 5 en 15 min Up/Down · <strong className="lv-real">echt geld</strong></span></div>
-        </div>
-        <div className="cx-top-r">
-          <span className={`cx-live ${s.c === "ok" ? "on" : ""}`}><i />{s.short}</span>
-          <span className="cx-clock">{now ? new Date(now).toLocaleTimeString("nl-NL") : ""}</span>
-          <Link href="/" className="cx-btn">Hoofddashboard</Link>
-          <button type="button" className="cx-btn" onClick={onLock}>Vergrendelen</button>
-        </div>
-      </header>
-      {started ? <SectionNav items={nav} ready={!!now} /> : null}
-
-      {pair ? <Radar code={code} stopped={pair.stop} /> : null}
-      {pair ? <EchtKaart v={pair} now={now} /> : null}
-
-      {!loaded && !err ? <section className="cx-card cx-in"><p className="b3-muted">Gegevens laden…</p></section> : (
-        <section id="lv-status" className={`cx-card lv-status ${s.c} cx-in`}>
-          <div className="lv-say" role="status"><i aria-hidden /><div><b>{s.title}</b><p>{s.text}</p></div></div>
-          {n ? <Wallet n={n} now={now} /> : null}
-        </section>
-      )}
-
-      {lab ? <Nieuw d={lab} now={now} /> : null}
-
-      {b && started ? (
-        <>
-          <Hero b={b} pts={pts} now={now} label="Saldo van de bot" />
-          {now && n?.running ? <Live b={b} now={now} fresh={age === null ? null : Math.round(age)} /> : null}
-          {now && b.trades ? <Kpis b={b} now={now} /> : null}
-          {now && b.trades ? <Insights b={b} now={now} /> : null}
-          {now && b.trades ? <Analysis id="b3-analyse" trades={trades} start={b.start} now={now} /> : null}
-          <Feed b={b} />
-        </>
-      ) : null}
-      <p className="b3-foot">Alleen kijken: vanaf deze pagina kan niemand de bot bedienen of geld verplaatsen. {age !== null ? `Laatste bericht van de server: ${ago(age)} geleden.` : ""}</p>
+      <Kop titel="Strategie 4" sub={<>Polymarket + predict.fun · BTC, ETH, BNB · <strong className="lv-real">echt geld</strong></>} live={{ ok: s.c === "ok", t: s.kort }} now={now} lock={lock}>
+        <Link href="/live/tests" className="cx-btn">Testen</Link>
+        <Link href="/" className="cx-btn">Hoofddashboard</Link>
+      </Kop>
+      <section className={`cx-card lv-status ${s.c} cx-in`}>
+        <div className="lv-say" role="status"><i aria-hidden /><div><b>{s.titel}</b><p>{s.tekst}</p></div></div>
+        {v ? <Geld v={v} /> : null}
+      </section>
+      {v ? <Radar code={code} stopped={v.stop} /> : null}
+      {v ? <Resultaat v={v} pts={pts} now={now} /> : null}
+      {v ? <Details v={v} now={now} /> : null}
+      {v ? <Rondes v={v} /> : null}
+      <p className="b3-foot">Alleen kijken: vanaf deze pagina kan niemand de bot bedienen of geld verplaatsen.{age !== null ? ` Laatste bericht van de bot: ${ago(age)} geleden.` : ""}{v && now ? ` Draait ${ago(Math.max(0, now / 1000 - v.since))} zonder herstart.` : ""}</p>
     </>
   );
 }
 
 /** Eén duidelijke zin over hoe het gaat; het ernstigste punt wint. */
-function state(n: Now | null, age: number | null, err: boolean): { c: "ok" | "warn" | "bad" | "idle"; short: string; title: string; text: string } {
-  if (!n) return err ? { c: "bad", short: "Geen verbinding", title: "De gegevens kunnen niet opgehaald worden", text: "Dit wordt elke 10 seconden opnieuw geprobeerd. De bot zelf heeft hier geen last van." }
-    : { c: "idle", short: "Geen gegevens", title: "De server heeft nog niets gestuurd", text: "Zodra de server het eerste bericht stuurt, verschijnt het hier vanzelf." };
-  if (age !== null && age > 90) return { c: "bad", short: "Geen signaal", title: `Al ${ago(age)} geen bericht van de server`, text: "De cijfers hieronder zijn oud. Je weet nu niet zeker of de bot nog werkt: kijk op de server met ./live.sh status" };
-  const open = n.open_rows.length;
-  if (!n.running) return open
-    ? { c: "bad", short: "Uit", title: `De bot staat uit met ${open} open ${open === 1 ? "positie" : "posities"}`, text: "Open posities worden nu niet beheerd en gewonnen geld wordt niet opgehaald. Zet de bot weer aan om ze af te handelen." }
-    : { c: "idle", short: "Uit", title: "De bot staat uit", text: "Er wordt niet gehandeld en er staat niets open." };
-  if (!n.bot_t || n.t - n.bot_t > 90) return n.started && n.t - n.started < 90 || !n.bot_t
-    ? { c: "warn", short: "Start op", title: "De bot start op", text: "Hij maakt verbinding en stelt zich af. Dit duurt meestal een paar minuten." }
-    : { c: "bad", short: "Hangt", title: "De bot staat aan, maar geeft geen teken van leven", text: `Zijn laatste bericht is ${ago(n.t - n.bot_t)} oud. Kijk op de server met ./live.sh log` };
-  if (n.stop) return { c: "warn", short: "Noodstop", title: "De noodstop staat aan", text: "Er wordt niets nieuws gekocht. Open posities worden nog wel netjes afgehandeld." };
-  if (n.blocked) return { c: "bad", short: "Koopt niet", title: "De bot koopt nu niets", text: `Reden: ${n.blocked}.` };
-  if (n.alert) return { c: "warn", short: "Let op", title: "De bot werkt, met één melding", text: `${n.alert}.` };
-  return { c: "ok", short: "Live", title: "De bot handelt", text: "Alles werkt. Hij koopt alleen als het voordeel groot genoeg is, dus soms gebeurt er een tijd niets." };
+function stand(v: S4 | null, age: number | null, err: boolean, loaded: boolean): { c: "ok" | "warn" | "bad" | "idle"; kort: string; titel: string; tekst: string } {
+  if (!v) return err ? { c: "bad", kort: "Geen verbinding", titel: "De gegevens kunnen niet opgehaald worden", tekst: "Dit wordt elke 10 seconden opnieuw geprobeerd. De bot zelf heeft hier geen last van." }
+    : { c: "idle", kort: loaded ? "Geen gegevens" : "Laden", titel: loaded ? "De bot heeft nog niets gestuurd" : "Gegevens laden…", tekst: "Zodra er een bericht binnenkomt, verschijnt het hier vanzelf." };
+  if (age !== null && age > 60) return { c: "bad", kort: "Geen signaal", titel: `Al ${ago(age)} geen bericht van de bot`, tekst: "De cijfers hieronder zijn oud. Je weet nu niet zeker of de bot nog werkt." };
+  const open = v.open.length ? ` ${v.open.length === 1 ? "De open ronde wordt" : `De ${v.open.length} open rondes worden`} gewoon afgemaakt.` : "";
+  if (v.stop) return { c: "warn", kort: "Noodstop", titel: "De noodstop staat aan", tekst: `De bot kijkt mee, maar koopt niets.${open}` };
+  if (v.low) return { c: "warn", kort: "Let op", titel: "De bot kan minder of niets kopen", tekst: `${v.low[0].toUpperCase()}${v.low.slice(1)}.` };
+  if (v.note) return { c: "bad", kort: "Koopt niet", titel: "De bot koopt nu niets", tekst: `Reden: ${v.note}. Is het probleem weg, dan gaat hij vanzelf verder.` };
+  if (v.warm.length) return { c: "warn", kort: "Start op", titel: "De bot start op", tekst: `Hij meet nog de startprijzen van ${v.warm.join(", ")}. Dit kan een kwartier duren.` };
+  return { c: "ok", kort: "Live", titel: "De bot zoekt naar kansen", tekst: "Alles werkt. Hij koopt alleen als het voordeel groot genoeg is, dus soms gebeurt er een tijd niets." };
 }
 
-function Wallet({ n, now }: { n: Now; now: number }) {
-  const inTrades = n.open_rows.reduce((a, r) => a + r.cost, 0);
-  const low = n.bnb !== null && n.bnb !== undefined && n.bnb < 0.003;
+function Geld({ v }: { v: S4 }) {
+  const vast = v.open.reduce((a, x) => a + x.in, 0);
   const items: [string, string, string, string?][] = [
-    ["Vrij op predict.fun", n.usdt === null || n.usdt === undefined ? "–" : usd(n.usdt), "USDT, direct beschikbaar"],
-    ["In open trades", usd(inTrades), `${n.open_rows.length} open${n.in_flight ? ` · ${n.in_flight} order onderweg` : ""}`],
-    ["BNB voor kosten", n.bnb === null || n.bnb === undefined ? "–" : n.bnb.toFixed(4), low ? "bijna op: vul bij" : "nodig om winst op te halen", low ? "neg" : undefined],
-    ["Draait sinds", n.started && now ? ago(Math.max(0, now / 1000 - n.started)) : "–", n.started ? "zonder herstart" : "staat uit"],
+    ["Totaal", usd(v.predict + v.poly + vast), v.unclaimed ? `+ ${v.unclaimed} ${v.unclaimed === 1 ? "uitbetaling" : "uitbetalingen"} onderweg` : "op beide platforms samen"],
+    ["predict.fun", usd(v.predict), "vrij te gebruiken", v.predict < 16 ? "neg" : undefined],
+    ["Polymarket", usd(v.poly), "vrij te gebruiken", v.poly < 16 ? "neg" : undefined],
+    ["In open rondes", usd(vast), `${v.open.length} open · BNB ${v.bnb.toLocaleString("nl-NL", { maximumFractionDigits: 4 })}`],
   ];
+  return <dl className="lv-wal">{items.map(([k, x, sub, c]) => <div key={k}><dt>{k}</dt><dd className={c}>{x}</dd><em>{sub}</em></div>)}</dl>;
+}
+
+function Resultaat({ v, pts, now }: { v: S4; pts: { t: number; v: number; d: number; label: string }[]; now: number }) {
+  const feiten: [string, string, string?][] = [["Vandaag", win(v.today), tone(v.today)], ["Rondes klaar", String(v.n)], ["Met winst", v.n ? `${Math.round((v.wins / v.n) * 100)}%` : "–"], ["Per $1 inzet", v.staked ? `${v.pnl < 0 ? "−" : "+"}${(Math.abs(v.pnl / v.staked) * 100).toFixed(1).replace(".", ",")}¢` : "–", tone(v.pnl)]];
   return (
-    <dl className="lv-wal">
-      {items.map(([k, v, sub, c], i) => <div key={k} style={{ "--j": i } as CSSProperties}><dt>{k}</dt><dd className={c}>{v}</dd><em className={c}>{sub}</em></div>)}
-    </dl>
+    <section id="s4-resultaat" className="cx-hero cx-in">
+      <div className="cx-hero-l">
+        <span className="cx-k">Resultaat van de strategie</span>
+        <div className={`cx-bal r4-bal ${tone(v.pnl)}`}><Count v={v.pnl} fmt={win} ms={1200} /></div>
+        <dl className="r4-feit">{feiten.map(([k, x, c]) => <div key={k}><dt>{k}</dt><dd className={c}>{x}</dd></div>)}</dl>
+        {v.n < 200 ? <p className="r4-klein">Pas na ongeveer 200 rondes zegt dit echt iets. Tot die tijd kan het geluk of pech zijn.</p> : null}
+        {v.proef !== null ? <p className="r4-klein">De testkoop vooraf ({win(v.proef)}) telt hier niet mee.</p> : null}
+      </div>
+      <div className="cx-hero-r">{now && pts.length ? <PnlChart pts={pts} accent="#7aa2ff" start={Math.max(1, v.predict + v.poly + v.open.reduce((a, x) => a + x.in, 0) - v.pnl)} /> : <div className="r4-leeg"><b>Nog geen afgeronde rondes</b><span>Na de eerste ronde begint hier de grafiek.</span></div>}</div>
+    </section>
+  );
+}
+
+const EIND: [string, string, string][] = [["gewoon", "Eén kant gewonnen", "zo hoort het"], ["beide gewonnen", "Beide kanten gewonnen", "meevaller"], ["beide verloren", "Beide kanten verloren", "het risico van deze strategie"], ["tweede koop mislukt", "Tweede koop mislukt", "eerste kant terugverkocht"]];
+
+function Details({ v, now }: { v: S4; now: number }) {
+  return (
+    <section className="r4-drie cx-in" aria-label="Details">
+      <article className="cx-card nw-c">
+        <h3>Open rondes</h3>
+        {v.open.length ? <ul>{v.open.map((x, i) => {
+          const w = Math.min(x.yes, x.no) - x.in, left = x.end - now / 1000;
+          return <li key={`${x.title}${x.end}${i}`}><span>{x.title}<small>{x.up ? "Up predict.fun + Down Polymarket" : "Down predict.fun + Up Polymarket"}</small></span><time>{now ? (left > 0 ? `nog ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}` : "wacht op uitslag") : ""}</time><b>{usd(x.in)}<small className={tone(w)}>{x.pairs ? `verwacht ${win(w)}` : "wordt verkocht"}</small></b></li>;
+        })}</ul> : <p className="nw-e">Er staat nu niets open.</p>}
+      </article>
+      <article className="cx-card nw-c">
+        <h3>Hoe de rondes eindigden</h3>
+        <ul>{EIND.map(([k, t, sub]) => { const [n, p] = v.end[k] ?? [0, 0]; return <li key={k}><span>{t}<small>{sub}</small></span><time>{n}×</time><b className={tone(p)}>{n ? win(p) : "–"}</b></li>; })}</ul>
+      </article>
+      <article className="cx-card nw-c">
+        <h3>Per markt</h3>
+        <ul>{["BTC 5m", "ETH 5m", "BNB 5m", "BTC 15m", "ETH 15m", "BNB 15m"].map((k) => { const [n, p] = v.by[k] ?? [0, 0]; return <li key={k}><span>{k.replace("m", " min")}</span><time>{n} {n === 1 ? "ronde" : "rondes"}</time><b className={tone(p)}>{n ? win(p) : "–"}</b></li>; })}</ul>
+      </article>
+    </section>
+  );
+}
+
+function Rondes({ v }: { v: S4 }) {
+  const [alles, setAlles] = useState(false), rij = alles ? v.last : v.last.slice(0, 10);
+  return (
+    <section id="s4-rondes" className="cx-feed cx-in">
+      <div className="cx-h2"><span>Rondes</span><b>Laatste afgeronde rondes</b><em>nieuwste bovenaan</em></div>
+      {v.last.length ? (
+        <ul className="r4-lijst">
+          {rij.map((x, i) => {
+            const proef = x.title === "Proef", C = COIN[x.title.split(" ")[0]] ?? { c: "#8a97ab", g: "•" };
+            const [t, c] = x.reason === "beide verloren" ? ["beide verloren", "bad"] : x.reason === "beide gewonnen" ? ["beide gewonnen", "ok"] : x.pair > 1 ? ["één kant gewonnen", ""] : ["tweede koop mislukt", "warn"];
+            return (
+              <li key={`${x.t}${i}`} style={{ "--c": C.c } as CSSProperties}>
+                <i>{C.g}</i><b>{proef ? "Testkoop" : x.title.replace("m", " min")}</b><time>{dag(x.t)} {hm(x.t)}</time>
+                <span>ingelegd {usd(x.paid)}{x.k > 1 ? ` · ${x.k} keer gekocht` : ""}</span><em className={`cx-chip ${c}`}>{t}</em><strong className={tone(x.pnl)}>{win(x.pnl)}</strong>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="nw-e">Nog niets afgerond.</p>}
+      {v.last.length > 10 ? <button type="button" className="cx-btn r4-meer" onClick={() => setAlles(!alles)}>{alles ? "Minder tonen" : `Toon alle ${v.last.length}`}</button> : null}
+    </section>
   );
 }

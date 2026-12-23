@@ -1805,7 +1805,6 @@ button.cx-btn { cursor: pointer; background: none; font-family: inherit; } butto
 .nw .pos { color: var(--pos); } .nw .neg { color: var(--neg); } .nw .warn { color: var(--warn); }
 @media (max-width: 1000px) { .nw-grid { grid-template-columns: 1fr; } .nw-a { min-height: 0; } }
 /* strategie 4 echt geld: radar en paarprijzen */
-#lv-radar, #lv-echt4 { scroll-margin-top: 80px; }
 .r4-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; } .r4-top .cx-tf { gap: 8px; } .r4-top .cx-tf button { padding: 7px 16px; }
 .r4-pods { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .r4-c { margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--cx-line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; opacity: .55; }
@@ -1813,4 +1812,13 @@ button.cx-btn { cursor: pointer; background: none; font-family: inherit; } butto
 .r4-c span { grid-column: 1; display: flex; gap: 6px; font-size: 13px; color: #a3afc2; } .r4-c span b { color: #e8eef7; min-width: 42px; } .r4-c span em { margin-left: auto; font-style: normal; color: #e8eef7; font-variant-numeric: tabular-nums; }
 .r4-c strong { grid-column: 2; grid-row: 1 / span 2; align-self: center; min-width: 104px; text-align: right; font: 700 20px/1.15 var(--disp); color: #fff; font-variant-numeric: tabular-nums; } .r4-c strong.pos { color: var(--pos); } .r4-c small { display: block; font: 500 11px var(--disp); color: #8a97ab; }
 @media (max-width: 1100px) { .r4-pods { grid-template-columns: 1fr; } }
-@media (min-width: 1001px) { .r4-res { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.cx.cx-b3 .r4-bal { color: #fff; } .cx.cx-b3 .r4-bal.pos { color: var(--pos); } .cx.cx-b3 .r4-bal.neg { color: var(--neg); } .cx.cx-b3 .cx-bal.r4-bal { background: none; -webkit-text-fill-color: currentColor; animation: none; font-size: clamp(40px, 5vw, 56px); }
+.r4-feit { margin: 20px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; } .r4-feit dt { font-size: 12.5px; color: #8a97ab; } .r4-feit dd { margin: 2px 0 0; font: 700 20px/1.2 var(--disp); color: #fff; font-variant-numeric: tabular-nums; } .r4-feit .pos { color: var(--pos); } .r4-feit .neg { color: var(--neg); }
+.r4-klein { margin: 14px 0 0; font-size: 12.5px; line-height: 1.5; color: #8a97ab; }
+.r4-leeg { min-height: 240px; height: 100%; display: grid; place-content: center; justify-items: center; gap: 6px; border: 1px dashed var(--cx-line-2); border-radius: 14px; text-align: center; padding: 20px; } .r4-leeg b { font: 600 16px var(--disp); color: #dbe3ee; } .r4-leeg span { font-size: 13px; color: #8a97ab; }
+.r4-drie { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; min-width: 0; } .r4-drie small { display: block; margin-top: 2px; font: 400 12px/1.35 var(--sans); color: #7d8aa0; white-space: normal; } .r4-drie .nw-c li { align-items: start; } .r4-drie .nw-c li span { white-space: normal; } .r4-drie .nw-c li b { text-align: right; } .r4-drie .pos { color: var(--pos); } .r4-drie .neg { color: var(--neg); }
+.cx-feed ul.r4-lijst li { opacity: 1; animation: none; grid-template-columns: 28px 84px 104px minmax(0, 1fr) auto 84px; } .r4-lijst li b { white-space: nowrap; } .r4-lijst time, .r4-lijst li > span { font-size: 13px; color: #8a97ab; } .r4-lijst em { font-style: normal; } .r4-lijst strong { text-align: right; font: 700 15px var(--disp); font-variant-numeric: tabular-nums; } .r4-lijst .pos { color: var(--pos); } .r4-lijst .neg { color: var(--neg); }
+@media (max-width: 1100px) { .r4-drie { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .cx-feed ul.r4-lijst li { grid-template-columns: 28px minmax(0, 1fr) auto; } .cx-feed .r4-lijst li .cx-chip { display: inline-block; grid-column: 2; grid-row: 2; justify-self: start; } .r4-lijst li > span { display: none; } .r4-lijst time { grid-column: 3; grid-row: 2; font-size: 12px; } .r4-lijst strong { grid-column: 3; grid-row: 1; } }
+@media (max-width: 760px) { .cx-b3 .cx-top-r { flex-wrap: wrap; } }
+.r4-meer { margin-top: 12px; background: none; cursor: pointer; }
