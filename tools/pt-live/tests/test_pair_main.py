@@ -216,7 +216,8 @@ def test_proef_vraagt_toestemming(monkeypatch):
 def test_afstelling_onthouden(tmp_path, monkeypatch):
     async def t():
         async with rig(tmp_path, monkeypatch) as r:
-            x = await runner(r, tmp_path); hub = lambda: NS(cl_offset={}, cl_offset_n={}); x.poly._hub = h = hub(); assert x.warming() == ["BTC", "ETH", "BNB"] and "gemeten" in x.report()["note"]
-            h.cl_offset["BTC"], h.cl_offset_n["BTC"] = -.0011, 4; x.recall(True); x.poly._hub = h = hub(); x.recall(); assert h.cl_offset == {"BTC": -.0011} and h.cl_offset_n == {"BTC": 4} and x.warming() == ["ETH", "BNB"]
-            f = x.home / "afstelling.json"; f.write_text(json.dumps({"BTC": [-.0011, 4, time.time() - 7200]})); x.poly._hub = h = hub(); x.recall(); assert not h.cl_offset_n          # te oud: opnieuw meten
+            x = await runner(r, tmp_path); hub = lambda: NS(cl_offset={}, cl_offset_n={}); x.poly._hub, x.feed._hub = hub(), hub(); assert x.warming() == ["BTC", "ETH", "BNB"] and "gemeten" in x.report()["note"]
+            for h, o in ((x.poly._hub, -.0011), (x.feed._hub, .00003)): h.cl_offset["BTC"], h.cl_offset_n["BTC"] = o, 4
+            x.recall(True); x.poly._hub, x.feed._hub = hub(), hub(); x.recall(); assert x.poly._hub.cl_offset == {"BTC": -.0011} and x.feed._hub.cl_offset == {"BTC": .00003} and x.warming() == ["ETH", "BNB"]
+            f = x.home / "afstelling.json"; f.write_text(json.dumps({"poly BTC": [-.0011, 4, time.time() - 7200], "BTC": [-.0011, 1, time.time()]})); x.poly._hub = hub(); x.recall(); assert not x.poly._hub.cl_offset_n   # te oud of oude vorm: opnieuw meten
     run(t())

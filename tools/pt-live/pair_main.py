@@ -124,22 +124,23 @@ class Runner:
         await self.s.results(self.payout)
         for k in [k for k, m in self.live.items() if time.time() > m.start_ts + m.window_s + 900]: self.live.pop(k)
 
+    def hubs(self): return [(k, h) for k, h in (("poly", getattr(self.poly, "_hub", None)), ("predict", getattr(self.feed, "_hub", None))) if h is not None]
+
     def recall(self, save=False):
-        """Afstelling van de Polymarket-koersen onthouden. Anders is de bot na elke herstart tot een kwartier blind (bij BNB)."""
-        hub, f = getattr(self.poly, "_hub", None), self.home / "afstelling.json"
-        if hub is None: return
+        """Afstelling van de koersen van beide platforms onthouden. Anders is de bot na elke herstart tot een kwartier blind (bij BNB)."""
+        f = self.home / "afstelling.json"
         if save:
-            d = {a: [hub.cl_offset[a], hub.cl_offset_n[a], time.time()] for a in ("BTC", "ETH", "BNB") if hub.cl_offset_n.get(a, 0) > 0}
+            d = {f"{k} {a}": [h.cl_offset[a], h.cl_offset_n[a], time.time()] for k, h in self.hubs() for a in ("BTC", "ETH", "BNB") if h.cl_offset_n.get(a, 0) > 0}
             if d: t = f.with_suffix(".tmp"); t.write_text(json.dumps(d)); t.replace(f)
             return
         try: d = json.loads(f.read_text())
         except (OSError, ValueError): return
-        for a, (off, n, t) in d.items():
-            if time.time() - t < 3600 and abs(off) < 0.01 and not hub.cl_offset_n.get(a, 0): hub.cl_offset[a], hub.cl_offset_n[a] = off, n
+        for k, h in self.hubs():
+            for a in ("BTC", "ETH", "BNB"):
+                off, n, t = d.get(f"{k} {a}") or (0, 0, 0)
+                if n and time.time() - t < 3600 and abs(off) < 0.01 and not h.cl_offset_n.get(a, 0): h.cl_offset[a], h.cl_offset_n[a] = off, n
 
-    def warming(self):
-        n = getattr(getattr(self.poly, "_hub", None), "cl_offset_n", None)
-        return [] if n is None else [a for a in ("BTC", "ETH", "BNB") if not n.get(a, 0)]
+    def warming(self): return [a for a in ("BTC", "ETH", "BNB") if any(not h.cl_offset_n.get(a, 0) for _, h in self.hubs())]
 
     async def refresh(self): await self.pm.refresh()
 
