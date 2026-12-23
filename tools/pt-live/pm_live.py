@@ -179,7 +179,7 @@ class PolyLive:
         self._geo = geo or self._ask_geo
         self.ready, self.halt, self.cash, self._geo_at, self._geo_ok = False, "nog niet gestart", D(0), 0.0, (False, "nog niet gecontroleerd")
         self._gate, self._busy, self._sellable = asyncio.Lock(), {}, set()
-        self._flying, self._locks = set(), {}                         # orders die nu onderweg zijn; niet tegelijk laten uitzoeken
+        self._bad = 0; self._flying, self._locks = set(), {}                         # orders die nu onderweg zijn; niet tegelijk laten uitzoeken
 
     # ── controles ──────────────────────────────────────────────────────────
     async def _ask_geo(self):
@@ -188,9 +188,9 @@ class PolyLive:
 
     async def geo(self, force=False):
         if force or time.time() - self._geo_at > self.l.geo_every_s:
-            try: self._geo_ok = geo_verdict(await self._geo())
-            except Exception as ex: self._geo_ok = (False, f"landcontrole mislukt ({type(ex).__name__})")
-            self._geo_at = time.time()
+            try: self._geo_ok = geo_verdict(await self._geo()); self._geo_at = time.time()
+            except Exception as ex:                                    # hapering: de vorige uitslag telt nog, tot hij te oud is (zie refusal)
+                if not self._geo_ok[0] or time.time() - self._geo_at > 3 * self.l.geo_every_s: self._geo_ok = (False, f"landcontrole mislukt ({type(ex).__name__})")
         return self._geo_ok
 
     async def start(self):
@@ -218,12 +218,21 @@ class PolyLive:
         self.halt = "" if self.ready else next(t for ok, t in out if not ok)
         return out
 
-    async def compare(self):
-        """Eigen boekhouding naast die van Polymarket. Verschil groter dan 0,02 aandeel is fout."""
+    def refusal(self):
+        """Reden waarom kopen nu niet kan, of leeg. De strategie vraagt dit VOOR de eerste koop, zodat die nooit alleen komt te staan."""
+        if not self.ready or self.halt: return self.halt or "Polymarket is nog niet gestart"
+        if not self._geo_ok[0]: return self._geo_ok[1]
+        if time.time() - self._geo_at > 3 * self.l.geo_every_s: return "landcontrole is te oud (refresh loopt niet)"
+        return "er is nog een order op Polymarket die uitgezocht moet worden" if self.loose() else ""
+
+    async def compare(self, strict=True):
+        """Eigen boekhouding naast die van Polymarket. Verschil groter dan 0,02 aandeel is fout. strict: niet te lezen telt ook als fout."""
         bad = []
         for token, (n, _) in self.s.positions().items():
             try: real, _ = await self.x.balance(token)
-            except Exception as ex: bad.append(f"…{token[-6:]} niet te lezen ({type(ex).__name__})"); continue
+            except Exception as ex:
+                if strict: bad.append(f"…{token[-6:]} niet te lezen ({type(ex).__name__})")
+                continue
             if abs(real - n) > D("0.02"): bad.append(f"…{token[-6:]}: wij {n:.2f}, Polymarket {real:.2f}")
         return bad
 
@@ -251,9 +260,7 @@ class PolyLive:
     async def buy(self, token, shares, ask, limit, tag=""):
         """Koop alles of niets, voor hoogstens `limit` per aandeel (zonder kosten). ask = de prijs die we nu zien."""
         shares, ask, limit = dec(shares), dec(ask), dec(limit)
-        if not self.ready or self.halt: raise PmError(f"kopen staat uit: {self.halt or 'nog niet gestart'}")
-        if not self._geo_ok[0]: raise PmError(self._geo_ok[1])
-        if time.time() - self._geo_at > 3 * self.l.geo_every_s: raise PmError("landcontrole is te oud (refresh loopt niet)")
+        if not self.ready or self.halt or not self._geo_ok[0] or time.time() - self._geo_at > 3 * self.l.geo_every_s: raise PmError(f"kopen staat uit: {self.refusal()}")
         if not self.l.min_price <= ask <= limit <= self.l.max_price: raise PmError(f"prijs buiten de grenzen ({ask} / {limit})")
         if shares < self.l.min_shares: raise PmError(f"minder dan {self.l.min_shares} aandelen")
         if token not in self._sellable: raise PmError("markt niet voorbereid (warm)")
@@ -436,7 +443,7 @@ class PolyLive:
         if (await self.x.balance(token))[0] < D("0.01"): return True
         r = self.s.db.execute("SELECT payout FROM done WHERE token=?", (token,)).fetchone()
         if r and D(r["payout"]) == 0: return True
-        try: await self.x.redeem(await self.x._cond(token))
+        try: await asyncio.wait_for(self.x.redeem(await self.x._cond(token)), 90)
         except Exception as ex: logger.warning(f"ophalen op Polymarket: {type(ex).__name__}: {str(ex)[:80]}"); return False
         return (await self.x.balance(token))[0] < D("0.01")
 
@@ -444,13 +451,15 @@ class PolyLive:
         """Regelmatig aanroepen (bv. elke 30 s): echt saldo, land, losse eindjes. Zet kopen uit zodra iets niet klopt."""
         for r in self.loose(): await self.resolve(r["id"])
         await self.geo()
-        if not self.ready: return
         if not self._busy and not self.s.loose():
             try: self.cash = (await self.x.balance())[0]
             except Exception as ex: logger.warning(f"saldo lezen: {type(ex).__name__}")
-        young = any(time.time() - r["t"] < 60 for r in self.s.unsettled())
-        bad = [] if young else await self.compare()                   # vlak na een koop loopt de stand van Polymarket nog achter
-        if bad: self.halt = "posities kloppen niet: " + "; ".join(bad); logger.error(self.halt)
+        if not self.ready: return
+        n = self.s.db.execute("SELECT COUNT(*), MAX(t) FROM orders").fetchone(); fresh = lambda: time.time() - (n[1] or 0) < 60
+        bad = [] if fresh() else await self.compare(strict=False)     # vlak na een koop loopt de stand van Polymarket nog achter
+        if tuple(n) != tuple(self.s.db.execute("SELECT COUNT(*), MAX(t) FROM orders").fetchone()): bad = []                 # intussen gehandeld: zegt niets
+        self._bad = self._bad + 1 if bad else 0
+        if self._bad >= 2: self.ready, self.halt, self._bad = False, "posities kloppen niet: " + "; ".join(bad), 0; logger.error(self.halt)      # start() kijkt het daarna opnieuw na
 
     async def stop(self, why="handmatig"):
         """Noodstop: niets meer kopen en alles intrekken wat eventueel open staat."""

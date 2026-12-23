@@ -4,6 +4,7 @@
   python pair_main.py --instellen   Polymarket-gegevens invoeren (blijven op deze server)
   python pair_main.py --controle    alles nalopen; verstuurt nooit een order
   python pair_main.py --toestemming Polymarket eenmalig toestaan je aandelen en dollars te gebruiken bij een order
+  python pair_main.py --proef       kleine echte testkoop (ongeveer $10): kopen, terugverkopen, uitslag en uitbetaling
   python pair_main.py --aan         na de controle en het woord LIVE mag de bot kopen
   python pair_main.py --noodstop    niets nieuws kopen; lopende rondes worden netjes afgehandeld
   python pair_main.py               het programma zelf (draait als dienst). Zolang de noodstop aanstaat koopt hij niets.
@@ -52,14 +53,22 @@ def setup():
     print("\nOpgeslagen op deze server. De noodstop staat aan, dus er wordt niets gekocht. Volgende stap: --controle\n")
 
 
-async def connect_poly():
+def LIMITS():
+    """De $100 per platform bewaakt de strategie zelf. Dit is het slot daarachter: iets ruimer, zodat een tweede koop daar niet op stukloopt."""
+    from decimal import Decimal as D
+
+    import pm_live as P
+    return P.Limits(max_open_usd=D(106), reserve_usd=D("0.25"))
+
+
+async def connect_poly(stop=None):
     import pm_live as P
     if not KEY.exists() or not CFG.exists(): raise P.PmError("Polymarket is nog niet ingesteld (doe eerst --instellen)")
     c = json.loads(CFG.read_text()); rk = None
     if c.get("relayer"):
         from polymarket import RelayerApiKey
         rk = RelayerApiKey(key=c["relayer"], address=c["relayer_address"])
-    sdk = await P.Sdk.connect(P.read_key(KEY), c["wallet"], relayer_key=rk); pm = P.PolyLive(sdk, HOME / "polymarket.db", STOP); pm.can_claim = rk is not None; return pm
+    sdk = await P.Sdk.connect(P.read_key(KEY), c["wallet"], relayer_key=rk); pm = P.PolyLive(sdk, HOME / "polymarket.db", stop or STOP, LIMITS()); pm.can_claim = rk is not None; return pm
 
 
 class Runner:
@@ -69,7 +78,7 @@ class Runner:
         import nieuw as N
         import pair_live as Q
         self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
-        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err = set(), {}, {}, None, 0.0, 0.0, [], ""
+        self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing = set(), {}, {}, None, 0.0, 0.0, [], "", None
         self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
         self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N
 
@@ -96,6 +105,7 @@ class Runner:
         if time.time() - self.f_at > 15:
             try: await self.scan()
             except Exception as x: self.foreign = None; logger.warning(f"open orders niet te lezen: {type(x).__name__}")
+        if any(r["id"] not in self.pf.fast for r in self.led.loose()) and not self.fixing: self.fixing = self.spawn(self.s.recover()); self.fixing.add_done_callback(lambda _: setattr(self, "fixing", None))
         if not self.stop.exists() and not self.pm.ready and time.time() > self.try_at: self.try_at = time.time() + 30; self.checks = await self.pm.start()
 
     async def begin(self):
@@ -134,7 +144,7 @@ class Runner:
         out.append((len(self.s.base) == 3, "verschil in startprijs gemeten voor BTC, ETH en BNB")); return out
 
 
-async def build(orders=True):
+async def build(orders=True, stop=None):
     from eth_account import Account as Key
     from predict_sdk import ChainId, OrderBuilder
 
@@ -144,12 +154,12 @@ async def build(orders=True):
     from bot.updown import UpDownFeed
     from config import Config
     from lab import Payouts
-    HOME.mkdir(parents=True, exist_ok=True, mode=0o700); L.STOP_FILE = STOP
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700); L.STOP_FILE = stop or STOP
     if not (HOME / "ooit").exists(): STOP.touch()                     # allereerste keer: altijd met de noodstop aan
     N.OUT = HOME; cfg = Config(fast_journal=False); feed = PfUpDownFeed(cfg); poly = N.polymarket_feed(UpDownFeed)(cfg.model_copy(update={"fast_assets": "BTC,ETH,BNB"}))
     ex = await L.build_live_executor(cfg, feed); ex.api.allow_order_submission = orders; await ex.login(); await ex.refresh_wallet(); ex.api_ok_ts = time.time(); allow, sell = await ex.chain.approvals()
-    pm = await connect_poly(); key = Key.create(); chain = L.Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
-    r = Runner(ex, pm, feed, poly, N.Http(cfg.predict_api_key), Payouts(chain.payout)); r.allowed = allow > 10 ** 24 and sell; return r
+    pm = await connect_poly(stop); key = Key.create(); chain = L.Chain(await asyncio.to_thread(OrderBuilder.make, ChainId.BNB_MAINNET, key), key.address, key.address)
+    r = Runner(ex, pm, feed, poly, N.Http(cfg.predict_api_key), Payouts(chain.payout), stop=stop or STOP); r.allowed = allow > 10 ** 24 and sell; return r
 
 
 async def close(r):
@@ -230,6 +240,7 @@ if __name__ == "__main__":
     try:
         if "--instellen" in a: setup(); sys.exit(0)
         if "--noodstop" in a: HOME.mkdir(parents=True, exist_ok=True); STOP.touch(); print("Noodstop staat aan. Er wordt niets nieuws gekocht."); sys.exit(0)
+        if "--proef" in a: import pair_proef; sys.exit(pair_proef.command())
         if "--toestemming" in a: sys.exit(asyncio.run(permit()))
         sys.exit(switch_on() if "--aan" in a else asyncio.run(check() if "--controle" in a else main()) or 0)
     except KeyboardInterrupt: sys.exit(0)

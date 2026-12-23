@@ -244,26 +244,30 @@ class PfLeg:
 class LivePair(N.PairStrategy):
     MIN_USD = 1.02
     TRY_S = 0.25
+    MAX_SUM = 1.0                                                     # tweede koop: samen nooit duurder dan dit per aandeel
+    SPARE = 1.0                                                       # extra ruimte op Polymarket, zodat de tweede koop niet op het saldo stukloopt
+    TITLE = ""
 
     def __init__(self, acct, http, get_book, get_poly, spawn, pf, pm, ledger, stop_file, claim_pm=True):
         super().__init__(acct, http, get_book, get_poly, spawn)
         self.pf, self.pm, self.l, self.stop_file, self.claim_pm = pf, pm, ledger, Path(stop_file), claim_pm
-        self.warmed, self.second, self.note, self.ready, self.claim_at = {}, set(), "", False, {}
+        self.warmed, self.second, self.note, self.ready, self.claim_at, self.fixes, self.claiming = {}, set(), "", False, {}, {}, False
 
     # ── beslissen: ongewijzigd uit de test, met alleen een slot ervoor ─────
     def step(self, slug, m, q, b, now):
-        self.note = self.blocked()
+        self.mend(slug, m, now); self.note = self.blocked()
         if self.note or q is None: return
         if self.warmed.get(slug) is not True:
             if slug not in self.warmed: self.warmed[slug] = False; self.spawn(self.warm(slug, q, m))
             return
-        self.a.n["pf"], self.a.n["pm"] = self.pf.funds(), float(self.pm.cash - self.pm.held())
+        self.a.n["pf"] = self.pf.funds() - sum(x[0] for x in self.res.values())            # wat al gereserveerd is voor een andere ronde telt niet mee
+        self.a.n["pm"] = float(self.pm.cash - self.pm.held()) - sum(x[1] for x in self.res.values()) - self.SPARE
         super().step(slug, m, q, b, now)
 
     def blocked(self):
         if not self.ready: return "nog niet klaar met opstarten"
         if self.stop_file.exists(): return "noodstop staat aan"
-        return self.pm.halt or self.pf.blocked()
+        return (self.pm.refusal() if hasattr(self.pm, "refusal") else self.pm.halt) or self.pf.blocked()
 
     async def warm(self, slug, q, m=None):
         if m is not None and hasattr(self.pf, "clean"):
@@ -299,19 +303,23 @@ class LivePair(N.PairStrategy):
 
     def say(self, slug, txt):
         p = self.a.pos.get(slug)
+        logger.info(f"{slug}: {txt}")
         if p is not None and len(p["how"]) < 60: p["how"].append(txt)
 
     async def buy(self, slug, m, up, edge, g, c2):
         a, word = self.a, ("Up", "Down") if up else ("Down", "Up")
         try:
             a.n["orders"] += 1
-            info = {"title": f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "yes_id": m.token_id_yes, "no_id": m.token_id_no,
+            info = {"title": self.TITLE or f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "yes_id": m.token_id_yes, "no_id": m.token_id_no,
                     "pm_yes": self.ask(slug, True)[1], "pm_no": self.ask(slug, False)[1], "x": {"gap": round(g, 2), "edge": round(edge, 4), "left": round(m.start_ts + m.window_s - time.time())}}
             self.l.round(slug, info)                                  # eerst opschrijven welke ronde dit is
-            one = await self.pf.buy(m, up, self.res[slug][0], worst_price(1 - c2 - self.EDGE / 2, N.fee), slug)
-            if not one.ok: a.n["misses"] += 1; a.save(); return
+            try: one = await self.pf.buy(m, up, self.res[slug][0], worst_price(1 - c2 - self.EDGE / 2, N.fee), slug)
+            except Exception as x:                                    # nooit een koop kwijtraken door een storing: `recover` zoekt hem op
+                logger.error(f"{slug} eerste koop onderbroken: {type(x).__name__}: {str(x)[:120]}"); await self.recover(slug); await self.level(slug, m, up) if slug in a.pos else None; return
+            if not one.ok: a.n["misses"] += 1; a.save(); logger.info(f"{slug}: eerste koop niet gevuld ({one.why})"); return
             a.n["fills"] += 1; self.open_pos(slug, info); self.sync(slug); self.say(slug, f"predict {word[0]} {one.usd / one.shares:.3f}")
-            done = await self.hedge(slug, m, up, one.shares, one.usd / one.shares, time.time() + self.RETRY_S)
+            try: done = await self.hedge(slug, m, up, one.shares, one.usd / one.shares, time.time() + self.RETRY_S)
+            except Exception as x: done = 0.0; logger.error(f"{slug} tweede koop onderbroken: {type(x).__name__}: {str(x)[:120]}")
             real = one if one.sure else await self.pf.confirm(one.row)
             self.sync(slug)
             if done: a.pos[slug]["pairs"] += 1; a.n["fills"] += 1; self.say(slug, f"polymarket {word[1]} {done:.3f}")
@@ -326,11 +334,12 @@ class LivePair(N.PairStrategy):
         try:
             while time.time() < until and time.time() < m.start_ts + m.window_s - 2:
                 p, (ask, token) = self.poly(slug, not up), self.ask(slug, not up)
-                if p is not None and c1 + p <= 1.0:
-                    top = math.floor(round(min(ask + 0.01, worst_price(1.0 - c1, f5)) * 100, 6)) / 100
+                if p is not None and c1 + p <= self.MAX_SUM:
+                    top = math.floor(round(min(ask + 0.01, worst_price(self.MAX_SUM - c1, f5)) * 100, 6)) / 100
                     lim = max(top, ask)
                     try: f = await self.pm.buy(token, D(str(round(max(shares, 1.01 / ask), 4))), D(str(ask)), D(str(round(lim, 4))), slug)
                     except PmError as x: self.note = str(x); logger.warning(f"{slug} tweede koop: {x}")
+                    except Exception as x: logger.warning(f"{slug} tweede koop: {type(x).__name__}: {str(x)[:100]}")     # niet verstuurd, of staat als 'uitzoeken' in het logboek
                     else:
                         if f.unsure: return 0.0                       # kopen staat nu vanzelf uit; `level` wacht op duidelijkheid
                         if f.ok: self.spawn(self.watch(slug, m, up, f.row)); return float((f.usd + f.fee) / f.shares)
@@ -343,7 +352,28 @@ class LivePair(N.PairStrategy):
         while await self.pm.settle(row) == "PENDING":
             if time.time() > m.start_ts + m.window_s + 600: return
         while slug in self.busy: await asyncio.sleep(0.2)
-        if slug in self.a.pos: await self.level(slug, m, up)
+        if slug in self.a.pos: await self.fix(slug, m, up)
+
+    async def fix(self, slug, m, up, first_ok=True):
+        """`level`, maar nooit tegelijk met een koop of een andere verkoop in dezelfde ronde."""
+        self.busy.add(slug)
+        try: await self.level(slug, m, up, first_ok)
+        finally: self.wait[slug] = time.time() + self.PAUSE; self.busy.discard(slug)
+
+    def mend(self, slug, m, now):
+        """Vangnet: staat er een halve positie en is er niemand mee bezig, dan alsnog verkopen (hoogstens 4 keer proberen)."""
+        p = self.a.pos.get(slug)
+        if p is None or slug in self.busy or not self.ready or m.start_ts + m.window_s - now < 5: return
+        k, at = self.fixes.get(slug, (0, 0.0)); lone = p["no"] > 2 * p["yes"] + 1.0
+        if k >= 4 or now < at or not (p["yes"] - p["no"] > 1.0 or lone) or any(r["slug"] == slug for r in self.l.loose()): return
+        self.fixes[slug] = (k + 1, now + 20); self.busy.add(slug); logger.warning(f"{slug}: halve positie, wordt verkocht"); self.spawn(self.fix(slug, m, p["up"], not lone))
+        for s in [s for s in self.fixes if s not in self.a.pos]: self.fixes.pop(s)
+
+    async def recover(self, slug=None):
+        """Orders op predict.fun waar niemand meer op wacht: uitzoeken en in de positie zetten."""
+        for r in [r for r in self.l.loose() if r["id"] not in getattr(self.pf, "fast", {}) and slug in (None, r["slug"])]:
+            g = await self.pf.confirm(r["id"]); w = self.l.db.execute("SELECT info,closed FROM rounds WHERE slug=?", (r["slug"],)).fetchone()
+            if g.ok and w and not w["closed"]: self.open_pos(r["slug"], json.loads(w["info"])); self.sync(r["slug"]); self.a.save()
 
     async def level(self, slug, m, up, first_ok=True):
         """Alles wat niet gedekt is weer verkopen. Daarna niets meer kopen in deze ronde."""
@@ -373,7 +403,7 @@ class LivePair(N.PairStrategy):
             self.open_pos(slug, info); self.sync(slug); p = self.a.pos[slug]
             if abs(p["yes"] - p["no"]) > 1.0:
                 p["stop"] = True
-                if slug in have: self.spawn(self.level(slug, have[slug], info["up"], y[0] > 0))
+                if slug in have: self.busy.add(slug); self.spawn(self.fix(slug, have[slug], info["up"], y[0] > 0))
         self.a.save(); self.ready = True
 
     async def results(self, pay):
@@ -382,6 +412,14 @@ class LivePair(N.PairStrategy):
         for slug in before.keys() - self.a.pos.keys():
             p = before[slug]; z = p["x"]["uit"][1]; self.l.mark(slug, closed=1)
             for t, v in ((p["pm_yes"], z), (p["pm_no"], 1 - z)): self.pm.paid_out(t, v)
+            logger.info(f"{slug}: klaar, {p['flow']:+.2f}")
+        if not self.claiming: self.claiming = True; self.spawn(self.collect())            # apart, zodat trage uitbetaling de rest niet ophoudt
+
+    async def collect(self):
+        try: await self._collect()
+        finally: self.claiming = False
+
+    async def _collect(self):
         for r in self.l.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)"):
             info = json.loads(r["info"]); slug = r["slug"]
             if self.claim_at.get(slug, 0) > time.time(): continue

@@ -101,3 +101,104 @@ def test_doorsturen(monkeypatch):
         def read(s): return b"true"
     monkeypatch.setattr(P.urllib.request, "urlopen", lambda q, timeout: got.update(u=q.full_url, b=json.loads(q.data)) or R())
     assert P.push("https://x/", "k", "c", {"n": 1}) and got["u"].endswith("/rpc/pf_live_put") and got["b"]["p_kind"] == "pair" and got["b"]["p_doc"] == {"n": 1}
+
+
+def test_landcontrole_hapert(tmp_path, monkeypatch):
+    """Eén mislukte landcontrole mag niet tot halve paren leiden: óf gewoon doorgaan, óf ook de eerste koop niet doen."""
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); ok = r.pm._geo
+            async def weg(): raise OSError
+            r.pm._geo = weg; r.pm._geo_at -= 700; await r.pm.refresh(); await go(x); assert r.a.pos[r.slug]["pairs"] == 1; books_ok(r)
+            n = r.w.submits; r.pm._geo_at -= 3000; await r.pm.refresh(); await asyncio.sleep(.1); await go(x, 3); assert r.w.submits == n and "landcontrole" in x.s.note
+            r.pm._geo = ok; await r.pm.refresh(); await go(x); assert r.w.submits == n + 1; books_ok(r)
+    run(t())
+
+
+@pytest.mark.parametrize("waar", ["eerste", "tweede", "allebei_stil"])
+def test_onverwachte_storing_laat_niets_half(tmp_path, monkeypatch, waar):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path)
+            if waar == "eerste":
+                real = x.pf._outcome
+                async def stuk(i): await real(i); x.pf._outcome = real; raise RuntimeError("weg")
+                x.pf._outcome = stuk
+            elif waar == "tweede":
+                async def stuk(*a, **k): raise RuntimeError("weg")
+                r.pm.buy = stuk
+            else:
+                async def niets(*a, **k): raise RuntimeError("weg")
+                x.s.hedge = niets; lv = x.s.level; k = {"n": 0}
+                async def een(*a, **kw):
+                    k["n"] += 1
+                    if k["n"] == 1: return None                       # ook het opruimen valt één keer uit
+                    return await lv(*a, **kw)
+                x.s.level = een
+            await go(x, 3); p = r.a.pos[r.slug]; assert p["yes"] < .01 and p["no"] == 0 and p["stop"] and not r.led.loose(); books_ok(r)
+    run(t())
+
+
+def test_vergeten_order_wordt_opgezocht(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); real, rec = x.pf._outcome, x.s.recover
+            async def stuk(i): await real(i); x.pf._outcome = real; raise RuntimeError("weg")
+            async def nee(*a): x.s.recover = rec
+            x.pf._outcome, x.s.recover = stuk, nee; await go(x); assert r.led.loose()
+            await x.guard(); await go(x, 3); assert not r.led.loose() and r.a.pos[r.slug]["yes"] < .01; books_ok(r)
+    run(t())
+
+
+def test_twee_rondes_delen_hetzelfde_geld_niet(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); await go(x); await asyncio.sleep(.1); n = r.w.submits; x.s.res["andere"] = (5.0, float(r.pm.cash) - 5)
+            await go(x); assert r.w.submits == n; x.s.res.pop("andere"); await go(x); assert r.w.submits == n + 1
+    run(t())
+
+
+def test_geen_vals_alarm_wel_echt_alarm(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            x = await runner(r, tmp_path); await go(x); r.pm.s.db.execute("UPDATE orders SET t=t-100"); r.pm.s.db.commit(); bal = r.pm.x.balance
+            async def weg(token=None): raise OSError
+            r.pm.x.balance = weg; [await r.pm.refresh() for _ in range(3)]; assert r.pm.ready and not r.pm.halt
+            r.pm.x.balance = bal; h = r.n.have[DN]; r.n.have[DN] = h - 3_000_000; await r.pm.refresh(); assert not r.pm.halt; await r.pm.refresh(); assert "kloppen niet" in r.pm.halt and not r.pm.ready and "kloppen" in x.s.blocked()
+            r.n.have[DN] = h; x.try_at = 0; await x.guard(); assert r.pm.ready and not r.pm.halt                                                     # weer goed: vanzelf verder
+    run(t())
+
+
+def test_saldo_zichtbaar_met_noodstop(tmp_path, monkeypatch):
+    async def t():
+        async with rig(tmp_path, monkeypatch) as r:
+            (tmp_path / "STOP").touch(); x = await runner(r, tmp_path); r.n.cash = 55_000_000; await x.refresh(); assert x.report()["poly"] == 55 and not r.pm.ready
+    run(t())
+
+
+@pytest.mark.parametrize("uit", [1, 0])
+def test_proefkoop(tmp_path, monkeypatch, capsys, uit):
+    import pair_proef as T
+    async def t():
+        async with rig(tmp_path, monkeypatch, ends_in=200) as r:
+            r.poly(.55, .52); r.feed.set(r.m, .49, .50); x = await runner(r, tmp_path); b0 = x.begin
+            async def snap(): return [r.m]
+            async def get(*a, **k): return [{"markets": [{"closed": True, "outcomePrices": json.dumps([str(uit), str(1 - uit)])}]}]
+            x.http = x.s.http = NS(get=get); real = x.settle
+            async def settle():
+                for p in r.a.pos.values(): p["end"] = time.time() - 60
+                r.w.pay[r.m.condition_id] = (uit, 1 - uit, 1); x.s.chk = {}; await real()
+            async def claim(slug, token):                             # Polymarket betaalt Down uit als Up verliest
+                n, r.n.have[token] = r.n.have[token], 0; r.n.cash += n * (1 - uit); return True
+            x.settle = settle; x.pm.claim = claim; x.s.claim_pm = True
+            code = await T.trial(x, wait_s=5, poll=.01, after=80); return code, r
+    code, r = run(t()); o = capsys.readouterr().out; print(o)
+    assert code == 0 and "FOUT" not in o and "HELEMAAL GOED" in o and "op beide platforms gekocht" in o and o.count("terugverkocht voor") == 2 and "uitslag binnen" in o and "aantallen na het verkopen kloppen" in o
+
+
+def test_proef_vraagt_toestemming(monkeypatch):
+    import pair_proef as T
+    k = []
+    async def nep(): k.append("run"); return 0
+    monkeypatch.setattr(T, "run", nep); monkeypatch.setattr("builtins.input", lambda *_: "ja"); assert T.command(k.append) == 1 and not k
+    monkeypatch.setattr("builtins.input", lambda *_: "PROEF"); assert T.command(k.append) == 0 and k == ["stop", "run", "start"]
