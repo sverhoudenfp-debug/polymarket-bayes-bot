@@ -5,7 +5,11 @@ export type StratRow = {
   k: string; name: string; about: string; n: number; wins: number; pnl: number; staked: number; open: number; open_pnl: number;
   orders: number; fills: number; misses: number; margin: number; curve: number[]; last: Last[];
 };
-export type LabDoc = { t: number; started: number; rows: StratRow[]; slow?: { bekeken?: number; kansen?: number }; side6?: { k: string; n: number; wins: number; pnl: number }[] };
+export type Vooraf = {
+  t: number; mode: "nep" | "echt"; on: boolean; stop: boolean; note: string; cash: number; used: number; n: number; wins: number; paired: number; pnl: number; today: number;
+  by: Record<string, [number, number]>; curve: number[]; last: { t: number; title: string; pnl: number }[]; open: { title: string; first: string; a: number; b: number; n: number; limit: number }[]; set: string;
+};
+export type LabDoc = { vooraf?: Vooraf; t: number; started: number; rows: StratRow[]; slow?: { bekeken?: number; kansen?: number }; side6?: { k: string; n: number; wins: number; pnl: number }[] };
 
 const enough = (k: string) => (k === "6" ? 500 : 200);
 const usd = (x: number) => `${x >= 0.005 ? "+" : x <= -0.005 ? "−" : ""}$${Math.abs(x).toFixed(2)}`;
@@ -28,12 +32,47 @@ function Chart({ v }: { v: number[] }) {
   );
 }
 
+function VoorafKaart({ v, now }: { v: Vooraf; now: number }) {
+  const old = now ? now / 1000 - v.t > 180 : false, pct = (a: number) => (v.n ? `${Math.round((a / v.n) * 100)}%` : "–");
+  return (
+    <section id="lv-vooraf" className="nw cx-in">
+      <div className="cx-h2"><span>Telegram-bot</span><b>Rondes vooraf kopen</b><em>{old ? "Geen nieuwe gegevens: de bot staat stil" : `${v.mode === "echt" ? "Echt geld" : "Nepgeld"} · ${v.stop ? "noodstop" : v.on ? "aan" : "gepauzeerd"}`}</em></div>
+      <div className="nw-grid">
+        <article className="cx-card nw-c">
+          <h3><i>T</i>{v.mode === "echt" ? "Echt geld" : "Nepgeld"}</h3>
+          <p className="nw-a">{v.set}</p>
+          <div className="nw-big"><b className={tone(v.pnl)}>{usd(v.pnl)}</b><span>resultaat · vandaag <em className={tone(v.today)}>{usd(v.today)}</em></span></div>
+          <Chart v={v.curve} />
+          <dl>
+            <div><dt>Rondes klaar</dt><dd>{v.n}</dd></div>
+            <div><dt>Met winst</dt><dd>{pct(v.wins)}</dd></div>
+            <div><dt>Beide gevuld</dt><dd>{pct(v.paired)}</dd></div>
+            <div><dt>Saldo</dt><dd>${v.cash.toFixed(2)}<small> vast ${v.used.toFixed(2)}</small></dd></div>
+          </dl>
+          {v.note && v.on ? <p className="nw-m">{v.note}</p> : null}
+        </article>
+        <article className="cx-card nw-c">
+          <h3>Open rondes</h3>
+          {v.open.length ? <ul>{v.open.map((x) => <li key={x.title}><span title={x.title}>{x.title}</span><time>{x.b >= x.n * 0.95 ? "beide binnen" : `wacht op ${x.limit}¢`}</time><b>{x.first}</b></li>)}</ul> : <p className="nw-e">Er staat niets open.</p>}
+        </article>
+        <article className="cx-card nw-c">
+          <h3>Per markt</h3>
+          {Object.keys(v.by).length ? <ul>{Object.entries(v.by).sort().map(([k, [n, p]]) => <li key={k}><span>{k}</span><time>{n} rondes</time><b className={tone(p)}>{usd(p)}</b></li>)}</ul> : <p className="nw-e">Nog niets afgerond.</p>}
+          {v.last.length ? <><h3>Laatste rondes</h3><ul>{v.last.map((x) => <li key={`${x.t}`}><span title={x.title}>{x.title}</span><b className={tone(x.pnl)}>{usd(x.pnl)}</b></li>)}</ul></> : null}
+        </article>
+      </div>
+    </section>
+  );
+}
+
 export default function Nieuw({ d, now }: { d: LabDoc; now: number }) {
   const rows = d.rows.filter((r) => r.about);
   if (!rows.length) return null;
   const old = now ? now / 1000 - d.t : 0, h = (d.t - d.started) / 3600;
   const run = h < 1 ? `${Math.max(0, Math.round(h * 60))} min` : h < 48 ? `${Math.floor(h)} uur` : `${Math.floor(h / 24)} dagen`;
   return (
+    <>
+    {d.vooraf ? <VoorafKaart v={d.vooraf} now={now} /> : null}
     <section id="lv-lab" className="nw cx-in">
       <div className="cx-h2"><span>Nieuwe strategieën</span><b>Testen met nepgeld</b><em>{old > 180 ? "Geen nieuwe gegevens: de test staat stil" : `Loopt ${run} · elk begonnen met $200`}</em></div>
       <div className="nw-grid">
@@ -67,5 +106,6 @@ export default function Nieuw({ d, now }: { d: LabDoc; now: number }) {
         })}
       </div>
     </section>
+    </>
   );
 }

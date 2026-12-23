@@ -214,7 +214,7 @@ class PfLeg:
             try:
                 plan = prepare_market_order(builder=self.ex.builder, market=m, outcome=side, action="SELL", book=self.ex._fresh(book), shares=format(D(q) / WEI, "f"), slippage_bps=max(0, int((1 - floor / last) * 10000)))
                 payload = self.ex._sign(plan, m)
-            except Exception as x: why = f"verkoop niet te maken: {type(x).__name__}"; await asyncio.sleep(1); continue
+            except Exception as x: why = f"verkoop niet te maken: {type(x).__name__}: {str(x)[:90]}"; await asyncio.sleep(1); continue
             i = self.l.add(t=time.time(), slug=slug, token=token, side="SELL", hash=plan.order_hash.lower(), state=SENT, lim=str(plan.taker_amount_wei)); self.fast[i] = 1
             try:
                 sent = await self.ex._submit(payload, "VERKOOP")

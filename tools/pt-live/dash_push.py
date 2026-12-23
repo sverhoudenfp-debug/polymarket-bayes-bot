@@ -19,6 +19,7 @@ OUT = Path(os.environ.get("HFT_OUT", ROOT / "live_out"))
 DB = ROOT / ".state" / "live_trades.sqlite3"
 STOP = ROOT / ".state" / "STOP"
 LAB = Path(os.environ.get("LAB_FILE", ROOT.parent / "lab" / "out" / "lab.json"))
+VOORAF = ROOT / ".state" / "vooraf" / "stand.json"         # vooraf-bot met Telegram-bediening
 EVERY = 10
 CURVE_MAX = 5000
 USDT = "0x55d398326f99059fF775485246999027B3197955"     # USDT op BNB Smart Chain
@@ -159,7 +160,12 @@ def main():
                         "blocked": st.get("blocked") if on else "", "alert": st.get("alert") if on else "", "in_flight": st.get("in_flight") if on else 0,
                         "sources": st.get("sources") if on else "", "offsets": st.get("offsets") if on else {}, "open_rows": open_rows})
             if LAB.exists() and (lm := LAB.stat().st_mtime) != lab_t and t0 - lab_t > 25:
-                put("lab", json.loads(LAB.read_text()))
+                lab = json.loads(LAB.read_text())
+                try:
+                    lab["vooraf"] = json.loads(VOORAF.read_text())
+                except (OSError, ValueError):
+                    pass                                  # bot niet ingesteld: dan geen vak op het dashboard
+                put("lab", lab)
                 lab_t = lm
             last_err = ""
         except Exception as ex:

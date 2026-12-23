@@ -1,0 +1,22 @@
+[Unit]
+Description=Vooraf-bot met Telegram-bediening
+After=network-online.target
+Wants=network-online.target
+[Service]
+WorkingDirectory=/opt/predictfun-live/bot3-work
+ExecStart=/opt/predictfun-live/bot3-work/.venv/bin/python vooraf_main.py
+StandardOutput=null
+StandardError=journal
+Restart=always
+RestartSec=10
+RestartPreventExitStatus=78
+TimeoutStopSec=30
+KillSignal=SIGINT
+MemoryMax=500M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/predictfun-live/bot3-work/.state
+[Install]
+WantedBy=multi-user.target
