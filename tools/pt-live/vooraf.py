@@ -20,6 +20,7 @@ from loguru import logger
 import nieuw as N
 from bot import updown as U
 from bot.models import Market, Side
+from bot.pfvenue import Bucket as _Bucket
 from bot.pfvenue import PfUpDownFeed, _is_fresh_book_timestamp
 from pair_live import EMPTY, FILLED, SENT, WEI, Leg, Ledger, PfLeg
 
@@ -91,14 +92,15 @@ class RoundFeed(PfUpDownFeed):
 
     def __init__(self, config, wanted):
         super().__init__(config); self._streams, self.journal, self.wanted = [], None, wanted
-        self._maker_s = 0.0
+        self._rest_bucket = _Bucket(60, 12)                           # ruimte om alle markten in één keer op te halen
 
     def _set_ref(self, *a): pass
 
     async def _load_series(self, asset, tf):
         key = f"{U.SLUG_PREFIX[asset]}-updown-{tf}"; self._rounds_ts[key] = time.time()
         j = await self._pf(f"/series/{key}/rounds?status=ACTIVE&first={self.AHEAD + 4}")
-        for c in (j or {}).get("data") or []:
+        if j is None: self._rounds_ts[key] = time.time() - self.LIST_S + 1.5; return      # te druk: zo weer, anders wordt steeds dezelfde markt overgeslagen
+        for c in j.get("data") or []:
             try: w = self._parse_round(asset, tf, c)
             except Exception as x: self.last_error = f"ronde {key}: {type(x).__name__}"; continue
             if w and self._poly.up_is_yes.get(w.market_id) and not w.is_neg_risk and not w.is_yield_bearing: self._windows.setdefault(w.slug, w)

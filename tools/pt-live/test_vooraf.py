@@ -360,3 +360,18 @@ def test_verkopen_lukt_eerst_niet(tmp_path, monkeypatch):
             await r.step(3); assert len(r.w.orders) == 2 and not r.w.open_limits() and r.l.pos(r.m.slug)[0] > 14 and sum("lukt nog niet" in x for x in r.said) == 1
             r.feed.b[r.m.id] = b; await r.step(); assert r.l.pos(r.m.slug)[0] < .01; honest(r)
     run(t())
+
+
+def test_alle_markten_komen_aan_de_beurt(monkeypatch):
+    """Zes markten tegelijk bij een krappe limiet: geen enkele mag steeds worden overgeslagen."""
+    from bot.pfvenue import Bucket
+    from config import Config
+
+    async def t():
+        want = {(a, tf) for a in V.COINS for tf in V.TFS}; f = V.RoundFeed(Config(fast_journal=False), lambda: (want, set())); f._rest_bucket = Bucket(600, 2); got = set()
+        async def pf(path, bucket=None):
+            if not f._rest_bucket.take(): return None
+            got.add(path.split("/")[2]); return {"data": []}
+        async def nop(*a): return None
+        f._pf = pf; f._poly.sync = nop; monkeypatch.setattr(V.RoundFeed, "LIST_S", 2.0); x = asyncio.create_task(f._maintenance()); await asyncio.sleep(4); x.cancel(); await asyncio.gather(x, return_exceptions=True); assert len(got) == 6
+    run(t())

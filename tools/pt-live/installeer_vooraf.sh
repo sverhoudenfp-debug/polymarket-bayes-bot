@@ -6,7 +6,7 @@ V="${1:?versie ontbreekt}"; D=/opt/predictfun-live/bot3-work; S=predictfun-voora
 [[ "$V" =~ ^[0-9a-f]{40}$ ]] || { echo "Verkeerde versie."; exit 1; }
 echo "1/4 Bestanden ophalen en controleren..."
 cd "$T"; cat > SOMMEN <<'EOF'
-fa7b380fd7b9a5756547a1fc2f9de9f19a4c03e2e5d04d1b3569f43178cb2aa5  vooraf.py
+7fa808ead7dbcf35654f37e0cdaa56dd3703b74247858babbd18abe21ab9766f  vooraf.py
 d6dcc18bae351b9d5717b72d407bae1bb2fc0e9a382c6bfd4f0f8ee79e37a65b  vooraf_tg.py
 e1d1598226003fce85862d0023342672d2659f393ea9f8b6d542b6da0c7d4aec  vooraf_main.py
 239863fe944f58be52d6bbef1afffab986b96ee0fb207ad5524cdf7f5c25a48d  pair_live.py
