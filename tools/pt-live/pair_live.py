@@ -17,7 +17,7 @@ import json
 import math
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -179,6 +179,7 @@ class PfLeg:
             wait = 0.4
             while True:
                 try:
+                    if self.l.row(i)["state"] != SENT: return self._leg(self.l.row(i))        # een andere controle van dezelfde order was eerder klaar (24 dec 2026: anders werd "gelukt" na 15 min alsnog "niet gelukt")
                     n = await self._changed(r)
                     if n > 0:
                         flow = await self.ex._flow(NS(order_hash=r["hash"]), n); again = await self._changed(r)
@@ -247,11 +248,17 @@ class LivePair(N.PairStrategy):
     MAX_SUM = 1.0                                                     # tweede koop: samen nooit duurder dan dit per aandeel
     SPARE = 1.0                                                       # extra ruimte op Polymarket, zodat de tweede koop niet op het saldo stukloopt
     TITLE = ""
+    # Inzet per ronde (24 dec 2026, wens eigenaar: meegroeien met het saldo, en stoppen met groeien op het doelsaldo). PCT = None: zoals de nepversie.
+    PCT, TOP = None, 2500.0                                           # deel van het totale saldo per ronde; boven TOP groeit de inzet niet meer
+    SMALL_GAP, SMALL_PART = 2.0, 0.5                                  # verschil in startprijs onder 0,02%: halve inzet (dubbel verlies komt daar vaker voor)
+    N_MIN, N_MAX = 15, 60                                             # aandelen per koop: nooit minder dan nu, en voorlopig niet meer dan dit
+    MISS_S = 3.0                                                      # niet gevuld kost niets: dan niet 20 s wachten zoals na een koop (24 dec 2026: 3 van de 4 pogingen misten, terwijl een kans vaak nog stond)
+    BRAKE, BRAKE_S = 0.30, 43200.0                                    # zoveel van het saldo kwijt binnen 12 uur: rustpauze tot het verlies uit dat venster is
 
     def __init__(self, acct, http, get_book, get_poly, spawn, pf, pm, ledger, stop_file, claim_pm=True):
         super().__init__(acct, http, get_book, get_poly, spawn)
         self.pf, self.pm, self.l, self.stop_file, self.claim_pm = pf, pm, ledger, Path(stop_file), claim_pm
-        self.warmed, self.second, self.note, self.ready, self.claim_at, self.fixes, self.claiming, self.hold = {}, set(), "", False, {}, {}, False, ""
+        self.warmed, self.second, self.note, self.ready, self.claim_at, self.fixes, self.claiming, self.hold, self.size = {}, set(), "", False, {}, {}, False, "", {}
 
     # ── beslissen: ongewijzigd uit de test, met alleen een slot ervoor ─────
     def step(self, slug, m, q, b, now):
@@ -262,11 +269,45 @@ class LivePair(N.PairStrategy):
             return
         self.a.n["pf"] = self.pf.funds() - sum(x[0] for x in self.res.values())            # wat al gereserveerd is voor een andere ronde telt niet mee
         self.a.n["pm"] = float(self.pm.cash - self.pm.held()) - sum(x[1] for x in self.res.values()) - self.SPARE
-        super().step(slug, m, q, b, now)
+        if self.PCT is None: return super().step(slug, m, q, b, now)
+        g = self.gap(m, q, now)
+        if g is None or slug in self.busy: return
+        t, room = self.total(), self.budget(g); have = self.a.pos.get(slug); used = have.get("pfc", 0.0) + have.get("pmc", 0.0) if have else 0.0; self.widen(t)
+        for n in self.sizes(t):                                       # eerst de grootste koop; ligt er niet genoeg, dan een kleinere
+            if used + 0.49 * n > room: continue                       # een paar kost ongeveer $0,98: afgerond op hele kopen binnen de grens
+            self.N, self.size[slug] = float(n), n
+            try: super().step(slug, m, q, b, now)
+            finally: self.N = float(self.N_MIN)
+            if slug in self.busy: return
+
+    # ── hoeveel per ronde ──────────────────────────────────────────────────
+    def total(self):
+        """Alles samen: vrij geld op beide platforms plus wat in open rondes zit. Nog niet opgehaalde winst telt even niet mee."""
+        return max(0.0, self.pf.funds()) + float(self.pm.cash) + sum(p["paid"] for p in self.a.pos.values())
+
+    def budget(self, g): return (self.PCT or 0.0) * min(self.total(), self.TOP) * (self.SMALL_PART if abs(g) < self.SMALL_GAP else 1.0)
+
+    def sizes(self, t):
+        top = int(max(self.N_MIN, min(self.N_MAX, (self.PCT or 0.0) * min(t, self.TOP) / 1.94)))        # ongeveer twee kopen per ronde
+        return sorted({top, *(int(top * f) for f in (.75, .5) if top * f > self.N_MIN), self.N_MIN}, reverse=True)
+
+    def widen(self, t):
+        """De grenzen per platform en per order groeien mee met het saldo; onder $200 zijn ze precies als eerst."""
+        self.CAP = max(100.0, 0.55 * min(t, self.TOP)); l = getattr(self.pm, "l", None); big = max(16.0, self.sizes(t)[0] * 1.06); wide = max(106.0, self.CAP * 1.06)
+        if l is not None and (float(l.max_order_usd), float(l.max_open_usd)) != (round(big, 2), round(wide, 2)): self.pm.l = replace(l, max_order_usd=D(str(round(big, 2))), max_open_usd=D(str(round(wide, 2))))
+
+    def lost(self):
+        """Resultaat van de laatste 12 uur, als deel van het saldo van daarvoor. Negatief = verlies."""
+        s = 0.0
+        for r in reversed(self.a.rows):
+            if r["t"] < time.time() - self.BRAKE_S: break
+            s += r["pnl"] if r["title"] != "Proef" else 0.0
+        return s, s / max(1.0, self.total() - s)
 
     def blocked(self):
         if not self.ready: return "nog niet klaar met opstarten"
         if self.stop_file.exists(): return "noodstop staat aan"
+        if self.PCT is not None and self.lost()[1] <= -self.BRAKE: return f"rustpauze: ${-self.lost()[0]:.2f} verlies in 12 uur. Gaat vanzelf weer aan"
         if self.hold: return self.hold                                # er wordt geld verdeeld tussen de twee wallets (pair_move.py)
         return (self.pm.refusal() if hasattr(self.pm, "refusal") else self.pm.halt) or self.pf.blocked()
 
@@ -284,7 +325,9 @@ class LivePair(N.PairStrategy):
         return (None, None) if q is None else (q.yes_price, q.token_id_yes) if up else (q.no_price, q.token_id_no)
 
     def poly(self, slug, up):
-        c = super().poly(slug, up)
+        n = self.N; self.N = float(self.size.get(slug, n)) if slug in self.busy else n
+        try: c = super().poly(slug, up)
+        finally: self.N = n
         if c is None or slug in self.second: return c
         return c if self.ask(slug, up)[0] * self.N >= self.MIN_USD else None      # Polymarket weigert kopen onder $1
 
@@ -308,7 +351,7 @@ class LivePair(N.PairStrategy):
         if p is not None and len(p["how"]) < 60: p["how"].append(txt)
 
     async def buy(self, slug, m, up, edge, g, c2):
-        a, word = self.a, ("Up", "Down") if up else ("Down", "Up")
+        a, word, pause = self.a, ("Up", "Down") if up else ("Down", "Up"), self.PAUSE
         try:
             a.n["orders"] += 1
             info = {"title": self.TITLE or f"{m.asset} {m.window_s // 60}m", "cond": m.condition_id, "end": m.start_ts + m.window_s, "up": up, "yes_id": m.token_id_yes, "no_id": m.token_id_no,
@@ -317,7 +360,7 @@ class LivePair(N.PairStrategy):
             try: one = await self.pf.buy(m, up, self.res[slug][0], worst_price(1 - c2 - self.EDGE / 2, N.fee), slug)
             except Exception as x:                                    # nooit een koop kwijtraken door een storing: `recover` zoekt hem op
                 logger.error(f"{slug} eerste koop onderbroken: {type(x).__name__}: {str(x)[:120]}"); await self.recover(slug); await self.level(slug, m, up) if slug in a.pos else None; return
-            if not one.ok: a.n["misses"] += 1; a.save(); logger.info(f"{slug}: eerste koop niet gevuld ({one.why})"); return
+            if not one.ok: pause = pause if self.PCT is None else min(pause, self.MISS_S); a.n["misses"] += 1; a.save(); logger.info(f"{slug}: eerste koop niet gevuld ({one.why})"); return
             a.n["fills"] += 1; self.open_pos(slug, info); self.sync(slug); self.say(slug, f"predict {word[0]} {one.usd / one.shares:.3f}")
             try: done = await self.hedge(slug, m, up, one.shares, one.usd / one.shares, time.time() + self.RETRY_S)
             except Exception as x: done = 0.0; logger.error(f"{slug} tweede koop onderbroken: {type(x).__name__}: {str(x)[:120]}")
@@ -326,7 +369,7 @@ class LivePair(N.PairStrategy):
             if done: a.pos[slug]["pairs"] += 1; a.n["fills"] += 1; self.say(slug, f"polymarket {word[1]} {done:.3f}")
             await self.level(slug, m, up, real.ok)
         finally:
-            self.wait[slug] = time.time() + self.PAUSE; self.busy.discard(slug); self.res.pop(slug, None)
+            self.wait[slug] = time.time() + pause; self.busy.discard(slug); self.res.pop(slug, None)
 
     async def hedge(self, slug, m, up, shares, c1, until):
         """Tweede koop: zolang het samen niet boven $1 komt. Geeft de prijs per aandeel, of 0."""

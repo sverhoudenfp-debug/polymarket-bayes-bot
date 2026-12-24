@@ -21,13 +21,18 @@ import re
 import signal
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("PAIR_HOME", ROOT / ".state" / "strategie4"))
 KEY, CFG, STOP = HOME / "polymarket_sleutel", HOME / "polymarket.json", HOME / "STOP"
+TZ = ZoneInfo("Europe/Amsterdam")
+PCT = 0.15                                                            # hoogstens dit deel van het totale saldo per ronde (keuze eigenaar 22 en 24 dec 2026)
+GOAL_BY = datetime(2027, 1, 7, 23, 59, tzinfo=TZ).timestamp()          # streefdatum eigenaar: twee weken
 MIN_EACH = 20.0                                                       # zoveel moet er minstens op elk platform staan om te beginnen
 ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
 
@@ -84,7 +89,7 @@ class Runner:
         self.ex, self.pm, self.feed, self.poly, self.http, self.payout, self.home, self.stop = ex, pm, feed, poly, http, payout, Path(home), Path(stop)
         self.tasks, self.live, self.q, self.foreign, self.f_at, self.try_at, self.checks, self.err, self.fixing, self.seen, self.past, self.born = set(), {}, {}, None, 0.0, 0.0, [], "", None, [], [], time.time()
         self.a = N.Account("4echt", "Strategie 4 echt geld", "", self.home); self.led = Q.Ledger(self.home / "predict.db"); self.pf = Q.PfLeg(ex, self.led, lambda: self.foreign == 0)
-        self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N; self.mv = V.Mover(self, self.home); pm.over = self.over
+        self.s = Q.LivePair(self.a, http, self.ubook, lambda slug: self.q.get(slug), self.spawn, self.pf, pm, self.led, self.stop, claim_pm=getattr(pm, "can_claim", True)); self.N = N; self.s.PCT = PCT; self.mv = V.Mover(self, self.home); pm.over = self.over
 
     def over(self, token):
         """Is de ronde van dit Polymarket-aandeel afgelopen? Onbekend telt als nee."""
@@ -184,7 +189,7 @@ class Runner:
 
     def report(self):
         """Alles voor het dashboard. De testkoop ("Proef") telt niet mee in het resultaat van de strategie, maar staat er wel bij."""
-        proof = [x for x in self.a.rows if x["title"] == "Proef"]; r = [x for x in self.a.rows if x["title"] != "Proef"]; day = time.time() // 86400 * 86400; curve, by, end, c = [], {}, {}, 0.0
+        proof = [x for x in self.a.rows if x["title"] == "Proef"]; r = [x for x in self.a.rows if x["title"] != "Proef"]; day = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp(); curve, by, end, c = [], {}, {}, 0.0
         for x in r:
             c += x["pnl"]; curve.append([round(x["t"]), round(c, 2), round(x["pnl"], 2), x["title"]]); b = by.setdefault(x["title"], [0, 0.0]); b[0] += 1; b[1] = round(b[1] + x["pnl"], 2)
             k = x["reason"] if x["reason"] != "uitslag" else "gewoon" if x.get("pair", 0) > 1 else "tweede koop mislukt"; e = end.setdefault(k, [0, 0.0]); e[0] += 1; e[1] = round(e[1] + x["pnl"], 2)
@@ -192,8 +197,18 @@ class Runner:
         return {"t": time.time(), "since": self.born, "stop": self.stop.exists(), "note": self.s.note, "low": low, "warm": self.warming(), "err": self.err, "predict": round(self.pf.funds(), 2), "poly": round(float(self.pm.cash), 2), "bnb": round(gas, 5),
                 "n": len(r), "wins": sum(x["pnl"] > 0 for x in r), "pnl": round(c, 2), "today": round(sum(x["pnl"] for x in r if x["t"] >= day), 2), "staked": round(sum(x["paid"] for x in r), 2), "proef": round(sum(x["pnl"] for x in proof), 2) if proof else None,
                 "curve": curve[-400:], "by": by, "end": end, "open": [{"title": p.get("title", s), "up": p.get("up"), "yes": round(p["yes"], 1), "no": round(p["no"], 1), "in": round(p["paid"], 2), "end": p.get("end"), "pairs": p.get("pairs", 0)} for s, p in self.a.pos.items()],
-                "last": [{"t": round(x["t"]), "title": x["title"], "pnl": round(x["pnl"], 2), "paid": round(x["paid"], 2), "reason": x["reason"], "pair": x.get("pair", 0), "k": sum(str(h).startswith("polymarket") for h in x.get("how", []))} for x in self.a.rows[-40:][::-1]],
-                "move": self.mv.report(), "unclaimed": len(self.led.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
+                "last": [{"t": round(x["t"]), "title": x["title"], "pnl": round(x["pnl"], 2), "paid": round(x["paid"], 2), "reason": x["reason"], "pair": x.get("pair", 0), "g": abs((x.get("x") or {}).get("gap", 0)), "k": sum(str(h).startswith("polymarket") for h in x.get("how", []))} for x in self.a.rows[-40:][::-1]],
+                "move": self.mv.report(), "grow": self.grow(), "unclaimed": len(self.led.rounds("closed=1 AND (claim_pf=0 OR claim_pm=0)")), "orders": self.a.n["orders"], "misses": self.a.n["misses"]}
+
+    def grow(self):
+        """Inzet per ronde, doelsaldo en rustpauze, voor het dashboard. `groei.json` onthoudt wanneer de nieuwe regels ingingen."""
+        s = self.s; t = s.total(); f = self.home / "groei.json"
+        try: g = json.loads(f.read_text())
+        except (OSError, ValueError):
+            g = {"t": round(time.time()), "start": round(t, 2)}
+            if s.ready and not self.a.pos and t > 1: f.write_text(json.dumps(g))
+        new = [x for x in self.a.rows if x["t"] >= g["t"] and x["title"] != "Proef"]; lost = s.lost(); big, small = s.budget(s.SMALL_GAP), s.budget(0)
+        return {"since": g["t"], "start": g["start"], "n": len(new), "won": round(sum(x["pnl"] for x in new), 2), "staked": round(sum(x["paid"] for x in new), 2), "total": round(t, 2), "goal": s.TOP, "by": GOAL_BY, "pct": s.PCT, "round": round(big, 2), "small": round(small, 2), "gap": s.SMALL_GAP / 100, "shares": s.sizes(t)[0], "max": s.N_MAX, "lost": round(lost[0], 2), "lost_pct": round(lost[1], 3), "brake": s.BRAKE}
 
     async def write(self): self.recall(True); t = self.home / "stand.tmp"; t.write_text(json.dumps(self.report())); t.chmod(0o644); t.replace(self.home / "stand.json")
 

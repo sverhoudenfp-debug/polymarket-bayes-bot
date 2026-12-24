@@ -15,7 +15,8 @@ type S4 = {
   n: number; wins: number; pnl: number; today: number; staked: number; proef: number | null; curve: [number, number, number, string][];
   by: Record<string, [number, number]>; end: Record<string, [number, number]>;
   open: { title: string; up: boolean; yes: number; no: number; in: number; end: number; pairs: number; a?: Koop }[];
-  last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number; a?: Koop }[]; unclaimed: number; orders: number; misses: number;
+  last: { t: number; title: string; pnl: number; paid: number; reason: string; pair: number; k: number; g?: number; a?: Koop }[]; unclaimed: number; orders: number; misses: number;
+  grow?: { since: number; start: number; n: number; won: number; staked: number; total: number; goal: number; by: number; pct: number; round: number; small: number; gap: number; shares: number; max: number; lost: number; lost_pct: number; brake: number };
   move?: { on: boolean; ok: boolean; busy: boolean; bad: string; say: string; low: number; last: { t: number; to: "predict" | "poly"; usd: number; got: number; s: string; test: boolean }[] };
 };
 type Reply = { ok: boolean; age?: number | null; pair?: S4 | null };
@@ -43,6 +44,7 @@ function Bord({ code, reject, lock }: { code: string; reject: () => void; lock: 
         <div className="lv-say" role="status"><i aria-hidden /><div><b>{s.titel}</b><p>{s.tekst}</p></div></div>
         {v ? <Geld v={v} /> : null}
       </section>
+      {v?.grow ? <Doel v={v} g={v.grow} now={now} /> : null}
       {v ? <Resultaat v={v} pts={pts} now={now} /> : null}
       {v ? <Radar code={code} stopped={v.stop} /> : null}
       {v ? <Details v={v} now={now} /> : null}
@@ -61,7 +63,7 @@ function stand(v: S4 | null, age: number | null, err: boolean, loaded: boolean):
   if (v.stop) return { c: "warn", kort: "Noodstop", titel: "De noodstop staat aan", tekst: `De bot kijkt mee, maar koopt niets.${open}` };
   if (v.move?.busy) return { c: "warn", kort: "Verdeelt geld", titel: "Er wordt geld verdeeld over je twee wallets", tekst: "Dit duurt meestal ongeveer een minuut. Zolang koopt de bot niets. Daarna gaat hij vanzelf verder." };
   if (v.low) return { c: "warn", kort: "Let op", titel: "De bot kan minder of niets kopen", tekst: `${v.low[0].toUpperCase()}${v.low.slice(1)}.` };
-  if (v.note) return { c: "bad", kort: "Koopt niet", titel: "De bot koopt nu niets", tekst: `Reden: ${v.note}. Is het probleem weg, dan gaat hij vanzelf verder.` };
+  if (v.note) return { c: "bad", kort: "Koopt niet", titel: v.note.startsWith("rustpauze") ? "De bot neemt rust" : "De bot koopt nu niets", tekst: v.note.startsWith("rustpauze") ? `${v.note[0].toUpperCase()}${v.note.slice(1)}. Open rondes worden gewoon afgemaakt.` : `Reden: ${v.note}. Is het probleem weg, dan gaat hij vanzelf verder.` };
   if (v.warm.length) return { c: "warn", kort: "Start op", titel: "De bot start op", tekst: `Hij meet nog de startprijzen van ${v.warm.join(", ")}. Dit kan een kwartier duren.` };
   if (v.move?.bad) return { c: "warn", kort: "Let op", titel: "Geld verdelen is uitgezet", tekst: `${v.move.bad[0].toUpperCase()}${v.move.bad.slice(1)}. De bot handelt gewoon door.` };
   return { c: "ok", kort: "Live", titel: "De bot zoekt naar kansen", tekst: "Alles werkt. Hij koopt alleen als het voordeel groot genoeg is, dus soms gebeurt er een tijd niets." };
@@ -85,6 +87,45 @@ function Verdelen({ m }: { m: NonNullable<S4["move"]> }) {
     <p className="r4-verdeel"><b className={m.on ? "aan" : ""}>Geld verdelen {m.on ? "aan" : "uit"}</b>
       <span>{m.on ? `Maakt beide kanten gelijk als er een onder $${m.low} komt.` : m.ok ? "Getest, maar nog niet aangezet." : "Nog niet getest."}{x ? ` Laatst: ${usd(x.usd)} naar ${naar}, ${dag(x.t)} ${hm(x.t)}${x.s === "DONE" ? "" : x.s === "SENT" ? " (onderweg)" : " (niet aangekomen)"}${x.test ? ", test" : ""}.` : ""}{m.on && m.say ? ` Nu: ${m.say}.` : ""}</span>
     </p>
+  );
+}
+
+const heel = (x: number) => `$${Math.round(x).toLocaleString("nl-NL")}`;
+const pct = (x: number, d = 0) => `${(Math.abs(x) * 100).toFixed(d).replace(".", ",")}%`;
+
+/** Hoe ver zijn we van het doelsaldo, hoe snel gaat het, en hoeveel zet de bot nu in? */
+function Doel({ v, g, now }: { v: S4; g: NonNullable<S4["grow"]>; now: number }) {
+  const t = now / 1000, dagen = Math.max(0, (g.by - t) / 86400), deel = Math.min(1, g.total / g.goal), nog = Math.max(0, g.goal - g.total);
+  const loopt = Math.max(0, (t - g.since) / 86400), genoeg = loopt >= 1 && g.n >= 20, perDag = genoeg ? g.won / loopt : 0;
+  const nodig = nog > 0 && dagen > 0.5 && g.total > 1 ? Math.pow(g.goal / g.total, 1 / dagen) - 1 : 0;
+  const stap = [200]; while (stap[stap.length - 1] * 2 < g.goal * 0.8) stap.push(stap[stap.length - 1] * 2); stap.push(g.goal);
+  const kwijt = Math.max(0, -g.lost_pct), rem = Math.min(1, kwijt / g.brake);
+  const tempo: [string, string, string, string?][] = [
+    ["Nog te gaan", nog ? heel(nog) : "Bereikt", nog ? `${pct(deel)} van het doel` : "de inzet groeit niet verder"],
+    ["Nodig per dag", nog ? (dagen > 0.5 ? `+${pct(nodig, 1)}` : "–") : "–", `om het op ${dag(g.by)} te halen`],
+    ["Gemiddeld per dag nu", genoeg ? win(perDag) : "Nog meten", genoeg ? `sinds ${dag(g.since)}, ${g.n} rondes` : `${g.n} ${g.n === 1 ? "ronde" : "rondes"} met de nieuwe regels`, genoeg ? tone(perDag) : undefined],
+    ["Met de nieuwe regels", g.n ? win(g.won) : "–", g.staked ? `${g.won < 0 ? "−" : "+"}${(Math.abs(g.won / g.staked) * 100).toFixed(1).replace(".", ",")}¢ per $1 inzet` : "nog geen rondes klaar", tone(g.won)],
+  ];
+  return (
+    <section id="s4-doel" className="cx-card r4-doel cx-in">
+      <div className="r4-doel-l">
+        <span className="cx-k">Doelsaldo</span>
+        <p className="r4-doel-som"><b>{usd(g.total)}</b><span>van {heel(g.goal)}</span></p>
+        <div className="r4-balk" role="progressbar" aria-label="Voortgang naar het doelsaldo" aria-valuemin={0} aria-valuemax={g.goal} aria-valuenow={Math.round(g.total)}><i style={{ width: `${Math.max(1.5, deel * 100)}%` }} /></div>
+        <ol className="r4-trap" aria-label="Tussenstappen">{stap.map((x) => <li key={x} className={g.total >= x ? "af" : stap.find((y) => g.total < y) === x ? "nu" : ""}><i aria-hidden />{heel(x)}</li>)}</ol>
+        <dl className="r4-feit vier">{tempo.map(([k, x, sub, c]) => <div key={k}><dt>{k}</dt><dd className={c}>{x}</dd><em>{sub}</em></div>)}</dl>
+        <p className="r4-klein">Bij {heel(g.goal)} is gemiddeld ongeveer $100 per dag mogelijk, als de resultaten blijven zoals op 20 tot 24 december. Voor $200 per dag is ongeveer $5.000 nodig. Dat is een berekening, geen garantie: ook dan zijn er dagen met verlies.</p>
+      </div>
+      <div className="r4-doel-r">
+        <h3>Inzet en risico</h3>
+        <ul>
+          <li><span>Hoogstens per ronde<small>{pct(g.pct)} van het totaal, afgerond op hele kopen</small></span><b>{heel(g.round)}</b></li>
+          <li><span>Bij een klein verschil in startprijs<small>onder {g.gap.toLocaleString("nl-NL")}%: halve inzet, want dan verliezen vaker beide kanten</small></span><b>{heel(g.small)}</b></li>
+          <li><span>Aandelen per koop<small>groeit mee met het saldo, nu hoogstens {g.max}</small></span><b>{g.shares}</b></li>
+          <li className="rem"><span>{g.lost < 0 ? "Verlies" : "Resultaat"} laatste 12 uur<small>bij {pct(g.brake)} verlies neemt de bot vanzelf rust</small></span><b className={tone(g.lost)}>{win(g.lost)}</b><div className="r4-balk smal" aria-hidden><i className={rem > 0.66 ? "bad" : rem > 0.33 ? "warn" : ""} style={{ width: `${rem * 100}%` }} /></div></li>
+        </ul>
+      </div>
+    </section>
   );
 }
 
@@ -154,7 +195,7 @@ function Rondes({ v }: { v: S4 }) {
             return (
               <li key={`${x.t}${i}`} style={{ "--c": C.c } as CSSProperties}>
                 <i>{C.g}</i><b>{proef ? "Testkoop" : x.title.replace("m", " min")}</b><time>{dag(x.t)} {hm(x.t)}</time>
-                <span>{x.a ? <span className="r4-gem">{[[x.a[0] ? "Up" : "Down", "predict.fun", x.a[1]], [x.a[0] ? "Down" : "Up", "Polymarket", x.a[2]]].filter((y) => y[2] !== null).map((y) => <i key={String(y[1])}>{y[0]} {y[1]} <b>{ct(Number(y[2]))}</b></i>)}{x.a[1] !== null && x.a[2] !== null ? <i className="som">samen <b>{ct(x.a[1] + x.a[2])}</b></i> : null}</span> : null}<small>ingelegd {usd(x.paid)}{x.k > 1 ? ` · ${x.k} keer gekocht` : ""}</small></span><em className={`cx-chip ${c}`}>{t}</em><strong className={tone(x.pnl)}>{win(x.pnl)}</strong>
+                <span>{x.a ? <span className="r4-gem">{[[x.a[0] ? "Up" : "Down", "predict.fun", x.a[1]], [x.a[0] ? "Down" : "Up", "Polymarket", x.a[2]]].filter((y) => y[2] !== null).map((y) => <i key={String(y[1])}>{y[0]} {y[1]} <b>{ct(Number(y[2]))}</b></i>)}{x.a[1] !== null && x.a[2] !== null ? <i className="som">samen <b>{ct(x.a[1] + x.a[2])}</b></i> : null}</span> : null}<small>ingelegd {usd(x.paid)}{x.k > 1 ? ` · ${x.k} keer gekocht` : ""}{x.g && x.g < 2 ? " · klein verschil in startprijs" : ""}</small></span><em className={`cx-chip ${c}`}>{t}</em><strong className={tone(x.pnl)}>{win(x.pnl)}</strong>
               </li>
             );
           })}

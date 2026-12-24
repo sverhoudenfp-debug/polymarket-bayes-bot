@@ -120,6 +120,11 @@ class Mover:
         if where == "predict": return D(await self.r.ex.chain.usdt_balance()) / D(10 ** 18)
         x = await self.r.pm.x.c._ctx.rpc.eth_call(to=PUSD, data="0x70a08231" + pad(self.wallets()["poly"])); return D(int(x, 16)) / D(10 ** 6)
 
+    def floor(self):
+        """Ondergrens per platform: $50, en bij een groter saldo een kwart van het totaal, zodat beide kanten groot genoeg blijven om te kopen."""
+        try: return max(self.LOW, (D(str(self.r.s.total())) / 4).quantize(D(1), ROUND_FLOOR))
+        except Exception: return self.LOW
+
     def idle(self):
         """Niets open, niets onderweg, niets meer op te halen."""
         r, s = self.r, self.r.s
@@ -159,7 +164,7 @@ class Mover:
     async def move(self, kind, route, usd):
         src = "poly" if route == "predict" else "predict"; i = None
         a0, b0 = await self.funds(src), await self.funds(route)
-        if a0 - usd < (self.LOW - 1 if kind == "auto" else 1): raise Later("te weinig geld om over te zetten")
+        if a0 - usd < (self.floor() - 1 if kind == "auto" else 1): raise Later("te weinig geld om over te zetten")
         if route == "poly" and (self.r.ex.wallet_gas or 0) < 4 * 10 ** 14: raise Later("te weinig BNB voor de kosten")
         await self.verify(route); await self.fair(route, usd)
         i = self.b.add(t=time.time(), kind=kind, route=route, usd=str(usd), src0=str(a0), dst0=str(b0), state=PLAN); h = None
@@ -246,13 +251,14 @@ class Mover:
         self.say = ""
         if not self.proven(): return None
         pf, pm = D(str(self.r.pf.funds())), D(self.r.pm.cash)
-        if min(pf, pm) >= self.LOW: self.seen = None; return None
+        low = self.floor()
+        if min(pf, pm) >= low: self.seen = None; return None
         now = [m for m in self.b.rows("kind='auto' AND state!=? AND t>?", NOT, time.time() - 86400)]
         if len(now) >= self.PER_DAY: self.say = f"vandaag al {self.PER_DAY} keer verdeeld"; return None
         if now and time.time() - now[-1]["t"] < self.REST: return None
         a, b = await self.funds("predict"), await self.funds("poly"); usd = min(self.MOST, (abs(a - b) / 2).quantize(CENT, ROUND_FLOOR))
-        if min(a, b) >= self.LOW or abs(a - pf) > D("0.05") or abs(b - pm) > D("0.05"): self.seen = None; return None      # de cijfers van de bot en de blockchain moeten gelijk zijn
-        if usd < self.LEAST or max(a, b) - usd < self.LOW - 1: self.say = "te weinig geld om te verdelen"; return None
+        if min(a, b) >= low or abs(a - pf) > D("0.05") or abs(b - pm) > D("0.05"): self.seen = None; return None      # de cijfers van de bot en de blockchain moeten gelijk zijn
+        if usd < self.LEAST or max(a, b) - usd < low - 1: self.say = "te weinig geld om te verdelen"; return None
         if not self.seen or self.seen[:2] != (a, b): self.seen = (a, b, time.time()); return None
         if time.time() - self.seen[2] < self.SURE_S or not self.idle(): return None
         self.seen = None; return self.move("auto", "predict" if a < b else "poly", usd)
@@ -292,7 +298,7 @@ class Mover:
     def report(self):
         try: bad = self.bad.read_text()
         except FileNotFoundError: bad = ""
-        return {"on": self.on.exists(), "ok": self.proven(), "busy": bool(self.r.s.hold), "bad": bad, "say": self.say, "low": int(self.LOW),
+        return {"on": self.on.exists(), "ok": self.proven(), "busy": bool(self.r.s.hold), "bad": bad, "say": self.say, "low": int(self.floor()),
                 "last": [{"t": round(m["t"]), "to": m["route"], "usd": float(m["usd"]), "got": float(m["got"] or 0), "s": m["state"], "test": m["kind"] == "test"} for m in self.b.rows("state!=?", NOT)[-5:][::-1]]}
 
 
